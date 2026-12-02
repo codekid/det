@@ -480,9 +480,9 @@ def _norm_relpath(value: str) -> str:
 def _set_argv(set_: Sequence[str] | None) -> list[str]:
     """``--set`` overrides, sorted so flag order cannot change the digest.
 
-    Duplicate keys and dotted-prefix overlaps (``destination`` vs
-    ``destination.bq_dataset``) are rejected so one digest cannot map to two
-    effective configs under last-value-wins ``apply_overrides``.
+    Duplicate keys, empty path segments (``a..b``), and dotted-prefix overlaps
+    (``destination`` vs ``destination.bq_dataset``) are rejected so one digest
+    cannot map to two effective configs under last-value-wins ``apply_overrides``.
     """
     items = [str(s) for s in (set_ or [])]
     assert_compatible_override_keys(items)

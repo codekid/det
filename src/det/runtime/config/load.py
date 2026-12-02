@@ -24,18 +24,38 @@ def parse_override_assignment(assignment: str) -> tuple[str, str]:
     return key, value
 
 
+def override_key_parts(key: str) -> list[str]:
+    """
+    Split an override key into path segments.
+
+    Empty segments (``a..b``, ``.a``, ``a.``) are rejected — silently dropping
+    them would let distinct ``--set`` strings target the same path while the
+    approval digest still treats them as different flags.
+    """
+    parts = key.split(".")
+    if any(part == "" for part in parts):
+        raise ValueError(
+            f"override key {key!r} has empty path segment; "
+            "use dotted.path=value without consecutive or edge dots"
+        )
+    return parts
+
+
 def assert_compatible_override_keys(assignments: Sequence[str]) -> list[str]:
     """
-    Return override keys; reject duplicates and dotted-prefix overlaps.
+    Return override keys; reject duplicates, empty segments, and prefix overlaps.
 
     ``destination=…`` plus ``destination.bq_dataset=…`` is order-dependent under
     last-value-wins apply. Approval digests sort ``--set`` flags, so overlapping
-    keys would let one digest map to two effective configs.
+    keys would let one digest map to two effective configs. Empty segments are
+    rejected for the same reason (``medallion.bronze_prefix`` vs
+    ``medallion..bronze_prefix``).
     """
     keys: list[str] = []
     seen: set[str] = set()
     for assignment in assignments:
         key, _ = parse_override_assignment(assignment)
+        override_key_parts(key)
         if key in seen:
             raise ValueError(
                 f"duplicate --set key {key!r}; repeating a key would desync "
@@ -63,9 +83,7 @@ def apply_overrides(raw: dict[str, Any], assignments: Sequence[str]) -> dict[str
     out = deepcopy(raw)
     for assignment in assignments:
         key, value = parse_override_assignment(assignment)
-        parts = [p for p in key.split(".") if p]
-        if not parts:
-            raise ValueError(f"Override key must be non-empty: {assignment!r}")
+        parts = override_key_parts(key)
         cursor: dict[str, Any] = out
         for part in parts[:-1]:
             existing = cursor.get(part)

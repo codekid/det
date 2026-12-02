@@ -154,6 +154,28 @@ def test_override_rejects_dotted_prefix_overlaps():
         apply_overrides({}, ["a.b=1", "a.b=2"])
 
 
+def test_override_rejects_empty_path_segments():
+    """Empty segments must not collapse to the same path as a clean key."""
+    for bad in (
+        "medallion..bronze_prefix=two",
+        ".medallion.bronze_prefix=two",
+        "medallion.bronze_prefix.=two",
+    ):
+        with pytest.raises(ValueError, match="empty path segment"):
+            apply_overrides({}, [bad])
+    # Both orders with a clean sibling: reject the empty-segment key.
+    with pytest.raises(ValueError, match="empty path segment"):
+        apply_overrides(
+            {},
+            ["medallion.bronze_prefix=one", "medallion..bronze_prefix=two"],
+        )
+    with pytest.raises(ValueError, match="empty path segment"):
+        apply_overrides(
+            {},
+            ["medallion..bronze_prefix=two", "medallion.bronze_prefix=one"],
+        )
+
+
 def test_in_tree_storm_events_silver_is_incremental(project_root):
     silver = (project_root / "dbt/models/silver/silver_noaa__storm_events.sql").read_text(
         encoding="utf-8"

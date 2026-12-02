@@ -515,6 +515,21 @@ def test_set_overrides_reject_dotted_prefix_overlaps():
         )
 
 
+def test_set_overrides_reject_empty_path_segments():
+    with pytest.raises(ValueError, match="empty path segment"):
+        export_bq_write_argv(
+            "noaa.storm_events",
+            "2026-08-06",
+            set_=["medallion.bronze_prefix=one", "medallion..bronze_prefix=two"],
+        )
+    with pytest.raises(ValueError, match="empty path segment"):
+        extract_write_argv(
+            "noaa.storm_events",
+            "2026-08-06",
+            set_=["medallion..bronze_prefix=two", "medallion.bronze_prefix=one"],
+        )
+
+
 def test_dbt_full_refresh_and_target_are_bound():
     mid = "scm_" + ("ab" * 8)
     base = dbt_write_argv("noaa.storm_events")
