@@ -10,10 +10,12 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+import structlog
 import yaml
 from typer.testing import CliRunner
 
 from det.cli.app import app
+from det.logging import configure_logging
 from det.runtime.bronze_export import load_bronze_export_rows
 from det.runtime.config import PipelineConfig
 from det.runtime.meta import to_partition_value
@@ -291,22 +293,27 @@ def test_export_bq_cli_leases_each_run(tmp_path: Path, monkeypatch: pytest.Monke
     )
     monkeypatch.setattr("det.cli.export_cmd.write_to_bigquery", fake_write)
 
-    result = CliRunner().invoke(
-        app,
-        [
-            "export-bq",
-            "-p",
-            str(pipe),
-            "-s",
-            "2026-08-06",
-            "-e",
-            "2026-08-07",
-            "--project-root",
-            str(tmp_path),
-            "--lake-path",
-            str(tmp_path / "lake"),
-        ],
-    )
+    try:
+        result = CliRunner().invoke(
+            app,
+            [
+                "export-bq",
+                "-p",
+                str(pipe),
+                "-s",
+                "2026-08-06",
+                "-e",
+                "2026-08-07",
+                "--project-root",
+                str(tmp_path),
+                "--lake-path",
+                str(tmp_path / "lake"),
+            ],
+        )
+    finally:
+        # CliRunner swaps stderr; reset so later tests do not log to a closed stream.
+        structlog.reset_defaults()
+        configure_logging("WARNING")
     assert result.exit_code == 0, result.output
     assert len(leases) == 1
     assert leases[0]["pipeline"] == "noaa.storm_events"
