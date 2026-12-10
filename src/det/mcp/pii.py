@@ -192,7 +192,7 @@ def analytics_pii_columns(root: Path) -> dict[str, dict[str, str]]:
         config = load_pipeline_config(pipe_path)
         paths = mask_policy(load_json_schema(resolve_path(root, config.schema_path)))
         slug = dbt_model_slug(config.name)
-        models = [(slug, ())]
+        models: list[tuple[str, FieldPath]] = [(slug, ())]
         for name_parts, chain, _rel in iter_relation_paths(config.dbt.stg.relations):
             models.append((f"{slug}__{'__'.join(name_parts)}", tuple(chain)))
         for model_slug, chain in models:

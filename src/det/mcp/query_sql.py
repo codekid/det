@@ -234,7 +234,7 @@ def query_analytics(
         {
             "index": i,
             "data": {
-                col: mask(val, cats[col]) if cats[col] else _jsonable(val)
+                col: mask(val, cat) if (cat := cats[col]) else _jsonable(val)
                 for col, val in zip(cols, row, strict=True)
             },
         }
