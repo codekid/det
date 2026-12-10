@@ -228,7 +228,7 @@ def query_analytics(
         con.close()
 
     truncated = len(fetched) > capped
-    cats = {c: column_category(c, pii_cols) for c in cols}
+    cats = {c: column_category(c, pii_cols, cols) for c in cols}
     masked = sorted(c for c, cat in cats.items() if cat)
     rows = [
         {

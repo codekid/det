@@ -11,7 +11,7 @@ from det.mcp.generate import schema_from_sample_dry_run
 from det.runtime.check import _pii_findings
 from det.runtime.config import load_pipeline_config
 from det.scaffold.dbt import scaffold_dbt
-from det.validation.pii import pii_paths, suggest_pii, suggested_paths
+from det.validation.pii import is_reviewed, pii_paths, suggest_pii, suggested_paths
 
 RECORDS = [
     {
@@ -86,12 +86,31 @@ def test_check_pii_findings():
     assert finding.severity == "error" and finding.code == "pii_unconfirmed"
 
 
-def test_scaffold_refuses_unconfirmed_suggestions(tmp_path: Path):
-    schema = _schema()
-    suggest_pii(schema, RECORDS)
+def test_reviewed_marker_must_be_boolean_true():
+    for value in ("false", "true", 1):
+        assert not is_reviewed({"x-det-pii-reviewed": value})
+    assert is_reviewed({"x-det-pii-reviewed": True})
+
+
+def test_composition_branch_tag_is_found():
+    schema = {
+        "type": "object",
+        "properties": {
+            "contact": {"anyOf": [{"type": "null"}, {"type": "string", "x-det-pii": "direct"}]},
+            "alt": {
+                "oneOf": [{"type": "string", "x-det-pii": {"category": "quasi", "suggested": True}}]
+            },
+        },
+    }
+    assert pii_paths(schema) == {("contact",): "direct", ("alt",): "quasi"}
+    assert suggested_paths(schema) == ["alt"]
+
+
+def _write_pipe(tmp_path: Path, schema: dict | str) -> Path:
     schema_rel = "schemas/demo/things/things.schema.yaml"
     (tmp_path / schema_rel).parent.mkdir(parents=True)
-    (tmp_path / schema_rel).write_text(yaml.safe_dump(schema), encoding="utf-8")
+    text = schema if isinstance(schema, str) else yaml.safe_dump(schema)
+    (tmp_path / schema_rel).write_text(text, encoding="utf-8")
     pipe = tmp_path / "configs/pipelines/demo/things.yaml"
     pipe.parent.mkdir(parents=True)
     pipe.write_text(
@@ -106,6 +125,13 @@ def test_scaffold_refuses_unconfirmed_suggestions(tmp_path: Path):
         ),
         encoding="utf-8",
     )
+    return pipe
+
+
+def test_scaffold_refuses_unconfirmed_suggestions(tmp_path: Path):
+    schema = _schema()
+    suggest_pii(schema, RECORDS)
+    pipe = _write_pipe(tmp_path, schema)
     with pytest.raises(DetContractError, match="suggested x-det-pii"):
         scaffold_dbt(load_pipeline_config(pipe), project_root=tmp_path, dry_run=True)
 
@@ -119,3 +145,20 @@ def test_schema_from_sample_dry_run_returns_suggestions(tmp_path: Path):
     assert "suggested: true" in out["yaml"]
     assert "x-det-pii-reviewed" not in out["yaml"]
     assert "alice" not in json.dumps(out)
+
+
+def test_redraft_carries_tags_from_pipeline_schema_not_draft_path(tmp_path: Path):
+    live = _schema()
+    live["properties"]["notes"]["x-det-pii"] = {"category": "special"}
+    _write_pipe(tmp_path, live)
+    out = schema_from_sample_dry_run(
+        pipeline="demo.things", records=RECORDS, schema_out="schemas/draft.yaml", root=tmp_path
+    )
+    assert {"path": "notes", "category": "special", "reason": "existing"} in out["pii_suggestions"]
+
+
+def test_unreadable_existing_schema_warning_hides_source_text(tmp_path: Path):
+    _write_pipe(tmp_path, "type: object\nnotes: [alice@example.com\n")
+    out = schema_from_sample_dry_run(pipeline="demo.things", records=RECORDS, root=tmp_path)
+    (warning,) = [w for w in out["warnings"] if "unreadable" in w]
+    assert "alice" not in warning and "line" in warning

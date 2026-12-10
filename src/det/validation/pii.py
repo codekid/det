@@ -56,7 +56,8 @@ def _category(tag: Any) -> str:
 
 
 def is_reviewed(schema: dict[str, Any]) -> bool:
-    return bool(schema.get(REVIEWED_KEY))
+    """Only boolean ``true`` lifts default-deny (``"false"`` or ``1`` stay unreviewed)."""
+    return schema.get(REVIEWED_KEY) is True
 
 
 def iter_props(schema: dict[str, Any]) -> Iterable[tuple[FieldPath, dict[str, Any]]]:
@@ -78,6 +79,8 @@ def iter_props(schema: dict[str, Any]) -> Iterable[tuple[FieldPath, dict[str, An
             yield from walk(items, path)
         for key in ("anyOf", "oneOf", "allOf"):
             for sub in node.get(key) or []:
+                if path and isinstance(sub, dict) and PII_KEY in sub:
+                    yield path, sub
                 yield from walk(sub, path)
 
     yield from walk(schema, ())

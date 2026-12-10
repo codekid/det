@@ -29,6 +29,9 @@ ALL_COLUMNS = "*"
 # jsonschema validators whose messages name keys, never instance values.
 _KEY_ONLY_VALIDATORS = frozenset({"required", "additionalProperties", "dependentRequired"})
 _INDEX = re.compile(r"\[\d+\]")
+# Field-name-like keys stay visible; anything else (emails, IDs, dates as map keys) is data.
+_FIELD_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_ -]{0,63}$")
+_COERCE_FIELD = re.compile(r"^(?P<field>.*?): (?:cannot coerce|empty value|boolean is not)")
 _SHAPE_MAX = 32
 
 
@@ -54,14 +57,17 @@ def _has_tagged_below(paths: dict[FieldPath, str], path: FieldPath) -> bool:
     return any(len(p) > n and p[:n] == path for p in paths)
 
 
-def shape(value: Any) -> str:
-    if isinstance(value, bool):
-        return "[shape:bool]"
-    text = str(value)
+def _pattern(text: str) -> str:
     pattern = re.sub(r"\d", "9", re.sub(r"[^\W\d_]", "a", text))
     if len(pattern) > _SHAPE_MAX:
         pattern = pattern[:_SHAPE_MAX] + f"…(len={len(text)})"
-    return f"[shape:{pattern}]"
+    return pattern
+
+
+def shape(value: Any) -> str:
+    if isinstance(value, bool):
+        return "[shape:bool]"
+    return f"[shape:{_pattern(str(value))}]"
 
 
 def mask(value: Any, category: str) -> Any:
@@ -92,10 +98,12 @@ def redact(
     if cat and cat != UNREVIEWED:
         return mask(value, cat)
     if isinstance(value, dict):
-        return {
-            k: redact(v, paths, key_fn=key_fn, path=(*path, key_fn(str(k))))
-            for k, v in value.items()
-        }
+        out: dict[Any, Any] = {}
+        for i, (k, v) in enumerate(value.items()):
+            key = str(k)
+            shown = key if _FIELD_KEY.match(key) else f"[key#{i}:{_pattern(key)}]"
+            out[shown] = redact(v, paths, key_fn=key_fn, path=(*path, key_fn(key)))
+        return out
     if isinstance(value, list):
         return [redact(v, paths, key_fn=key_fn, path=path) for v in value]
     if isinstance(value, str) and path and (cat or _has_tagged_below(paths, path)):
@@ -137,11 +145,27 @@ def redact_schema_error(
 
 
 def redact_coerce_message(message: str, paths: dict[FieldPath, str]) -> str:
-    """Coerce errors read ``field.path[0].leaf: cannot coerce 'v' …``."""
-    field, sep, _ = message.partition(":")
-    if not sep or not paths:
+    """Coerce errors read ``field.path[0].leaf: cannot coerce 'v' …``.
+
+    Field names may contain ``.`` or ``:`` (identity naming), so tagged paths are
+    compared as dotted text in both directions; an unparseable message is masked.
+    """
+    if not paths:
         return message
-    cat = touches_pii(paths, _INDEX.sub("", field.strip()).split("."))
+    m = _COERCE_FIELD.match(message)
+    if not m:
+        return "coerce failed (value redacted: pii)"
+    field = m.group("field")
+    text = _INDEX.sub("", field)
+    cat: str | None = None
+    for p, c in paths.items():
+        if not p:
+            if not text.startswith("__"):
+                cat = cat or c
+            continue
+        joined = ".".join(p)
+        if text == joined or text.startswith(joined + ".") or joined.startswith(text + "."):
+            cat = c if cat in (None, UNREVIEWED) else cat
     return f"{field}: coerce failed (value redacted: {cat})" if cat else message
 
 
@@ -158,13 +182,33 @@ def pii_meta(paths: dict[FieldPath, str]) -> dict[str, Any]:
     return out
 
 
-def relation_columns(paths: dict[FieldPath, str], chain: FieldPath) -> dict[str, str]:
-    """Tagged dbt column names for the model at relation *chain* (``()`` = parent)."""
+def relation_columns(
+    paths: dict[FieldPath, str],
+    chain: FieldPath,
+    name_parts: FieldPath | None = None,
+) -> dict[str, str]:
+    """Tagged dbt column names for the model at relation *chain* (``()`` = parent).
+
+    *name_parts* are the relation YAML names (spine columns use them, not schema paths).
+    """
+    names = name_parts if name_parts is not None else chain
     cols: dict[str, str] = {}
+
+    def set_all(cat: str) -> None:
+        if cols.get(ALL_COLUMNS) in (None, UNREVIEWED):
+            cols[ALL_COLUMNS] = cat
+
     for p, cat in paths.items():
         if not p:
-            cols[ALL_COLUMNS] = cat
+            set_all(cat)
             continue
+        if chain and chain[: len(p)] == p:  # tag on this relation or an ancestor array
+            set_all(cat)
+        # Ancestor grain copies: ``{relation names}__{field}``.
+        for i in range(len(chain)):
+            level = chain[: i + 1]
+            if len(p) > len(level) and p[: len(level)] == level:
+                cols.setdefault(path_parts_to_column((*names[: i + 1], *p[len(level) :])), cat)
         # Ancestor grain / flattened leaf, every container column embedding it, and
         # (``name__*``) every column flattened out from under it.
         for i in range(1, len(p) + 1):
@@ -176,9 +220,6 @@ def relation_columns(paths: dict[FieldPath, str], chain: FieldPath) -> dict[str,
                 cols.setdefault(path_parts_to_column(rel[:i]), cat)
             if rel:
                 cols.setdefault(path_parts_to_column(rel) + "__*", cat)
-            else:  # whole item is tagged (e.g. array of scalars → ``value``)
-                if cols.get(ALL_COLUMNS) in (None, UNREVIEWED):
-                    cols[ALL_COLUMNS] = cat
     return cols
 
 
@@ -193,10 +234,13 @@ def analytics_pii_columns(root: Path) -> dict[str, dict[str, str]]:
         paths = mask_policy(load_json_schema(resolve_path(root, config.schema_path)))
         slug = dbt_model_slug(config.name)
         models: list[tuple[str, FieldPath]] = [(slug, ())]
+        names_by_slug: dict[str, FieldPath] = {}
         for name_parts, chain, _rel in iter_relation_paths(config.dbt.stg.relations):
-            models.append((f"{slug}__{'__'.join(name_parts)}", tuple(chain)))
+            rel_slug = f"{slug}__{'__'.join(name_parts)}"
+            models.append((rel_slug, tuple(chain)))
+            names_by_slug[rel_slug] = tuple(name_parts)
         for model_slug, chain in models:
-            cols = relation_columns(paths, chain)
+            cols = relation_columns(paths, chain, names_by_slug.get(model_slug))
             for prefix in ("stg_", "silver_"):
                 out[f"{prefix}{model_slug}"] = cols
     return out
@@ -214,7 +258,19 @@ def query_pii_columns(tables: set[str], policy: dict[str, dict[str, str]]) -> di
     return cols
 
 
-def column_category(col: str, cols: dict[str, str]) -> str | None:
+_DUP_SUFFIX = re.compile(r"^(?P<base>.+)_\d+$")
+
+
+def column_category(
+    col: str, cols: dict[str, str], output_cols: Iterable[str] = ()
+) -> str | None:
+    """Category for result column *col*. DuckDB renames duplicate ``select *`` outputs
+    (``email``, ``email_1``), so a suffixed copy of another output column inherits it."""
+    m = _DUP_SUFFIX.match(col)
+    if m and m.group("base") in set(output_cols):
+        base = column_category(m.group("base"), cols)
+        if base:
+            return base
     if col in cols:
         return cols[col]
     if col.startswith("__"):

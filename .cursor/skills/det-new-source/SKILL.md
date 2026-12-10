@@ -78,8 +78,10 @@ Config holds names, the environment holds values.
      rest; ask about fields the detector cannot see (free-text notes, names in
      IDs, health/religion/union data). Then set `x-det-pii-reviewed: true` at the
      schema root. Until then MCP samples show value *shapes* only (and `wire` is
-     blocked), `det check` warns, and scaffold-dbt refuses unconfirmed tags. Do not
-     set `reviewed` just to see values.
+     blocked). While any tag still has `suggested: true`, `det check` fails with
+     error `pii_unconfirmed` and scaffold-dbt refuses to run; once confirmed but
+     not yet reviewed, `det check` warns `pii_unreviewed`. Do not set `reviewed`
+     just to see values.
 5. `scaffold_dbt_dry_run` → then `det scaffold-dbt -p …` if needed.
    Use `dbt.stg` for coalesce/sentinels/maps (see det-dbt); keep bronze wire-faithful.
 6. Smoke: `det run -p … -s …` (or extract/load), then `diagnose_pipeline` /

@@ -85,6 +85,17 @@ def test_error_paths_and_coerce_messages():
     ok = "line_items[0].qty: cannot coerce 'x' to integer"
     assert redact_coerce_message(ok, paths) == ok
 
+    # Identity naming keeps "." / ":" in field names.
+    odd = {("a.b",): "direct", ("x:y",): "quasi"}
+    assert "secret" not in redact_coerce_message("a.b: cannot coerce 'secret' to integer", odd)
+    assert "secret" not in redact_coerce_message("x:y: cannot coerce 'secret' to integer", odd)
+    assert redact_coerce_message("garbled 'secret'", odd) == "coerce failed (value redacted: pii)"
+
+
+def test_redact_masks_data_like_dict_keys():
+    out = redact({"by_user": {"alice@example.com": 1, "plain key": 2}}, {("other",): "direct"})
+    assert out == {"by_user": {"[key#0:aaaaa@aaaaaaa.aaa]": 1, "plain key": 2}}
+
 
 def test_relation_columns_and_query_policy():
     paths = pii_paths(SCHEMA)
@@ -108,3 +119,22 @@ def test_relation_columns_and_query_policy():
     assert query_pii_columns({"silver_a__orders"}, policy) == {"email": "direct"}
     # Unknown lineage (gold) gets every tagged column.
     assert set(query_pii_columns({"gold_x"}, policy)) == {"email", "ssn"}
+
+
+def test_relation_columns_ancestor_tag_and_custom_spine_names():
+    tagged_array = {("line_items",): "quasi"}
+    assert relation_columns(tagged_array, ("line_items",))["*"] == "quasi"
+    # Child relation of a tagged array: every column is derived from it.
+    assert relation_columns(tagged_array, ("line_items", "tax_lines"))["*"] == "quasi"
+
+    # Ancestor spine copy uses the relation YAML name, not the schema path.
+    cols = relation_columns(
+        {("line_items", "id"): "direct"}, ("line_items", "tax"), ("items", "tax")
+    )
+    assert column_category("items__id", cols) == "direct"
+
+
+def test_duplicate_output_column_inherits_category():
+    cols = {"email": "direct"}
+    assert column_category("email_1", cols, ["email", "email_1"]) == "direct"
+    assert column_category("email_1", cols, ["email_1"]) is None

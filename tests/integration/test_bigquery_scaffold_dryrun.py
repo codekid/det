@@ -2,8 +2,8 @@
 
 Skipped unless ``DET_BQ_DRYRUN_PROJECT`` is set (ADC auth). Creates one empty bronze
 table and zero-cost stg views under ``det_dryrun_<id>_*`` datasets, dry-runs every
-compiled orders model, then deletes those datasets. DML (the parent_replace MERGE from
-det_bq_delete_insert, pre-load DELETE) is out of scope: sandbox projects reject DML dry-runs.
+compiled orders model, then deletes those datasets. DML (the parent_replace transaction
+from det_bq_delete_insert, pre-load DELETE) is out of scope: sandbox projects reject DML dry-runs.
 """
 
 from __future__ import annotations

@@ -107,7 +107,7 @@
 
 
 {% macro det_relation_clear_empty_arrays() %}
-  {#- BigQuery folds these deletes into det_bq_parent_replace_merge_sql (one atomic MERGE). -#}
+  {#- BigQuery folds these deletes into det_bq_parent_replace_sql (one transaction). -#}
   {%- if not is_incremental() or not config.get('det_parent_replace') or target.name == 'bigquery' -%}
     select 1 as __det_noop where false
   {%- else -%}

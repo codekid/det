@@ -48,10 +48,11 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 - BigQuery: scaffolded stg/silver SQL now type-checks. JSON paths read JSON or STRING
   bronze without a JSON→STRING cast, relations unnest via ARRAY-of-STRUCT with a
   1-based index, and dedupe partitions on `to_json_string` (FLOAT64 grain keys).
-- BigQuery `load: parent_replace` silver runs one atomic `MERGE … on false` with
-  STRUCT keys. The previous delete-then-insert failed for nested relations
-  (multi-column `IN` subquery) and was not atomic. Empty-array clears fold into the
-  same statement.
+- BigQuery `load: parent_replace` silver snapshots the batch into a temp table, then
+  deletes and inserts inside one transaction, comparing keys as
+  `to_json_string(struct(...))`. The previous delete-then-insert failed for nested
+  relations (multi-column `IN` subquery) and was not atomic. Empty-array clears fold
+  into the same delete.
 
 ## [0.12.0] - 2026-12-09
 

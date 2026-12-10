@@ -10,7 +10,7 @@ import yaml
 
 from det.mcp.context import project_root, resolve_under_root
 from det.mcp.inspect import MAX_SAMPLE_LIMIT, clamp_sample_limit, sample_raw
-from det.runtime.config import load_pipeline_config
+from det.runtime.config import load_pipeline_config, resolve_path
 from det.runtime.ids import default_schema_path
 from det.runtime.naming import to_snake_case
 from det.runtime.pipelines import resolve_pipeline_ref
@@ -333,6 +333,7 @@ def schema_from_sample_dry_run(
     capped = clamp_sample_limit(limit if limit is not None else MAX_SAMPLE_LIMIT)
     title: str | None = None
     would_write: str
+    live_schema: str | None = None
 
     if records is not None:
         sampled = [dict(r) for r in records[:capped] if isinstance(r, dict)]
@@ -341,6 +342,7 @@ def schema_from_sample_dry_run(
             config = load_pipeline_config(resolved.path)
             title = config.canonical_id.replace(".", "_")
             would_write = schema_out or default_schema_path(config.canonical_id)
+            live_schema = config.schema_path
         else:
             would_write = schema_out or "schemas/inferred.schema.yaml"
     else:
@@ -366,6 +368,7 @@ def schema_from_sample_dry_run(
         config = load_pipeline_config(resolved.path)
         title = config.canonical_id.replace(".", "_")
         would_write = schema_out or default_schema_path(config.canonical_id)
+        live_schema = config.schema_path
 
     if not sampled:
         raise ValueError("no sample rows available to infer schema")
@@ -379,12 +382,20 @@ def schema_from_sample_dry_run(
     warnings = list(inferred.warnings)
     out_path = Path(would_write)
     existing_path = base / out_path
+    # Carry tags from the pipeline's live schema, not the (possibly different) draft path.
+    tags_from = resolve_path(base, live_schema) if live_schema else existing_path
     existing = None
-    if existing_path.is_file():
+    if tags_from.is_file():
         try:
-            existing = load_json_schema(existing_path)
+            existing = load_json_schema(tags_from)
         except Exception as exc:  # noqa: BLE001 - a broken old schema must not block a redraft
-            warnings.append(f"existing schema unreadable; x-det-pii tags not carried: {exc}")
+            mark = getattr(exc, "problem_mark", None)
+            where = f" at line {mark.line + 1}" if mark is not None else ""
+            # Type + line only: YAML error text quotes source lines (possible PII).
+            warnings.append(
+                f"existing schema unreadable ({type(exc).__name__}{where}); "
+                "x-det-pii tags not carried"
+            )
     pii_suggestions = suggest_pii(schema, sampled, existing=existing)
     yaml_text = schema_to_yaml(schema)
     note = (
