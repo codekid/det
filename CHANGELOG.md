@@ -8,6 +8,51 @@ breaks — not a full commit log.
 
 Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/releases).
 
+## [0.13.0] - Unreleased
+
+### Added
+
+- PII tags in JSON Schema: `x-det-pii: {category, treatment?, subject_key?}` on any
+  property (validation still ignores `x-*`), and `x-det-pii-reviewed: true` at the
+  schema root once a human has reviewed personal-data fields.
+- MCP masking. `sample_raw` (rows/named/coerced), `sample_bronze`, `validate_sample`
+  / `diagnose_pipeline` messages, and `query_analytics` mask tagged fields as
+  `[redacted:<category>]` (nested objects, arrays, JSON-string columns, flattened
+  `a__b` silver columns). Payloads list masked field names in `pii_redacted`. An
+  accidental-exposure guard, not access control (SQL aliases are not traced).
+- `schema_from_sample_dry_run` returns `pii_suggestions` and writes
+  `x-det-pii: {category, suggested: true, reason}` into the draft (name hints plus
+  email / phone / IPv4 / Luhn card value patterns; values are never echoed).
+  Redrafts carry tags over from the existing schema file.
+- `det check`: `pii_unconfirmed` (error) while any tag is still `suggested`;
+  `pii_unreviewed` (warning) when the schema lacks `x-det-pii-reviewed`.
+
+### Changed (breaking)
+
+- Unreviewed schemas are default-deny in MCP. Without `x-det-pii-reviewed`, sample
+  tools and `query_analytics` show value **shapes** (`aaaaa@aaa.aa`, `9999`) instead
+  of values, and `sample_raw` `stage=wire` returns `pii_wire_blocked` (also for any
+  tagged schema). `__*` DET meta stays readable. While any pipeline is unreviewed,
+  `query_analytics` on gold / non-DET tables shapes every column (lineage unknown).
+  **Upgrade:** review each schema, tag personal-data fields, set
+  `x-det-pii-reviewed: true`.
+- `query_analytics` fails closed with `pii_policy_unavailable` if any pipeline YAML
+  or schema cannot be loaded.
+- `scaffold-dbt` (CLI, init, MCP dry-run) raises `DetContractError` while a schema
+  has unconfirmed `suggested` tags.
+- Bundled schemas are marked reviewed; `example_api.orders` tags `email`,
+  `customer.id`, `customer.default_address`, and `shipping_address.geo`.
+
+### Fixed
+
+- BigQuery: scaffolded stg/silver SQL now type-checks. JSON paths read JSON or STRING
+  bronze without a JSON→STRING cast, relations unnest via ARRAY-of-STRUCT with a
+  1-based index, and dedupe partitions on `to_json_string` (FLOAT64 grain keys).
+- BigQuery `load: parent_replace` silver runs one atomic `MERGE … on false` with
+  STRUCT keys. The previous delete-then-insert failed for nested relations
+  (multi-column `IN` subquery) and was not atomic. Empty-array clears fold into the
+  same statement.
+
 ## [0.12.0] - Unreleased
 
 ### Added
