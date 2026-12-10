@@ -80,10 +80,15 @@ def walk_hive_runs(
     interval_start: str | None = None,
     interval_end: str | None = None,
     extract_run_since: str | None = None,
+    extract_run_datetime: str | None = None,
     normalize_iso: bool = True,
     require_committed: bool = False,
 ) -> list[dict[str, Any]]:
-    """Walk hive interval/extract-run dirs; optionally filter and normalize to ISO."""
+    """Walk hive interval/extract-run dirs; optionally filter and normalize to ISO.
+
+    ``extract_run_datetime`` matches during enumeration (second-precision hive
+    keys included), so callers can cap on the filtered set.
+    """
     out: list[dict[str, Any]] = []
     if not dataset_dir.is_dir():
         return out
@@ -92,6 +97,10 @@ def walk_hive_runs(
     if interval_start is not None:
         window = resolve_interval(interval_start, interval_end)
     since = identity_iso(extract_run_since) if extract_run_since else None
+    want_run = identity_iso(extract_run_datetime) if extract_run_datetime else None
+    want_run_sec = (
+        from_partition_value(to_partition_value(want_run)) if want_run else None
+    )
 
     for start_dir in sorted(dataset_dir.iterdir()):
         if not start_dir.is_dir():
@@ -120,6 +129,8 @@ def walk_hive_runs(
                     continue
                 run_iso = from_partition_value(run_raw)
                 if since is not None and run_iso < since:
+                    continue
+                if want_run is not None and run_iso != want_run and run_iso != want_run_sec:
                     continue
                 run_val = run_iso if normalize_iso else run_raw
                 out.append(

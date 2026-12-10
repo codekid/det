@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -14,6 +16,7 @@ from det.runtime.config import (
     apply_overrides,
     load_pipeline_config,
 )
+from det.runtime.config.load import assert_no_yaml_collection_aliases
 from det.sources.base import merge_source_config
 from det.sources.noaa.fatalities import NoaaFatalitiesSource
 from det.sources.noaa.locations import NoaaLocationsSource
@@ -76,11 +79,21 @@ def test_iceberg_partition_none_allowed():
     assert dest.partition == "none"
 
 
-def test_partition_rejected_on_non_iceberg():
+def test_partition_rejected_on_non_run_grain_destinations():
     with pytest.raises(ValidationError, match="partition"):
         DestinationConfig(type="filesystem", partition="none")
     with pytest.raises(ValidationError, match="partition"):
         DestinationConfig(type="duckdb", connection="./x.duckdb", partition="extract_run")
+
+
+def test_partition_allowed_on_bigquery():
+    dest = DestinationConfig(type="bigquery", partition="extract_run")
+    assert dest.partition == "extract_run"
+    assert dest.run_grain_partition == "extract_run"
+    none = DestinationConfig(type="bigquery", partition="none")
+    assert none.partition == "none"
+    defaulted = DestinationConfig(type="bigquery")
+    assert defaulted.partition == "extract_run"
 
 
 def test_small_pipeline_yamls_use_partition_none(project_root):
@@ -129,6 +142,75 @@ def test_override_values_are_parsed_as_yaml():
 def test_override_requires_assignment_form():
     with pytest.raises(ValueError):
         apply_overrides({}, ["ingestion.library"])
+
+
+def test_override_rejects_dotted_prefix_overlaps():
+    with pytest.raises(ValueError, match="overlaps"):
+        apply_overrides(
+            {},
+            [
+                "destination={type: bigquery}",
+                "destination.bq_dataset=explore",
+            ],
+        )
+    with pytest.raises(ValueError, match="duplicate"):
+        apply_overrides({}, ["a.b=1", "a.b=2"])
+
+
+def test_override_rejects_empty_path_segments():
+    """Empty segments must not collapse to the same path as a clean key."""
+    for bad in (
+        "medallion..bronze_prefix=two",
+        ".medallion.bronze_prefix=two",
+        "medallion.bronze_prefix.=two",
+    ):
+        with pytest.raises(ValueError, match="empty path segment"):
+            apply_overrides({}, [bad])
+    # Both orders with a clean sibling: reject the empty-segment key.
+    with pytest.raises(ValueError, match="empty path segment"):
+        apply_overrides(
+            {},
+            ["medallion.bronze_prefix=one", "medallion..bronze_prefix=two"],
+        )
+    with pytest.raises(ValueError, match="empty path segment"):
+        apply_overrides(
+            {},
+            ["medallion..bronze_prefix=two", "medallion.bronze_prefix=one"],
+        )
+
+
+def test_pipeline_yaml_rejects_collection_aliases(tmp_path: Path) -> None:
+    """Anchors that reuse a mapping make distinct --set paths order-dependent."""
+    shared = {"bronze_prefix": "one"}
+    aliased = {"medallion": shared, "other": {"layout": shared}}
+    with pytest.raises(ValueError, match="anchors/aliases"):
+        assert_no_yaml_collection_aliases(aliased)
+
+    path = tmp_path / "aliased.yaml"
+    path.write_text(
+        "\n".join(
+            [
+                "name: example_api.events",
+                "medallion: &layout",
+                "  bronze_prefix: one",
+                "source:",
+                "  type: example_api.events",
+                "  params:",
+                "    layout: *layout",
+                "schema: schemas/example_api/events/events.schema.yaml",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="anchors/aliases"):
+        load_pipeline_config(
+            path,
+            overrides=[
+                "medallion.bronze_prefix=alpha",
+                "source.params.layout.bronze_prefix=beta",
+            ],
+        )
 
 
 def test_in_tree_storm_events_silver_is_incremental(project_root):
