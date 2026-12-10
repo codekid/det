@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import duckdb
+import yaml
 
 from det.mcp.errors import sanitize_detail
 from det.mcp.query_sql import query_analytics
@@ -216,3 +217,98 @@ def test_query_failed_detail_does_not_leak_path(tmp_path: Path, monkeypatch):
     assert out["ok"] is False
     assert out["error"] == "query_failed"
     assert str(tmp_path) not in out.get("detail", "")
+
+
+def _tagged_pipeline(root: Path) -> Path:
+    schema_rel = "schemas/example_api/events/events.schema.yaml"
+    (root / schema_rel).parent.mkdir(parents=True)
+    (root / schema_rel).write_text(
+        yaml.safe_dump(
+            {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer"},
+                    "email": {"type": "string", "x-det-pii": {"category": "direct"}},
+                },
+                "x-det-pii-reviewed": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    pipe = root / "configs/pipelines/example_api/events.yaml"
+    pipe.parent.mkdir(parents=True)
+    pipe.write_text(
+        yaml.safe_dump(
+            {
+                "name": "example_api.events",
+                "source": {"type": "example_api.events"},
+                "schema": schema_rel,
+                "destination": {"type": "filesystem", "path": str(root / "lake")},
+            }
+        ),
+        encoding="utf-8",
+    )
+    return pipe
+
+
+def test_query_analytics_masks_pii_tagged_columns(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("DET_ANALYTICS_DUCKDB", raising=False)
+    pipe = _tagged_pipeline(tmp_path)
+    path = _analytics_db(tmp_path)
+    con = duckdb.connect(str(path))
+    con.execute("create schema silver_example_api")
+    con.execute(
+        "create table silver_example_api.silver_example_api__events as "
+        "select 1 as id, 'a@b.c' as email union all select 2, null"
+    )
+    con.execute("create table gold.gold_contacts as select 'a@b.c' as email, 3 as n")
+    con.close()
+
+    silver = query_analytics(
+        "select * from silver_example_api.silver_example_api__events order by id",
+        root=tmp_path,
+    )
+    assert silver["ok"] is True
+    assert [r["data"] for r in silver["rows"]] == [
+        {"id": 1, "email": "[redacted:direct]"},
+        {"id": 2, "email": None},
+    ]
+    assert silver["pii_redacted"] == ["email"]
+
+    gold = query_analytics("select email, n from gold.gold_contacts", root=tmp_path)
+    assert gold["rows"][0]["data"] == {"email": "[redacted:direct]", "n": 3}
+
+    untouched = query_analytics("select state from gold.gold_yearly_damage", root=tmp_path)
+    assert untouched["rows"][0]["data"] == {"state": "TX"}
+    assert "pii_redacted" not in untouched
+
+    pipe.write_text("name: [unclosed", encoding="utf-8")
+    broken = query_analytics("select state from gold.gold_yearly_damage", root=tmp_path)
+    assert broken["ok"] is False and broken["error"] == "pii_policy_unavailable"
+
+
+def test_query_analytics_unreviewed_pipeline_shapes_its_models(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("DET_ANALYTICS_DUCKDB", raising=False)
+    pipe = _tagged_pipeline(tmp_path)
+    schema = tmp_path / "schemas/example_api/events/events.schema.yaml"
+    schema.write_text(
+        schema.read_text(encoding="utf-8").replace("x-det-pii-reviewed: true\n", ""),
+        encoding="utf-8",
+    )
+    assert pipe.is_file()
+    path = _analytics_db(tmp_path)
+    con = duckdb.connect(str(path))
+    con.execute("create schema silver_example_api")
+    con.execute(
+        "create table silver_example_api.silver_example_api__events as "
+        "select 12 as id, 'a@b.c' as email, 'x' as __silver_processed_at"
+    )
+    con.close()
+    out = query_analytics(
+        "select * from silver_example_api.silver_example_api__events", root=tmp_path
+    )
+    assert out["rows"][0]["data"] == {
+        "id": "[shape:99]",
+        "email": "[redacted:direct]",
+        "__silver_processed_at": "x",
+    }

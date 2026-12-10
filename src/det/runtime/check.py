@@ -46,6 +46,7 @@ from det.runtime.secrets import looks_like_passwordful_uri, uri_has_userinfo
 from det.runtime.settings import DetSettings
 from det.runtime.slo import SLO_SEED_RELPATH, slo_seed_is_stale
 from det.validation.jsonschema_validator import load_json_schema
+from det.validation.pii import is_reviewed, suggested_paths
 
 Severity = Literal["error", "warning"]
 
@@ -149,6 +150,7 @@ def check_pipeline_config(
                         detail="schema properties must be a mapping when present",
                     )
                 )
+            findings.extend(_pii_findings(schema, pipeline_id, _rel(schema_path, root)))
 
     load_plugins()
     sources = set(list_sources(project_root=root))
@@ -211,6 +213,37 @@ def check_pipeline_config(
             )
 
     return findings
+
+
+def _pii_findings(schema: dict[str, Any], pipeline_id: str, rel: str) -> list[Finding]:
+    unconfirmed = suggested_paths(schema)
+    if unconfirmed:
+        return [
+            Finding(
+                severity="error",
+                code="pii_unconfirmed",
+                pipeline=pipeline_id,
+                path=rel,
+                detail=(
+                    "x-det-pii tags still marked suggested (confirm by removing `suggested`, "
+                    f"or delete the tag): {', '.join(unconfirmed)}"
+                ),
+            )
+        ]
+    if not is_reviewed(schema):
+        return [
+            Finding(
+                severity="warning",
+                code="pii_unreviewed",
+                pipeline=pipeline_id,
+                path=rel,
+                detail=(
+                    "schema not PII-reviewed: tag personal-data fields with x-det-pii, then set "
+                    "x-det-pii-reviewed: true (MCP shows value shapes only until then)"
+                ),
+            )
+        ]
+    return []
 
 
 def _credential_literals(value: Any, *, prefix: str = "") -> list[str]:

@@ -11,6 +11,7 @@ from typing import Any, Literal
 from det.mcp.context import project_root
 from det.mcp.errors import sanitize_detail
 from det.mcp.inspect import clamp_sample_limit
+from det.mcp.pii import analytics_pii_columns, column_category, mask, query_pii_columns
 from det.optional_deps import require_duckdb
 from det.runtime.lake import relpath as lake_relpath
 from det.runtime.warehouse_paths import analytics_duckdb_path, ops_duckdb_path
@@ -78,6 +79,12 @@ def _schema_allowed(schema: str, warehouse: Warehouse) -> bool:
     if warehouse == "ops":
         return schema == "ops"
     return schema == "gold" or schema.startswith("silver_")
+
+
+def _extract_tables(sql: str) -> set[str]:
+    return {
+        _strip_ident(m.group(0).split(".", 1)[1]) for m in _QUALIFIED.finditer(sql)
+    }
 
 
 def _extract_schemas(sql: str) -> set[str]:
@@ -182,6 +189,19 @@ def query_analytics(
             "rows": [],
         }
 
+    pii_cols: dict[str, str] = {}
+    if warehouse == "analytics":
+        try:
+            pii_cols = query_pii_columns(_extract_tables(body), analytics_pii_columns(base))
+        except Exception as exc:  # noqa: BLE001 - unreadable PII policy must not unmask
+            return {
+                **out,
+                "ok": False,
+                "error": "pii_policy_unavailable",
+                "detail": f"could not load x-det-pii tags from pipelines: {sanitize_detail(exc)}",
+                "rows": [],
+            }
+
     wrapped = f"select * from ({body}) as _det_q limit {capped + 1}"
     duckdb = require_duckdb()
     con = duckdb.connect(str(db_path), read_only=True)
@@ -208,11 +228,14 @@ def query_analytics(
         con.close()
 
     truncated = len(fetched) > capped
+    cats = {c: column_category(c, pii_cols) for c in cols}
+    masked = sorted(c for c, cat in cats.items() if cat)
     rows = [
         {
             "index": i,
             "data": {
-                col: _jsonable(val) for col, val in zip(cols, row, strict=True)
+                col: mask(val, cats[col]) if cats[col] else _jsonable(val)
+                for col, val in zip(cols, row, strict=True)
             },
         }
         for i, row in enumerate(fetched[:capped])
@@ -224,4 +247,5 @@ def query_analytics(
         "truncated": truncated,
         "rows": rows,
         "errors": [],
+        **({"pii_redacted": masked} if masked else {}),
     }

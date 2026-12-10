@@ -1,0 +1,198 @@
+"""``x-det-pii`` schema tags: tagged paths, the review marker, and draft suggestions.
+
+Tags are annotations only (validation ignores ``x-*`` keys). A schema without
+``x-det-pii-reviewed`` is *unreviewed*: MCP tools show value shapes, not values.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from typing import Any
+
+PII_KEY = "x-det-pii"
+REVIEWED_KEY = "x-det-pii-reviewed"
+
+FieldPath = tuple[str, ...]
+
+# Name hints, matched on ``_``-separated tokens of the leaf name (after snake_case).
+_NAME_HINTS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (cat, re.compile(rf"(?:^|_)(?:{words})(?:_|$)"))
+    for cat, words in (
+        (
+            "special",
+            "religion|ethnicity|race|health|diagnosis|medical|sexual_orientation|"
+            "trade_union|biometric|genetic",
+        ),
+        ("criminal", "criminal|conviction|offence|offense"),
+        (
+            "direct",
+            "e_?mail|phone|mobile|ssn|social_security|passport|national_id|tax_id|"
+            "first_name|last_name|full_name|surname|given_name|dob|date_of_birth|birth_date|"
+            "birthdate|drivers?_licen[cs]e",
+        ),
+        ("online_id", "ip|ip_address|device_id|cookie|user_agent|mac_address|imei"),
+        (
+            "location",
+            "address|street|zip|zipcode|postal|postcode|lat|latitude|lon|lng|longitude|geo",
+        ),
+        ("quasi", "gender|sex|birth_year|age"),
+    )
+)
+
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
+_PHONE = re.compile(r"^\+?[\d\s().-]{7,20}$")
+_IPV4 = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
+_CARD = re.compile(r"^[\d -]{13,23}$")
+_MAX_VALUES = 200
+
+
+def _category(tag: Any) -> str:
+    if isinstance(tag, dict):
+        return str(tag.get("category") or "pii")
+    if isinstance(tag, str) and tag:
+        return tag
+    return "pii"
+
+
+def is_reviewed(schema: dict[str, Any]) -> bool:
+    return bool(schema.get(REVIEWED_KEY))
+
+
+def iter_props(schema: dict[str, Any]) -> Iterable[tuple[FieldPath, dict[str, Any]]]:
+    """Every property node with its path; array items share the array's path."""
+
+    def walk(node: Any, path: FieldPath) -> Iterable[tuple[FieldPath, dict[str, Any]]]:
+        if not isinstance(node, dict):
+            return
+        props = node.get("properties")
+        if isinstance(props, dict):
+            for name, child in props.items():
+                if isinstance(child, dict):
+                    yield (*path, str(name)), child
+                    yield from walk(child, (*path, str(name)))
+        items = node.get("items")
+        if isinstance(items, dict):
+            if path and PII_KEY in items:
+                yield path, items
+            yield from walk(items, path)
+        for key in ("anyOf", "oneOf", "allOf"):
+            for sub in node.get(key) or []:
+                yield from walk(sub, path)
+
+    yield from walk(schema, ())
+
+
+def pii_paths(schema: dict[str, Any]) -> dict[FieldPath, str]:
+    """Tagged property paths → category. A tag covers the whole subtree under it."""
+    out: dict[FieldPath, str] = {}
+    for path, node in iter_props(schema):
+        if PII_KEY in node and not any(path[:i] in out for i in range(1, len(path))):
+            out.setdefault(path, _category(node[PII_KEY]))
+    return out
+
+
+def suggested_paths(schema: dict[str, Any]) -> list[str]:
+    """Dotted paths whose tag still has ``suggested: true`` (not yet confirmed)."""
+    return sorted(
+        ".".join(path)
+        for path, node in iter_props(schema)
+        if isinstance(node.get(PII_KEY), dict) and node[PII_KEY].get("suggested")
+    )
+
+
+def _luhn(digits: str) -> bool:
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        d = int(ch)
+        if i % 2:
+            d = d * 2 - 9 if d > 4 else d * 2
+        total += d
+    return total % 10 == 0
+
+
+def _value_category(values: list[Any]) -> tuple[str, str] | None:
+    """(category, pattern) when most non-empty string values match one PII pattern."""
+    texts = [str(v).strip() for v in values if isinstance(v, (str, int)) and str(v).strip()]
+    if not texts:
+        return None
+    checks = (
+        ("direct", "email", lambda t: bool(_EMAIL.match(t))),
+        (
+            "direct",
+            "card_number",
+            lambda t: bool(_CARD.match(t))
+            and 13 <= len(d := re.sub(r"\D", "", t)) <= 19
+            and _luhn(d),
+        ),
+        ("online_id", "ipv4", lambda t: bool(_IPV4.match(t))),
+        (
+            "direct",
+            "phone",
+            lambda t: bool(_PHONE.match(t))
+            and 10 <= len(re.sub(r"\D", "", t)) <= 15
+            and not t.isdigit(),
+        ),
+    )
+    for cat, name, match in checks:
+        if sum(1 for t in texts if match(t)) * 2 > len(texts):
+            return cat, name
+    return None
+
+
+def _values_by_path(records: list[dict[str, Any]]) -> dict[FieldPath, list[Any]]:
+    out: dict[FieldPath, list[Any]] = {}
+
+    def walk(value: Any, path: FieldPath) -> None:
+        if isinstance(value, dict):
+            for k, v in value.items():
+                walk(v, (*path, str(k)))
+        elif isinstance(value, list):
+            for v in value:
+                walk(v, path)
+        elif value is not None and path:
+            bucket = out.setdefault(path, [])
+            if len(bucket) < _MAX_VALUES:
+                bucket.append(value)
+
+    for r in records:
+        walk(r, ())
+    return out
+
+
+def suggest_pii(
+    schema: dict[str, Any],
+    records: list[dict[str, Any]],
+    *,
+    existing: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Tag *schema* in place: carry tags from *existing*, then suggest by name/value.
+
+    Returns one entry per tag added (path, category, reason) — never values.
+    Suggested tags carry ``suggested: true`` until a human confirms them.
+    """
+    carried = pii_paths(existing) if existing else {}
+    carried_nodes = (
+        {p: n[PII_KEY] for p, n in iter_props(existing) if PII_KEY in n} if existing else {}
+    )
+    values = _values_by_path(records)
+    added: list[dict[str, Any]] = []
+    tagged: set[FieldPath] = set()
+    for path, node in list(iter_props(schema)):
+        if any(path[:i] in tagged for i in range(1, len(path) + 1)):
+            continue
+        if path in carried:
+            node[PII_KEY] = carried_nodes[path]
+            tagged.add(path)
+            added.append({"path": ".".join(path), "category": carried[path], "reason": "existing"})
+            continue
+        leaf = path[-1].lower()
+        hit = next(((cat, f"name:{leaf}") for cat, rx in _NAME_HINTS if rx.search(leaf)), None)
+        if hit is None and not node.get("properties"):
+            by_value = _value_category(values.get(path, []))
+            hit = (by_value[0], f"value:{by_value[1]}") if by_value else None
+        if hit:
+            node[PII_KEY] = {"category": hit[0], "suggested": True, "reason": hit[1]}
+            tagged.add(path)
+            added.append({"path": ".".join(path), "category": hit[0], "reason": hit[1]})
+    return added

@@ -5,6 +5,9 @@ description: >
   snake_case names and typed values. DET coerces source strings to these types
   before validation. Field meanings from NCEI Storm-Data-Bulk-csv-Format.pdf.
 type: object
+# PII-reviewed: public NOAA records of deceased persons (outside GDPR); age/sex
+# stay untagged so fatality reporting is unchanged.
+x-det-pii-reviewed: true
 required: [fatality_id, event_id]
 properties:
   fat_yearmonth:

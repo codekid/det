@@ -73,6 +73,13 @@ Config holds names, the environment holds values.
      mechanical type widenings are warned — dates stay strings unless you
      hand-edit `format` / stg)
    - Write schema only after confirm; keep `additionalProperties: false`
+   - **PII review (with the user — never decide alone):** walk `pii_suggestions`.
+     For each `x-det-pii` tag the user confirms, drop `suggested: true`; delete the
+     rest; ask about fields the detector cannot see (free-text notes, names in
+     IDs, health/religion/union data). Then set `x-det-pii-reviewed: true` at the
+     schema root. Until then MCP samples show value *shapes* only (and `wire` is
+     blocked), `det check` warns, and scaffold-dbt refuses unconfirmed tags. Do not
+     set `reviewed` just to see values.
 5. `scaffold_dbt_dry_run` → then `det scaffold-dbt -p …` if needed.
    Use `dbt.stg` for coalesce/sentinels/maps (see det-dbt); keep bronze wire-faithful.
 6. Smoke: `det run -p … -s …` (or extract/load), then `diagnose_pipeline` /

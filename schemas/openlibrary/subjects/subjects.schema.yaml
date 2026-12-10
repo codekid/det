@@ -4,6 +4,7 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $title: openlibrary.subjects
 type: object
+x-det-pii-reviewed: true
 required: [key, subject_key]
 properties:
   key: { type: string }

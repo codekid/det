@@ -40,6 +40,7 @@ def _write_pipeline(
     *,
     destination: dict | None = None,
     schema_props: dict | None = None,
+    reviewed: bool = True,
 ) -> Path:
     provider, source = canonical.split(".", 1)
     pipe_dir = root / "configs" / "pipelines" / provider
@@ -59,6 +60,7 @@ def _write_pipeline(
                 "required": ["id"],
                 "properties": props,
                 "additionalProperties": False,
+                **({"x-det-pii-reviewed": True} if reviewed else {}),
             }
         ),
         encoding="utf-8",
@@ -663,3 +665,124 @@ def test_create_server_registers_inspect_tools():
         "diagnose_pipeline",
     ):
         assert expected in names
+
+
+_PII_PROPS = {
+    "id": {"type": "integer"},
+    "event_name": {"type": "string", "maxLength": 20, "x-det-pii": {"category": "direct"}},
+    "customer": {
+        "type": "object",
+        "properties": {
+            "email": {"type": "string", "x-det-pii": {"category": "online_id"}},
+            "tier": {"type": "string"},
+        },
+    },
+}
+
+
+def test_sample_tools_redact_pii_tagged_fields(tmp_path: Path):
+    _write_pipeline(tmp_path, schema_props=_PII_PROPS)
+    start, end = "2026-08-06T00:00:00+00:00", "2026-08-07T00:00:00+00:00"
+    secret = "alice@example.com"
+    run_dir = _write_example_raw(
+        tmp_path,
+        start=start,
+        end=end,
+        run="2026-08-06T10:00:00+00:00",
+        events=[
+            {"id": 1, "eventName": "Alice A", "customer": {"email": secret, "tier": "gold"}},
+            {"id": 2, "eventName": "x" * 40, "customer": {"email": secret, "tier": "gold"}},
+        ],
+    )
+    rel = str(run_dir.relative_to(tmp_path))
+
+    wire = sample_raw("example_api.events", stage="wire", run_path=rel, root=tmp_path)
+    assert wire["rows"] == [] and wire["errors"][0]["error"] == "pii_wire_blocked"
+
+    for stage in ("rows", "named", "coerced"):
+        out = sample_raw("example_api.events", stage=stage, run_path=rel, root=tmp_path)
+        assert secret not in json.dumps(out) and "Alice A" not in json.dumps(out), stage
+        assert out["pii_redacted"] == ["customer.email", "event_name"]
+    named = sample_raw("example_api.events", stage="named", run_path=rel, root=tmp_path)
+    data = named["rows"][0]["data"]
+    assert data["id"] == 1 and data["customer"]["tier"] == "gold"
+    assert data["event_name"] == "[redacted:direct]"
+
+    checked = validate_sample("example_api.events", run_path=rel, root=tmp_path)
+    assert checked["ok"] is False
+    assert checked["schema_errors"][0]["path"] == ["event_name"]
+    assert "x" * 40 not in json.dumps(checked)
+
+    bronze = tmp_path / "lake" / "bronze" / "example_api" / "events_v1"
+    b_run = _mk_hive_run(bronze, start=start, end=end, run="2026-08-06T10:00:00+00:00")
+    row = {"id": 1, "event_name": "Alice A", "customer": {"email": secret, "tier": "gold"}}
+    (b_run / "data.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    write_manifest(
+        b_run,
+        {
+            "interval_start": start,
+            "interval_end": end,
+            "extract_run_datetime": "2026-08-06T10:00:00+00:00",
+        },
+    )
+    sampled = sample_bronze("example_api.events", root=tmp_path)
+    assert sampled["rows"][0]["data"]["customer"] == {
+        "email": "[redacted:online_id]",
+        "tier": "gold",
+    }
+    assert secret not in json.dumps(sampled)
+
+
+def test_reviewed_untagged_pipeline_samples_unchanged(tmp_path: Path):
+    _write_pipeline(tmp_path)
+    run_dir = _write_example_raw(
+        tmp_path,
+        start="2026-08-06T00:00:00+00:00",
+        end="2026-08-07T00:00:00+00:00",
+        run="2026-08-06T10:00:00+00:00",
+        events=[{"id": 1, "eventName": "alpha"}],
+    )
+    rel = str(run_dir.relative_to(tmp_path))
+    assert sample_raw("example_api.events", stage="wire", run_path=rel, root=tmp_path)["rows"]
+    named = sample_raw("example_api.events", stage="named", run_path=rel, root=tmp_path)
+    assert named["rows"][0]["data"]["event_name"] == "alpha"
+    assert "pii_redacted" not in named
+
+
+def test_unreviewed_schema_shows_shapes_not_values(tmp_path: Path):
+    _write_pipeline(tmp_path, reviewed=False)
+    start, end = "2026-08-06T00:00:00+00:00", "2026-08-07T00:00:00+00:00"
+    run_dir = _write_example_raw(
+        tmp_path,
+        start=start,
+        end=end,
+        run="2026-08-06T10:00:00+00:00",
+        events=[{"id": 1, "eventName": "Alice Smith"}, {"id": 2, "eventName": "x" * 99}],
+    )
+    rel = str(run_dir.relative_to(tmp_path))
+    wire = sample_raw("example_api.events", stage="wire", run_path=rel, root=tmp_path)
+    assert wire["errors"][0]["error"] == "pii_wire_blocked"
+
+    named = sample_raw("example_api.events", stage="named", run_path=rel, root=tmp_path)
+    assert named["rows"][0]["data"] == {"id": "[shape:9]", "event_name": "[shape:aaaaa aaaaa]"}
+    assert "Alice" not in json.dumps(named)
+    assert "x-det-pii-reviewed" in named["pii_review"]
+
+    checked = validate_sample("example_api.events", run_path=rel, root=tmp_path)
+    assert checked["rows_checked"] == 2
+
+    bronze = tmp_path / "lake" / "bronze" / "example_api" / "events_v1"
+    b_run = _mk_hive_run(bronze, start=start, end=end, run="2026-08-06T10:00:00+00:00")
+    row = {"id": 1, "event_name": "Alice Smith", "__extract_run_datetime": "2026-08-06T10:00:00"}
+    (b_run / "data.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    write_manifest(
+        b_run,
+        {
+            "interval_start": start,
+            "interval_end": end,
+            "extract_run_datetime": "2026-08-06T10:00:00+00:00",
+        },
+    )
+    data = sample_bronze("example_api.events", root=tmp_path)["rows"][0]["data"]
+    assert data["event_name"] == "[shape:aaaaa aaaaa]"
+    assert data["__extract_run_datetime"] == "2026-08-06T10:00:00"  # DET meta stays readable
