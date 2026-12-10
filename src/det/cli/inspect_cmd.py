@@ -51,6 +51,31 @@ def check_cmd(
         raise typer.Exit(code=1)
 
 
+@app.command("sample")
+def sample_cmd(
+    pipeline: str = typer.Option(..., "--pipeline", "-p", help="Pipeline id (provider.source)"),
+    layer: str = typer.Option("raw", "--layer", help="raw | bronze"),
+    stage: str = typer.Option("named", "--stage", help="raw stage: wire | rows | named | coerced"),
+    limit: int = typer.Option(20, "--limit", "-n"),
+    run_path: str | None = typer.Option(None, "--run-path", help="Lake-relative run dir"),
+    start: str | None = typer.Option(None, "--start", "-s", help="Interval start (inclusive)"),
+    end: str | None = typer.Option(None, "--end", "-e", help="Interval end (exclusive)"),
+    project_root: Path | None = typer.Option(None, "--project-root", help=_PROJECT_ROOT_HELP),
+) -> None:
+    """Print raw or bronze sample rows UNMASKED (operator only; MCP samples are masked)."""
+    from det.mcp.inspect import sample_bronze, sample_raw  # noqa: PLC0415
+
+    root = _project_root(project_root)
+    common = {"limit": limit, "run_path": run_path, "interval_start": start, "interval_end": end}
+    if layer == "raw":
+        out = sample_raw(pipeline, stage=stage, root=root, redact=False, **common)  # type: ignore[arg-type]
+    elif layer == "bronze":
+        out = sample_bronze(pipeline, root=root, redact=False, **common)
+    else:
+        raise typer.BadParameter("--layer must be raw or bronze")
+    typer.echo(json.dumps(out, indent=2, default=str))
+
+
 @app.command("list-pipelines")
 def list_pipelines_cmd(
     project_root: Path | None = typer.Option(None, "--project-root", help=_PROJECT_ROOT_HELP),

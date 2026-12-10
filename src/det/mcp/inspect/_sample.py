@@ -236,7 +236,10 @@ def sample_raw(
         "run": run,
         "run_path": run["path"],
         "rows": redact_rows(
-            rows, pii, known=field_paths(schema), key_fn=to_snake_case if snake else str
+            rows,
+            pii,
+            known=field_paths(schema) if redact else None,
+            key_fn=to_snake_case if snake else str,
         ),
         "errors": errors,
         "truncated": truncated,
@@ -257,7 +260,7 @@ def collect_validation_errors(
     for i, record in enumerate(records):
         for err in sorted(validator.iter_errors(record), key=lambda e: list(e.path)):
             entry = {"index": i, "path": list(err.path), "message": err.message}
-            errors.append(redact_schema_error(entry, pii, err))
+            errors.append(redact_schema_error(entry, pii, str(err.validator)))
             if len(errors) >= max_errors:
                 return errors
     return errors
@@ -885,17 +888,16 @@ def sample_bronze(
     interval_end: str | None = None,
     extract_run_datetime: str | None = None,
     root: Path | None = None,
+    redact: bool = True,
 ) -> dict[str, Any]:
     """Sample landed bronze rows. Inspection only — rebuild from raw via migrate.
 
     Iceberg uses DuckDB ``iceberg_scan`` with a default extract-run lookback
     (local/s3); ``gs://`` uses a bounded PyIceberg read. ``x-det-pii`` tagged
-    fields are masked.
+    fields are masked. *redact* is internal (operator CLI); MCP never passes it.
     """
     base = _root(root)
     config, _ = _load_pipeline(pipeline, base)
-    schema = load_json_schema(resolve_path(base, config.schema_path))
-    pii = mask_policy(schema)
     out = _sample_bronze_unmasked(
         config,
         base=base,
@@ -905,6 +907,10 @@ def sample_bronze(
         interval_end=interval_end,
         extract_run_datetime=extract_run_datetime,
     )
+    if not redact:
+        return out
+    schema = load_json_schema(resolve_path(base, config.schema_path))
+    pii = mask_policy(schema)
     return {
         **out,
         "rows": redact_rows(out.get("rows") or [], pii, known=field_paths(schema), meta=True),

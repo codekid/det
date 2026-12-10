@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from det.cli.inspect_cmd import sample_cmd
 from det.destinations.models import bronze_dataset_dir, lake_root
 from det.ingestion.duckdb_writer import write_duckdb_table
 from det.ingestion.iceberg_writer import write_iceberg_table
@@ -749,7 +750,9 @@ def test_reviewed_untagged_pipeline_samples_unchanged(tmp_path: Path):
     assert "pii_redacted" not in named
 
 
-def test_unreviewed_schema_shows_shapes_not_values(tmp_path: Path):
+def test_unreviewed_schema_shows_shapes_not_values(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
     _write_pipeline(tmp_path, reviewed=False)
     start, end = "2026-08-06T00:00:00+00:00", "2026-08-07T00:00:00+00:00"
     run_dir = _write_example_raw(
@@ -789,6 +792,20 @@ def test_unreviewed_schema_shows_shapes_not_values(tmp_path: Path):
             "extract_run_datetime": "2026-08-06T10:00:00+00:00",
         },
     )
+    # Operator CLI is unmasked (MCP never exposes it).
+    sample_cmd(
+        pipeline="example_api.events",
+        layer="raw",
+        stage="named",
+        limit=20,
+        run_path=rel,
+        start=None,
+        end=None,
+        project_root=tmp_path,
+    )
+    printed = capsys.readouterr().out
+    assert "Alice Smith" in printed and "Bob Jones" in printed
+
     data = sample_bronze("example_api.events", root=tmp_path)["rows"][0]["data"]
     assert data["event_name"] == "[shape:aaaaa aaaaa]"
     assert data["__extract_run_datetime"] == "2026-08-06T10:00:00"  # DET meta stays readable

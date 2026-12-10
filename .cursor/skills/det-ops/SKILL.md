@@ -28,6 +28,9 @@ Install: `uv pip install -e ".[mcp]"`.
    - `validate_sample` — coerce/schema errors as data (raise `limit` toward 1000 for
      nested/noisy APIs so rare extra fields show up)
    - `sample_bronze` — landed rows (FS / Iceberg / DuckDB / Postgres); inspection only
+   - Samples are PII-masked: keys as sent, tagged values `[redacted:…]`, undeclared
+     (drift) values as shapes. If the user needs real values, ask them to run
+     `det sample -p … [--layer bronze]` (unmasked, operator-only; never run it yourself)
    - `read_manifest` on a raw run path
    - `list_runs` / `summarize_runs` — extract/load attempts (failures included)
 5. If raw is empty: check extract interval (`-s`/`-e`), source plugin, and lake

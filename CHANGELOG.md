@@ -26,13 +26,20 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   Redrafts carry tags over from the existing schema file.
 - `det check`: `pii_unconfirmed` (error) while any tag is still `suggested`;
   `pii_unreviewed` (warning) when the schema lacks `x-det-pii-reviewed`.
+- `det sample -p <pipeline> [--layer raw|bronze] [--stage …]`: operator-only CLI that
+  prints sample rows **unmasked** (MCP samples stay masked; not exposed via MCP).
 
 ### Changed (breaking)
 
 - Unreviewed schemas are default-deny in MCP. Without `x-det-pii-reviewed`, sample
   tools and `query_analytics` show value **shapes** (`aaaaa@aaa.aa`, `9999`) instead
   of values, and `sample_raw` `stage=wire` returns `pii_wire_blocked` (also for any
-  tagged schema). `__*` DET meta stays readable. While any pipeline is unreviewed,
+  tagged schema). DET meta columns stay readable in bronze samples.
+- MCP samples show every key as the source sends it but shape values at paths the
+  schema does not declare (drift fields, free-form objects), even in reviewed
+  schemas. Drift field names stay visible in samples and `additionalProperties`
+  errors. A name or email used as a map key is shown; vetting the source for that
+  is the operator's responsibility. While any pipeline is unreviewed,
   `query_analytics` on gold / non-DET tables shapes every column (lineage unknown).
   **Upgrade:** review each schema, tag personal-data fields, set
   `x-det-pii-reviewed: true`.

@@ -82,6 +82,11 @@ Config holds names, the environment holds values.
      error `pii_unconfirmed` and scaffold-dbt refuses to run; once confirmed but
      not yet reviewed, `det check` warns `pii_unreviewed`. Do not set `reviewed`
      just to see values.
+   - MCP samples always show keys as sent, so check with the user whether the source
+     uses personal data as map keys (names, emails, user IDs as object keys). DET
+     cannot detect that; it is the user's call. To see real values, ask the
+     **user** to run `det sample -p … --stage named` (unmasked, operator-only).
+     Never run it yourself.
 5. `scaffold_dbt_dry_run` → then `det scaffold-dbt -p …` if needed.
    Use `dbt.stg` for coalesce/sentinels/maps (see det-dbt); keep bronze wire-faithful.
 6. Smoke: `det run -p … -s …` (or extract/load), then `diagnose_pipeline` /

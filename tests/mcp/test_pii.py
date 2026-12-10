@@ -83,8 +83,8 @@ def test_redact_masks_nested_lists_json_strings_and_keeps_nulls():
         known=field_paths(SCHEMA),
         key_fn=to_snake_case,
     )
-    # Wire keys show as their schema names (never raw keys matched only by naming).
-    assert wire == {"email": "[redacted:direct]", "line_items": [{"sku": "[redacted:quasi]"}]}
+    # Wire keys keep the source spelling; tags resolve through key_fn.
+    assert wire == {"Email": "[redacted:direct]", "lineItems": [{"SKU": "[redacted:quasi]"}]}
 
 
 def test_error_paths_and_coerce_messages():
@@ -128,40 +128,40 @@ def test_coerce_errors_redact_by_structured_path():
     assert "secret" not in redact_coerce_error(bare.value, {("other",): "direct"})
 
 
-def test_redact_shows_only_keys_declared_at_their_path():
+def test_redact_shows_keys_and_shapes_undeclared_values():
     schema = {
         "type": "object",
         "properties": {
-            "alice_smith": {"type": "string"},
+            "id": {"type": "integer"},
             "customer": {"type": "object", "properties": {"tier": {"type": "string"}}},
+            "prefs": {"type": "object"},
         },
     }
     known = field_paths(schema)
     row = {
-        "customer": {"tier": "gold", "Alice Smith": "active", "alice_smith": 1, "__p@x.io": 2},
-        "__extract_run_datetime": "t",
-        "__other": 3,
+        "id": 7,
+        "customer": {"tier": "gold", "Alice Smith": "vip"},
+        "loyalty_points": 120,
+        "prefs": {"theme": "dark"},
+        "__extract_run_datetime": "2026-12-10",
     }
-    out = redact(row, {("other",): "direct"}, known=known, key_fn=to_snake_case, meta=True)
+    # Reviewed, no tags: declared values visible, keys as sent, undeclared values shaped.
+    out = redact(row, {}, known=known, meta=True)
     assert out == {
-        "customer": {
-            "tier": "gold",
-            "[key#1:aaaaa aaaaa]": "active",  # alice_smith is declared, but not here
-            "[key#2:aaaaa_aaaaa]": 1,
-            "[key#3:__a@a.aa]": 2,
-        },
-        "__extract_run_datetime": "t",
-        "[key#2:__aaaaa]": 3,
+        "id": 7,
+        "customer": {"tier": "gold", "Alice Smith": "[shape:aaa]"},
+        "loyalty_points": "[shape:999]",
+        "prefs": {"theme": "[shape:aaaa]"},
+        "__extract_run_datetime": "2026-12-10",
     }
     # Raw source rows (meta=False) may carry their own "__extract_run_datetime".
-    raw = redact({"__extract_run_datetime": "Alice"}, {("other",): "direct"}, known=known)
-    assert raw == {"[key#0:__aaaaaaa_aaa_aaaaaaaa]": "Alice"}
-    # A wire key that only matches after naming shows as the schema name, not raw.
-    wire = redact({"Alice Smith": "x"}, {("other",): "direct"}, known=known, key_fn=to_snake_case)
-    assert wire == {"alice_smith": "x"}
+    raw = redact({"__extract_run_datetime": "Bob Jones"}, {}, known=known)
+    assert raw == {"__extract_run_datetime": "[shape:aaa aaaaa]"}
+    # No known paths (unmasked internal callers) and no tags: untouched.
+    assert redact(row, {}) is row
 
 
-def test_additional_properties_error_shapes_unexpected_keys():
+def test_key_only_schema_errors_keep_key_names():
     schema = {
         "type": "object",
         "additionalProperties": False,
@@ -170,11 +170,10 @@ def test_additional_properties_error_shapes_unexpected_keys():
             "email": {"type": "string", "x-det-pii": "direct"},
         },
     }
-    (error,) = Draft202012Validator(schema).iter_errors({"id": 1, "Alice Smith": "vip"})
+    (error,) = Draft202012Validator(schema).iter_errors({"id": 1, "loyalty_points": 5})
     entry = {"path": [], "message": error.message}
-    out = redact_schema_error(entry, pii_paths(schema), error)
-    assert "Alice" not in out["message"]
-    assert "[key:aaaaa aaaaa]" in out["message"]
+    assert redact_schema_error(entry, pii_paths(schema), str(error.validator)) == entry
+    assert "loyalty_points" in entry["message"]
 
 
 def test_relation_columns_and_query_policy():

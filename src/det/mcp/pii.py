@@ -16,8 +16,6 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from jsonschema import ValidationError
-
 from det.runtime.coerce import CoerceError
 from det.runtime.config import load_pipeline_config, resolve_path
 from det.runtime.ids import dbt_model_slug
@@ -29,10 +27,17 @@ from det.validation.pii import FieldPath, is_reviewed, iter_props, pii_paths
 UNREVIEWED = "unreviewed"
 ALL_COLUMNS = "*"
 
-# jsonschema validators whose messages name keys, never instance values.
-_KEY_ONLY_VALIDATORS = frozenset({"required", "dependentRequired"})
-# Validators whose messages quote instance keys (possibly data).
-_KEY_QUOTING_VALIDATORS = frozenset({"propertyNames", "unevaluatedProperties"})
+# jsonschema validators whose messages name keys, never instance values. Keys are
+# shown like in samples (unexpected keys are how drift is debugged).
+_KEY_ONLY_VALIDATORS = frozenset(
+    {
+        "required",
+        "dependentRequired",
+        "additionalProperties",
+        "unevaluatedProperties",
+        "propertyNames",
+    }
+)
 META_COLUMNS = frozenset(
     {
         "__row_hash",
@@ -54,7 +59,7 @@ def mask_policy(schema: dict[str, Any]) -> dict[FieldPath, str]:
 
 
 def field_paths(schema: dict[str, Any]) -> frozenset[FieldPath]:
-    """Every declared property path in *schema* (dict keys safe to show at that path)."""
+    """Every declared property path in *schema* (values elsewhere are unreviewed)."""
     return frozenset(path for path, _ in iter_props(schema))
 
 
@@ -113,38 +118,29 @@ def redact(
     value: Any,
     paths: dict[FieldPath, str],
     *,
-    known: frozenset[FieldPath] = frozenset(),
+    known: frozenset[FieldPath] | None = None,
     key_fn: Callable[[str], str] = str,
     path: FieldPath = (),
     meta: bool = False,
 ) -> Any:
     """Copy of *value* with tagged paths masked. *key_fn* maps wire keys to schema names.
 
-    A dict key shows only if ``(*path, key)`` is in *known* (``field_paths``) or, with
-    *meta* (bronze rows DET wrote), is top-level DET meta. Others are data (emails,
-    names, IDs as map keys) and shown as their shape. A key that only matches after
-    *key_fn* shows as the schema name.
+    Keys are shown as the source sends them: a name or email used as a map key is
+    the operator's due diligence on the source. With *known* (``field_paths``),
+    values at undeclared paths (drift, free-form objects) were never reviewed and
+    are shown as their shape. *meta* (bronze rows DET wrote) keeps top-level DET
+    meta columns readable.
     """
-    if not paths:
+    if not paths and known is None:
         return value
     cat = _tagged(paths, path, meta=meta) if path else None
     if cat and cat != UNREVIEWED:
         return mask(value, cat)
+    if path and known is not None and path not in known and not (meta and _is_meta(path)):
+        cat = UNREVIEWED
     kw: dict[str, Any] = {"known": known, "key_fn": key_fn, "meta": meta}
     if isinstance(value, dict):
-        out: dict[Any, Any] = {}
-        for i, (k, v) in enumerate(value.items()):
-            key = str(k)
-            name = key_fn(key)
-            child = (*path, name)
-            if (*path, key) in known or (meta and _is_meta((*path, key))):
-                shown = key
-            elif child in known and name not in out:
-                shown = name
-            else:
-                shown = f"[key#{i}:{_pattern(key)}]"
-            out[shown] = redact(v, paths, **kw, path=child)
-        return out
+        return {k: redact(v, paths, **kw, path=(*path, key_fn(str(k)))) for k, v in value.items()}
     if isinstance(value, list):
         return [redact(v, paths, **kw, path=path) for v in value]
     if isinstance(value, str) and path and (cat or _has_tagged_below(paths, path)):
@@ -160,7 +156,7 @@ def redact_rows(
     rows: list[dict[str, Any]], paths: dict[FieldPath, str], **kw: Any
 ) -> list[dict[str, Any]]:
     """Mask ``row["data"]`` for MCP sample payloads (``{"index", "data", …}``)."""
-    if not paths:
+    if not paths and kw.get("known") is None:
         return rows
     return [{**r, "data": redact(r.get("data"), paths, **kw)} if "data" in r else r for r in rows]
 
@@ -175,35 +171,14 @@ def touches_pii(paths: dict[FieldPath, str], path: Iterable[Any]) -> str | None:
 
 
 def redact_schema_error(
-    err: dict[str, Any], paths: dict[FieldPath, str], error: ValidationError
+    err: dict[str, Any], paths: dict[FieldPath, str], validator: str
 ) -> dict[str, Any]:
-    validator = str(error.validator)
-    if not paths:
-        return err
-    instance = error.instance
-    if validator == "additionalProperties" and isinstance(instance, dict):
-        # Unexpected keys are undeclared by definition, so they may be data.
-        keys = ", ".join(
-            f"[key:{_pattern(str(k))}]" for k in _additional_keys(instance, error.schema)
-        )
-        return {**err, "message": f"Additional properties are not allowed ({keys} unexpected)"}
-    if validator in _KEY_QUOTING_VALIDATORS:
-        return {**err, "message": f"{validator} failed (keys redacted)"}
     if validator in _KEY_ONLY_VALIDATORS:
         return err
     cat = touches_pii(paths, err.get("path") or [])
     if not cat:
         return err
     return {**err, "message": f"{validator} failed (value redacted: {cat})"}
-
-
-def _additional_keys(instance: dict[Any, Any], schema: Any) -> list[Any]:
-    schema = schema if isinstance(schema, dict) else {}
-    props = schema.get("properties") or {}
-    patterns = schema.get("patternProperties") or {}
-    return [
-        k for k in instance if k not in props and not any(re.search(p, str(k)) for p in patterns)
-    ]
 
 
 def redact_coerce_error(exc: CoerceError, paths: dict[FieldPath, str]) -> str:
