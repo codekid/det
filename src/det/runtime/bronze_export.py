@@ -77,13 +77,6 @@ def _has_fractional_seconds(value: object) -> bool:
     return int(parsed.microsecond) != 0
 
 
-def _hive_run_matches(got: str, want: str) -> bool:
-    if got == want:
-        return True
-    # Hive dirs are second-precision; still find the partition for fractional wants.
-    return _second_precision_iso(got) == _second_precision_iso(want)
-
-
 def _assert_requested_run(identity: tuple[str, str, str], want: str) -> None:
     """Ensure a requested extract-run selects the row identity (or second-precision)."""
     row_run = identity_iso(identity[2])
@@ -121,30 +114,29 @@ def _load_filesystem_batches(
     extract_run_datetime: str | None,
     settings: DetSettings | None,
 ) -> list[tuple[tuple[str, str, str], list[dict[str, Any]]]]:
-    # Probe one past the list cap so a partial window cannot silently omit runs.
+    want = (
+        identity_iso(extract_run_datetime) if extract_run_datetime is not None else None
+    )
+    # Filter extract-run during enumeration so --extract-run-datetime can avoid
+    # the window cap; probe one past the cap so a partial list cannot omit runs.
     runs = walk_hive_runs(
         bronze_dataset_dir(config, project_root, settings=settings),
         root=project_root,
         limit=DEFAULT_LIST_LIMIT + 1,
         interval_start=interval_start,
         interval_end=interval_end,
+        extract_run_datetime=want,
         normalize_iso=True,
         require_committed=True,
     )
     if len(runs) > DEFAULT_LIST_LIMIT:
+        hint = "narrow -s/-e"
+        if want is None:
+            hint += " or pass --extract-run-datetime"
         raise ValueError(
             f"filesystem export matched more than {DEFAULT_LIST_LIMIT} committed "
-            "runs in the window; refusing a partial export (narrow -s/-e or "
-            "--extract-run-datetime)"
+            f"runs in the window; refusing a partial export ({hint})"
         )
-    want: str | None = None
-    if extract_run_datetime is not None:
-        want = identity_iso(extract_run_datetime)
-        runs = [
-            r
-            for r in runs
-            if _hive_run_matches(identity_iso(r["extract_run_datetime"]), want)
-        ]
     batches: list[tuple[tuple[str, str, str], list[dict[str, Any]]]] = []
     for run in runs:
         run_dir = _resolve_run_dir(str(run["path"]), project_root=project_root)

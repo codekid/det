@@ -198,20 +198,64 @@ def test_filesystem_export_raises_when_list_cap_exceeded(tmp_path: Path) -> None
         patch(
             "det.runtime.bronze_export.walk_hive_runs",
             return_value=over,
-        ),
+        ) as walk,
         patch(
             "det.runtime.bronze_export.bronze_dataset_dir",
             return_value=tmp_path / "bronze",
         ),
         patch("det.runtime.bronze_export.DEFAULT_LIST_LIMIT", 200),
     ):
-        with pytest.raises(ValueError, match="more than 200 committed runs"):
+        with pytest.raises(
+            ValueError,
+            match=r"more than 200 committed runs.*narrow -s/-e or pass --extract-run-datetime",
+        ):
             load_bronze_export_rows(
                 cfg,
                 project_root=tmp_path,
                 interval_start="2026-08-06",
                 interval_end="2026-08-07",
             )
+        assert walk.call_args.kwargs.get("extract_run_datetime") is None
+
+
+def test_filesystem_export_extract_run_filters_before_cap(
+    tmp_path: Path, project_root: Path
+) -> None:
+    """Selecting one extract-run must not trip the window list cap."""
+    lake = tmp_path / "lake"
+    bronze = lake / "bronze" / "noaa" / "storm_events_v1"
+    interval_start = "2026-08-06T00:00:00+00:00"
+    interval_end = "2026-08-07T00:00:00+00:00"
+    keep = "2026-08-06T12:00:00+00:00"
+    # 201 other second-precision runs in the same window (would trip the cap alone).
+    for i in range(201):
+        run = f"2026-08-06T11:{i // 60:02d}:{i % 60:02d}+00:00"
+        _write_run(
+            bronze,
+            interval_start=interval_start,
+            interval_end=interval_end,
+            extract_run=run,
+        )
+    _write_run(
+        bronze,
+        interval_start=interval_start,
+        interval_end=interval_end,
+        extract_run=keep,
+    )
+    settings = DetSettings.from_env(project_root=tmp_path).with_overrides(
+        lake_path=str(lake)
+    )
+    cfg = _fs_config(project_root)
+    batches = load_bronze_export_rows(
+        cfg,
+        project_root=tmp_path,
+        interval_start="2026-08-06",
+        interval_end="2026-08-07",
+        extract_run_datetime=keep,
+        settings=settings,
+    )
+    assert len(batches) == 1
+    assert batches[0][0][2] == keep
 
 
 def test_export_bq_cli_leases_each_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
