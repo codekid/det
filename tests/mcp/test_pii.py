@@ -3,14 +3,16 @@ from __future__ import annotations
 import json
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from det.mcp.pii import (
     column_category,
-    field_names,
+    field_paths,
     pii_paths,
     query_pii_columns,
     redact,
     redact_coerce_error,
+    redact_schema_error,
     relation_columns,
     touches_pii,
 )
@@ -66,7 +68,7 @@ def test_redact_masks_nested_lists_json_strings_and_keeps_nulls():
         "line_items": json.dumps([{"sku": "A-1", "qty": 2}]),
         "phones": ["555"],
     }
-    out = redact(row, paths, known=field_names(SCHEMA))
+    out = redact(row, paths, known=field_paths(SCHEMA))
     assert out["id"] == 7
     assert out["email"] is None
     assert out["customer"] == {"id": "[redacted:direct]", "tier": "gold"}
@@ -78,10 +80,11 @@ def test_redact_masks_nested_lists_json_strings_and_keeps_nulls():
     wire = redact(
         {"Email": "a@b.c", "lineItems": [{"SKU": "x"}]},
         paths,
-        known=field_names(SCHEMA),
+        known=field_paths(SCHEMA),
         key_fn=to_snake_case,
     )
-    assert wire == {"Email": "[redacted:direct]", "lineItems": [{"SKU": "[redacted:quasi]"}]}
+    # Wire keys show as their schema names (never raw keys matched only by naming).
+    assert wire == {"email": "[redacted:direct]", "line_items": [{"sku": "[redacted:quasi]"}]}
 
 
 def test_error_paths_and_coerce_messages():
@@ -125,14 +128,50 @@ def test_coerce_errors_redact_by_structured_path():
     assert "secret" not in redact_coerce_error(bare.value, {("other",): "direct"})
 
 
-def test_redact_shows_only_schema_field_names_as_keys():
-    known = field_names(SCHEMA)
-    row = {"customer": {"tier": "gold", "Alice Smith": "active", "a@b.c": 1}, "__meta": 1}
-    out = redact(row, {("other",): "direct"}, known=known)
-    assert out == {
-        "customer": {"tier": "gold", "[key#1:aaaaa aaaaa]": "active", "[key#2:a@a.a]": 1},
-        "__meta": 1,
+def test_redact_shows_only_keys_declared_at_their_path():
+    schema = {
+        "type": "object",
+        "properties": {
+            "alice_smith": {"type": "string"},
+            "customer": {"type": "object", "properties": {"tier": {"type": "string"}}},
+        },
     }
+    known = field_paths(schema)
+    row = {
+        "customer": {"tier": "gold", "Alice Smith": "active", "alice_smith": 1, "__p@x.io": 2},
+        "__extract_run_datetime": "t",
+        "__other": 3,
+    }
+    out = redact(row, {("other",): "direct"}, known=known, key_fn=to_snake_case)
+    assert out == {
+        "customer": {
+            "tier": "gold",
+            "[key#1:aaaaa aaaaa]": "active",  # alice_smith is declared, but not here
+            "[key#2:aaaaa_aaaaa]": 1,
+            "[key#3:__a@a.aa]": 2,
+        },
+        "__extract_run_datetime": "t",
+        "[key#2:__aaaaa]": 3,
+    }
+    # A wire key that only matches after naming shows as the schema name, not raw.
+    wire = redact({"Alice Smith": "x"}, {("other",): "direct"}, known=known, key_fn=to_snake_case)
+    assert wire == {"alice_smith": "x"}
+
+
+def test_additional_properties_error_shapes_unexpected_keys():
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "id": {"type": "integer"},
+            "email": {"type": "string", "x-det-pii": "direct"},
+        },
+    }
+    (error,) = Draft202012Validator(schema).iter_errors({"id": 1, "Alice Smith": "vip"})
+    entry = {"path": [], "message": error.message}
+    out = redact_schema_error(entry, pii_paths(schema), error)
+    assert "Alice" not in out["message"]
+    assert "[key:aaaaa aaaaa]" in out["message"]
 
 
 def test_relation_columns_and_query_policy():

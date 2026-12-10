@@ -19,7 +19,7 @@ from det.destinations.models import (
 from det.ingestion.iceberg_catalog_factory import lake_ref_uri
 from det.mcp.errors import sanitize_detail
 from det.mcp.pii import (
-    field_names,
+    field_paths,
     mask_policy,
     pii_meta,
     redact_coerce_error,
@@ -236,7 +236,7 @@ def sample_raw(
         "run": run,
         "run_path": run["path"],
         "rows": redact_rows(
-            rows, pii, known=field_names(schema), key_fn=to_snake_case if snake else str
+            rows, pii, known=field_paths(schema), key_fn=to_snake_case if snake else str
         ),
         "errors": errors,
         "truncated": truncated,
@@ -257,7 +257,7 @@ def collect_validation_errors(
     for i, record in enumerate(records):
         for err in sorted(validator.iter_errors(record), key=lambda e: list(e.path)):
             entry = {"index": i, "path": list(err.path), "message": err.message}
-            errors.append(redact_schema_error(entry, pii, str(err.validator)))
+            errors.append(redact_schema_error(entry, pii, err))
             if len(errors) >= max_errors:
                 return errors
     return errors
@@ -907,7 +907,7 @@ def sample_bronze(
     )
     return {
         **out,
-        "rows": redact_rows(out.get("rows") or [], pii, known=field_names(schema)),
+        "rows": redact_rows(out.get("rows") or [], pii, known=field_paths(schema)),
         **pii_meta(pii),
     }
 
