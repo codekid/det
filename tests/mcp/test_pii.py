@@ -2,15 +2,19 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from det.mcp.pii import (
     column_category,
+    field_names,
     pii_paths,
     query_pii_columns,
     redact,
-    redact_coerce_message,
+    redact_coerce_error,
     relation_columns,
     touches_pii,
 )
+from det.runtime.coerce import CoerceError, coerce_record, coerce_value
 from det.runtime.naming import to_snake_case
 
 SCHEMA = {
@@ -62,7 +66,7 @@ def test_redact_masks_nested_lists_json_strings_and_keeps_nulls():
         "line_items": json.dumps([{"sku": "A-1", "qty": 2}]),
         "phones": ["555"],
     }
-    out = redact(row, paths)
+    out = redact(row, paths, known=field_names(SCHEMA))
     assert out["id"] == 7
     assert out["email"] is None
     assert out["customer"] == {"id": "[redacted:direct]", "tier": "gold"}
@@ -71,7 +75,12 @@ def test_redact_masks_nested_lists_json_strings_and_keeps_nulls():
     assert out["phones"] == "[redacted:pii]"
     assert row["customer"]["id"] == 42  # input untouched
 
-    wire = redact({"Email": "a@b.c", "lineItems": [{"SKU": "x"}]}, paths, key_fn=to_snake_case)
+    wire = redact(
+        {"Email": "a@b.c", "lineItems": [{"SKU": "x"}]},
+        paths,
+        known=field_names(SCHEMA),
+        key_fn=to_snake_case,
+    )
     assert wire == {"Email": "[redacted:direct]", "lineItems": [{"SKU": "[redacted:quasi]"}]}
 
 
@@ -80,21 +89,50 @@ def test_error_paths_and_coerce_messages():
     assert touches_pii(paths, ["line_items", 0, "sku"]) == "quasi"
     assert touches_pii(paths, ["customer"]) == "pii"  # container error may print the object
     assert touches_pii(paths, ["customer", "tier"]) is None
-    msg = redact_coerce_message("customer.id: cannot coerce 'abc' to integer", paths)
-    assert "abc" not in msg and "customer.id" in msg
-    ok = "line_items[0].qty: cannot coerce 'x' to integer"
-    assert redact_coerce_message(ok, paths) == ok
-
-    # Identity naming keeps "." / ":" in field names.
-    odd = {("a.b",): "direct", ("x:y",): "quasi"}
-    assert "secret" not in redact_coerce_message("a.b: cannot coerce 'secret' to integer", odd)
-    assert "secret" not in redact_coerce_message("x:y: cannot coerce 'secret' to integer", odd)
-    assert redact_coerce_message("garbled 'secret'", odd) == "coerce failed (value redacted: pii)"
 
 
-def test_redact_masks_data_like_dict_keys():
-    out = redact({"by_user": {"alice@example.com": 1, "plain key": 2}}, {("other",): "direct"})
-    assert out == {"by_user": {"[key#0:aaaaa@aaaaaaa.aaa]": 1, "plain key": 2}}
+def _coerce_error(row: dict, schema: dict) -> CoerceError:
+    with pytest.raises(CoerceError) as info:
+        coerce_record(row, schema)
+    return info.value
+
+
+def test_coerce_errors_redact_by_structured_path():
+    paths = pii_paths(SCHEMA)
+    exc = _coerce_error({"customer": {"id": "abc"}}, SCHEMA)
+    assert exc.path == ["customer", "id"]
+    assert redact_coerce_error(exc, paths) == "customer.id: coerce failed (value redacted: direct)"
+    ok = _coerce_error({"line_items": [{"qty": 1}, {"qty": "x"}]}, SCHEMA)
+    assert ok.path == ["line_items", 1, "qty"]
+    assert redact_coerce_error(ok, paths) == str(ok)
+    tagged_item = _coerce_error({"line_items": [{"sku": 1, "qty": "x"}]}, SCHEMA)
+    assert redact_coerce_error(tagged_item, paths) == str(tagged_item)  # qty, not sku
+
+    # Identity naming: names that look like paths, coerce phrases, or indexes.
+    for name in ("a.b", "x:y", "a: cannot coerce b", "a[0]"):
+        schema = {
+            "type": "object",
+            "properties": {name: {"type": "integer"}, "a": {"type": "integer"}},
+        }
+        exc = _coerce_error({name: "secret"}, schema)
+        assert "secret" not in redact_coerce_error(exc, {(name,): "direct"})
+        assert "secret" in redact_coerce_error(
+            _coerce_error({"a": "secret"}, schema), {(name,): "direct"}
+        )
+
+    with pytest.raises(CoerceError) as bare:
+        coerce_value("secret", {"type": "integer"}, field="x")
+    assert "secret" not in redact_coerce_error(bare.value, {("other",): "direct"})
+
+
+def test_redact_shows_only_schema_field_names_as_keys():
+    known = field_names(SCHEMA)
+    row = {"customer": {"tier": "gold", "Alice Smith": "active", "a@b.c": 1}, "__meta": 1}
+    out = redact(row, {("other",): "direct"}, known=known)
+    assert out == {
+        "customer": {"tier": "gold", "[key#1:aaaaa aaaaa]": "active", "[key#2:a@a.a]": 1},
+        "__meta": 1,
+    }
 
 
 def test_relation_columns_and_query_policy():

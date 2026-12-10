@@ -19,9 +19,10 @@ from det.destinations.models import (
 from det.ingestion.iceberg_catalog_factory import lake_ref_uri
 from det.mcp.errors import sanitize_detail
 from det.mcp.pii import (
+    field_names,
     mask_policy,
     pii_meta,
-    redact_coerce_message,
+    redact_coerce_error,
     redact_rows,
     redact_schema_error,
 )
@@ -119,7 +120,7 @@ def _iter_load_rows(
             typed = coerce_record(named, schema)
         except CoerceError as exc:
             errors.append(
-                {"index": idx, "phase": "coerce", "message": redact_coerce_message(str(exc), pii)}
+                {"index": idx, "phase": "coerce", "message": redact_coerce_error(exc, pii)}
             )
             continue
         rows.append(
@@ -190,7 +191,8 @@ def sample_raw(
         extract_run_datetime=extract_run_datetime,
     )
     run_dir = _raw_run_dir(run, base)
-    pii = mask_policy(load_json_schema(resolve_path(base, config.schema_path))) if redact else {}
+    schema = load_json_schema(resolve_path(base, config.schema_path)) if redact else {}
+    pii = mask_policy(schema) if redact else {}
 
     if stage == "wire" and pii:
         return {
@@ -233,12 +235,13 @@ def sample_raw(
         "limit": capped,
         "run": run,
         "run_path": run["path"],
-        "rows": redact_rows(rows, pii, key_fn=to_snake_case if snake else str),
+        "rows": redact_rows(
+            rows, pii, known=field_names(schema), key_fn=to_snake_case if snake else str
+        ),
         "errors": errors,
         "truncated": truncated,
         **pii_meta(pii),
     }
-
 
 
 def collect_validation_errors(
@@ -314,7 +317,7 @@ def validate_sample(
             typed = coerce_record(named, schema)
         except CoerceError as exc:
             coerce_errors.append(
-                {"index": idx, "path": [], "message": redact_coerce_message(str(exc), pii)}
+                {"index": idx, "path": [], "message": redact_coerce_error(exc, pii)}
             )
             if len(coerce_errors) + len(schema_errors) >= err_cap:
                 break
@@ -891,7 +894,8 @@ def sample_bronze(
     """
     base = _root(root)
     config, _ = _load_pipeline(pipeline, base)
-    pii = mask_policy(load_json_schema(resolve_path(base, config.schema_path)))
+    schema = load_json_schema(resolve_path(base, config.schema_path))
+    pii = mask_policy(schema)
     out = _sample_bronze_unmasked(
         config,
         base=base,
@@ -901,7 +905,11 @@ def sample_bronze(
         interval_end=interval_end,
         extract_run_datetime=extract_run_datetime,
     )
-    return {**out, "rows": redact_rows(out.get("rows") or [], pii), **pii_meta(pii)}
+    return {
+        **out,
+        "rows": redact_rows(out.get("rows") or [], pii, known=field_names(schema)),
+        **pii_meta(pii),
+    }
 
 
 def _sample_bronze_unmasked(

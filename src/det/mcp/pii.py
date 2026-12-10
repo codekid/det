@@ -16,22 +16,19 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
+from det.runtime.coerce import CoerceError
 from det.runtime.config import load_pipeline_config, resolve_path
 from det.runtime.ids import dbt_model_slug
 from det.runtime.pipelines import discover_pipeline_files
 from det.scaffold.flatten import iter_relation_paths, path_parts_to_column
 from det.validation.jsonschema_validator import load_json_schema
-from det.validation.pii import FieldPath, is_reviewed, pii_paths
+from det.validation.pii import FieldPath, is_reviewed, iter_props, pii_paths
 
 UNREVIEWED = "unreviewed"
 ALL_COLUMNS = "*"
 
 # jsonschema validators whose messages name keys, never instance values.
 _KEY_ONLY_VALIDATORS = frozenset({"required", "additionalProperties", "dependentRequired"})
-_INDEX = re.compile(r"\[\d+\]")
-# Field-name-like keys stay visible; anything else (emails, IDs, dates as map keys) is data.
-_FIELD_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_ -]{0,63}$")
-_COERCE_FIELD = re.compile(r"^(?P<field>.*?): (?:cannot coerce|empty value|boolean is not)")
 _SHAPE_MAX = 32
 
 
@@ -39,6 +36,11 @@ def mask_policy(schema: dict[str, Any]) -> dict[FieldPath, str]:
     """Tagged paths, plus ``() → unreviewed`` (everything) until the schema is reviewed."""
     paths = pii_paths(schema)
     return paths if is_reviewed(schema) else {(): UNREVIEWED, **paths}
+
+
+def field_names(schema: dict[str, Any]) -> frozenset[str]:
+    """Every property name declared anywhere in *schema* (dict keys safe to show)."""
+    return frozenset(part for path, _ in iter_props(schema) for part in path)
 
 
 def _tagged(paths: dict[FieldPath, str], path: FieldPath) -> str | None:
@@ -88,29 +90,36 @@ def redact(
     value: Any,
     paths: dict[FieldPath, str],
     *,
+    known: frozenset[str] = frozenset(),
     key_fn: Callable[[str], str] = str,
     path: FieldPath = (),
 ) -> Any:
-    """Copy of *value* with tagged paths masked. *key_fn* maps wire keys to schema names."""
+    """Copy of *value* with tagged paths masked. *key_fn* maps wire keys to schema names.
+
+    Dict keys outside *known* (schema field names) are data (emails, names, IDs used
+    as map keys) and are shown as their shape; ``__*`` meta keys stay visible.
+    """
     if not paths:
         return value
     cat = _tagged(paths, path) if path else None
     if cat and cat != UNREVIEWED:
         return mask(value, cat)
+    kw: dict[str, Any] = {"known": known, "key_fn": key_fn}
     if isinstance(value, dict):
         out: dict[Any, Any] = {}
         for i, (k, v) in enumerate(value.items()):
             key = str(k)
-            shown = key if _FIELD_KEY.match(key) else f"[key#{i}:{_pattern(key)}]"
-            out[shown] = redact(v, paths, key_fn=key_fn, path=(*path, key_fn(key)))
+            name = key_fn(key)
+            shown = key if name in known or key.startswith("__") else f"[key#{i}:{_pattern(key)}]"
+            out[shown] = redact(v, paths, **kw, path=(*path, name))
         return out
     if isinstance(value, list):
-        return [redact(v, paths, key_fn=key_fn, path=path) for v in value]
+        return [redact(v, paths, **kw, path=path) for v in value]
     if isinstance(value, str) and path and (cat or _has_tagged_below(paths, path)):
         # JSON-encoded nested column (DuckDB / Postgres bronze).
         parsed = _json_container(value)
         if parsed is not None:
-            return json.dumps(redact(parsed, paths, key_fn=key_fn, path=path))
+            return json.dumps(redact(parsed, paths, **kw, path=path))
         return mask(value, cat or "pii")
     return mask(value, cat) if cat else value
 
@@ -144,29 +153,21 @@ def redact_schema_error(
     return {**err, "message": f"{validator} failed (value redacted: {cat})"}
 
 
-def redact_coerce_message(message: str, paths: dict[FieldPath, str]) -> str:
-    """Coerce errors read ``field.path[0].leaf: cannot coerce 'v' …``.
+def redact_coerce_error(exc: CoerceError, paths: dict[FieldPath, str]) -> str:
+    """Message for *exc*, value masked when its structured ``path`` touches a tag.
 
-    Field names may contain ``.`` or ``:`` (identity naming), so tagged paths are
-    compared as dotted text in both directions; an unparseable message is masked.
+    The message's dotted field text is never parsed: identity-named fields may
+    contain ``.``, ``:`` or ``[0]``. An empty path (no record context) with any
+    policy is masked.
     """
+    message = str(exc)
     if not paths:
         return message
-    m = _COERCE_FIELD.match(message)
-    if not m:
-        return "coerce failed (value redacted: pii)"
-    field = m.group("field")
-    text = _INDEX.sub("", field)
-    cat: str | None = None
-    for p, c in paths.items():
-        if not p:
-            if not text.startswith("__"):
-                cat = cat or c
-            continue
-        joined = ".".join(p)
-        if text == joined or text.startswith(joined + ".") or joined.startswith(text + "."):
-            cat = c if cat in (None, UNREVIEWED) else cat
-    return f"{field}: coerce failed (value redacted: {cat})" if cat else message
+    cat = touches_pii(paths, exc.path)
+    if not cat:
+        return message
+    field = "".join(f"[{p}]" if isinstance(p, int) else f".{p}" for p in exc.path).lstrip(".")
+    return f"{field or '<value>'}: coerce failed (value redacted: {cat})"
 
 
 def pii_meta(paths: dict[FieldPath, str]) -> dict[str, Any]:
@@ -261,9 +262,7 @@ def query_pii_columns(tables: set[str], policy: dict[str, dict[str, str]]) -> di
 _DUP_SUFFIX = re.compile(r"^(?P<base>.+)_\d+$")
 
 
-def column_category(
-    col: str, cols: dict[str, str], output_cols: Iterable[str] = ()
-) -> str | None:
+def column_category(col: str, cols: dict[str, str], output_cols: Iterable[str] = ()) -> str | None:
     """Category for result column *col*. DuckDB renames duplicate ``select *`` outputs
     (``email``, ``email_1``), so a suffixed copy of another output column inherits it."""
     m = _DUP_SUFFIX.match(col)
