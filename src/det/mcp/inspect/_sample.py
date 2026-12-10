@@ -907,7 +907,7 @@ def sample_bronze(
     )
     return {
         **out,
-        "rows": redact_rows(out.get("rows") or [], pii, known=field_paths(schema)),
+        "rows": redact_rows(out.get("rows") or [], pii, known=field_paths(schema), meta=True),
         **pii_meta(pii),
     }
 

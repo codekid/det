@@ -62,13 +62,17 @@ def _is_meta(path: FieldPath) -> bool:
     return len(path) == 1 and path[0] in META_COLUMNS
 
 
-def _tagged(paths: dict[FieldPath, str], path: FieldPath) -> str | None:
-    """Category if *path* is tagged or sits under a tagged path. DET meta stays visible."""
+def _tagged(paths: dict[FieldPath, str], path: FieldPath, *, meta: bool = False) -> str | None:
+    """Category if *path* is tagged or sits under a tagged path.
+
+    DET meta stays visible only when *meta* (DET-written bronze rows): raw source rows
+    may carry their own ``__filename`` etc.
+    """
     for i in range(len(path), 0, -1):
         cat = paths.get(path[:i])
         if cat:
             return cat
-    if path and _is_meta(path[:1]):
+    if meta and path and _is_meta(path[:1]):
         return None
     return paths.get(())
 
@@ -112,26 +116,28 @@ def redact(
     known: frozenset[FieldPath] = frozenset(),
     key_fn: Callable[[str], str] = str,
     path: FieldPath = (),
+    meta: bool = False,
 ) -> Any:
     """Copy of *value* with tagged paths masked. *key_fn* maps wire keys to schema names.
 
-    A dict key shows only if ``(*path, key)`` is in *known* (``field_paths``) or is
-    top-level DET meta; others are data (emails, names, IDs as map keys) and shown as
-    their shape. A key that only matches after *key_fn* shows as the schema name.
+    A dict key shows only if ``(*path, key)`` is in *known* (``field_paths``) or, with
+    *meta* (bronze rows DET wrote), is top-level DET meta. Others are data (emails,
+    names, IDs as map keys) and shown as their shape. A key that only matches after
+    *key_fn* shows as the schema name.
     """
     if not paths:
         return value
-    cat = _tagged(paths, path) if path else None
+    cat = _tagged(paths, path, meta=meta) if path else None
     if cat and cat != UNREVIEWED:
         return mask(value, cat)
-    kw: dict[str, Any] = {"known": known, "key_fn": key_fn}
+    kw: dict[str, Any] = {"known": known, "key_fn": key_fn, "meta": meta}
     if isinstance(value, dict):
         out: dict[Any, Any] = {}
         for i, (k, v) in enumerate(value.items()):
             key = str(k)
             name = key_fn(key)
             child = (*path, name)
-            if (*path, key) in known or _is_meta((*path, key)):
+            if (*path, key) in known or (meta and _is_meta((*path, key))):
                 shown = key
             elif child in known and name not in out:
                 shown = name

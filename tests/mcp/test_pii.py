@@ -142,7 +142,7 @@ def test_redact_shows_only_keys_declared_at_their_path():
         "__extract_run_datetime": "t",
         "__other": 3,
     }
-    out = redact(row, {("other",): "direct"}, known=known, key_fn=to_snake_case)
+    out = redact(row, {("other",): "direct"}, known=known, key_fn=to_snake_case, meta=True)
     assert out == {
         "customer": {
             "tier": "gold",
@@ -153,6 +153,9 @@ def test_redact_shows_only_keys_declared_at_their_path():
         "__extract_run_datetime": "t",
         "[key#2:__aaaaa]": 3,
     }
+    # Raw source rows (meta=False) may carry their own "__extract_run_datetime".
+    raw = redact({"__extract_run_datetime": "Alice"}, {("other",): "direct"}, known=known)
+    assert raw == {"[key#0:__aaaaaaa_aaa_aaaaaaaa]": "Alice"}
     # A wire key that only matches after naming shows as the schema name, not raw.
     wire = redact({"Alice Smith": "x"}, {("other",): "direct"}, known=known, key_fn=to_snake_case)
     assert wire == {"alice_smith": "x"}

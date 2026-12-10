@@ -757,15 +757,21 @@ def test_unreviewed_schema_shows_shapes_not_values(tmp_path: Path):
         start=start,
         end=end,
         run="2026-08-06T10:00:00+00:00",
-        events=[{"id": 1, "eventName": "Alice Smith"}, {"id": 2, "eventName": "x" * 99}],
+        events=[
+            {"id": 1, "eventName": "Alice Smith"},
+            {"id": 2, "eventName": "x" * 99, "__filename": "Bob Jones"},
+        ],
     )
     rel = str(run_dir.relative_to(tmp_path))
     wire = sample_raw("example_api.events", stage="wire", run_path=rel, root=tmp_path)
     assert wire["errors"][0]["error"] == "pii_wire_blocked"
 
+    for stage in ("rows", "named"):
+        raw = sample_raw("example_api.events", stage=stage, run_path=rel, root=tmp_path)
+        blob = json.dumps(raw)
+        assert "Alice" not in blob and "Bob" not in blob  # source "__filename" is not DET meta
     named = sample_raw("example_api.events", stage="named", run_path=rel, root=tmp_path)
     assert named["rows"][0]["data"] == {"id": "[shape:9]", "event_name": "[shape:aaaaa aaaaa]"}
-    assert "Alice" not in json.dumps(named)
     assert "x-det-pii-reviewed" in named["pii_review"]
 
     checked = validate_sample("example_api.events", run_path=rel, root=tmp_path)
