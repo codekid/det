@@ -339,8 +339,8 @@ destination:
         encoding="utf-8"
     )
     assert 'materialized="view"' in child
-    assert "unnest(cast(_parent.line_items as JSON[]))" in child
-    assert "with ordinality" in child
+    assert "det_relation_unnest('_parent.line_items', 't0')" in child
+    assert "JSON[]" not in child
     assert "line_items__sku" in child
     assert "variant__product__category__name" in child
     assert "price_set__shop_money__amount" in child
@@ -348,7 +348,7 @@ destination:
     tax = (models / "stg_example_api__orders__line_items__tax_lines.sql").read_text(
         encoding="utf-8"
     )
-    assert "json_extract(t0._rel, '$.tax_lines')" in tax
+    assert "det_relation_unnest('t0._rel', 't1', '$.tax_lines')" in tax
     assert "line_items__sku" in tax
     assert "line_items__tax_lines__title" in tax
     assert "line_items__tax_lines__rate" in tax
@@ -359,7 +359,7 @@ destination:
     discounts = (models / "stg_example_api__orders__discount_codes.sql").read_text(
         encoding="utf-8"
     )
-    assert "unnest(cast(_parent.discount_codes as JSON[]))" in discounts
+    assert "det_relation_unnest('_parent.discount_codes', 't0')" in discounts
     assert "discount_codes__index" in discounts
 
     silver_child = (models / "silver_example_api__orders__line_items.sql").read_text(
