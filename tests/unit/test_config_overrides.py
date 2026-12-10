@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -14,6 +16,7 @@ from det.runtime.config import (
     apply_overrides,
     load_pipeline_config,
 )
+from det.runtime.config.load import assert_no_yaml_collection_aliases
 from det.sources.base import merge_source_config
 from det.sources.noaa.fatalities import NoaaFatalitiesSource
 from det.sources.noaa.locations import NoaaLocationsSource
@@ -173,6 +176,40 @@ def test_override_rejects_empty_path_segments():
         apply_overrides(
             {},
             ["medallion..bronze_prefix=two", "medallion.bronze_prefix=one"],
+        )
+
+
+def test_pipeline_yaml_rejects_collection_aliases(tmp_path: Path) -> None:
+    """Anchors that reuse a mapping make distinct --set paths order-dependent."""
+    shared = {"bronze_prefix": "one"}
+    aliased = {"medallion": shared, "other": {"layout": shared}}
+    with pytest.raises(ValueError, match="anchors/aliases"):
+        assert_no_yaml_collection_aliases(aliased)
+
+    path = tmp_path / "aliased.yaml"
+    path.write_text(
+        "\n".join(
+            [
+                "name: example_api.events",
+                "medallion: &layout",
+                "  bronze_prefix: one",
+                "source:",
+                "  type: example_api.events",
+                "  params:",
+                "    layout: *layout",
+                "schema: schemas/example_api/events/events.schema.yaml",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="anchors/aliases"):
+        load_pipeline_config(
+            path,
+            overrides=[
+                "medallion.bronze_prefix=alpha",
+                "source.params.layout.bronze_prefix=beta",
+            ],
         )
 
 

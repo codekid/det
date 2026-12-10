@@ -73,6 +73,33 @@ def assert_compatible_override_keys(assignments: Sequence[str]) -> list[str]:
     return keys
 
 
+def assert_no_yaml_collection_aliases(
+    node: Any, *, _seen: set[int] | None = None
+) -> None:
+    """
+    Reject YAML anchors/aliases that reuse the same mapping or sequence.
+
+    ``deepcopy`` preserves alias identity, so ``medallion.bronze_prefix`` and
+    ``source.params.layout.bronze_prefix`` can mutate one object while the
+    approval digest still treats the ``--set`` keys as distinct.
+    """
+    if not isinstance(node, (dict, list)):
+        return
+    seen = _seen if _seen is not None else set()
+    oid = id(node)
+    if oid in seen:
+        raise ValueError(
+            "pipeline YAML must not reuse the same mapping/sequence via "
+            "anchors/aliases; shared collections make --set overrides "
+            "order-dependent under the sorted approval digest — expand the "
+            "mapping inline instead"
+        )
+    seen.add(oid)
+    values = node.values() if isinstance(node, dict) else node
+    for child in values:
+        assert_no_yaml_collection_aliases(child, _seen=seen)
+
+
 def apply_overrides(raw: dict[str, Any], assignments: Sequence[str]) -> dict[str, Any]:
     """
     Apply `dotted.key=value` assignments over a parsed pipeline mapping.
@@ -103,6 +130,7 @@ def load_pipeline_config(
     raw = yaml.safe_load(p.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError(f"Pipeline config must be a mapping: {p}")
+    assert_no_yaml_collection_aliases(raw)
     if overrides:
         raw = apply_overrides(raw, overrides)
     return PipelineConfig.model_validate(raw)
