@@ -53,7 +53,7 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   (multi-column `IN` subquery) and was not atomic. Empty-array clears fold into the
   same statement.
 
-## [0.12.0] - Unreleased
+## [0.12.0] - 2026-12-09
 
 ### Added
 
