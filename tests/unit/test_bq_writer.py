@@ -188,6 +188,41 @@ def test_rows_to_ndjson_rejects_invalid_nested_json_text() -> None:
         )
 
 
+def test_mixed_object_string_schema_rejected_for_bq_json() -> None:
+    """object|string would decode plain strings or turn '{}' into an object."""
+    mixed = {
+        "type": "object",
+        "properties": {
+            "payload": {"type": ["object", "string"]},
+            "tags": {"type": ["array", "string"]},
+        },
+    }
+    with pytest.raises(ValueError, match="mixes nested"):
+        _nested_json_fields(mixed)
+    with pytest.raises(ValueError, match="mixes nested"):
+        bq_type_for_prop({"type": ["object", "string"]}, name="payload")
+    # Pure nested + null still decodes; ordinary strings stay untouched.
+    pure = {
+        "type": "object",
+        "properties": {
+            "payload": {"type": ["object", "null"]},
+            "note": {"type": "string"},
+        },
+    }
+    nested = _nested_json_fields(pure)
+    assert nested == frozenset({"payload"})
+    line = json.loads(
+        _rows_to_ndjson(
+            [{"payload": json.dumps({"a": 1}), "note": "{}"}],
+            nested_fields=nested,
+        )
+        .decode()
+        .strip()
+    )
+    assert line["payload"] == {"a": 1}
+    assert line["note"] == "{}"
+
+
 def test_bq_schema_columns_appends_meta() -> None:
     schema = {
         "type": "object",

@@ -26,7 +26,7 @@ from det.runtime.config import DestinationConfig, PipelineConfig
 from det.runtime.config.destination import BigQueryDestinationPartitionConfig
 from det.runtime.ids import medallion_prefix, parse_canonical_id
 from det.runtime.lease import LeaseFencedError
-from det.runtime.schema_shapes import is_array_prop, is_object_prop
+from det.runtime.schema_shapes import allowed_types, is_array_prop, is_object_prop
 from det.runtime.settings import DetSettings, get_active_settings
 
 logger = get_logger(__name__)
@@ -37,6 +37,9 @@ ENV_BQ_DATASET_PREFIX = "DET_BQ_DATASET_PREFIX"
 # BQ dataset/table ids: letters, digits, underscores.
 _BQ_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _BQ_IDENT_MAX = 1024
+# Nested BQ JSON columns may only allow object/array (+ null). Mixing in string
+# (or other scalars) makes Iceberg JSON-text decode ambiguous with plain strings.
+_BQ_NESTED_TYPES = frozenset({"object", "array", "null"})
 
 # DET meta → BigQuery types (order matches attach_meta / sql_types._META_ORDER).
 BQ_META_TYPES: dict[str, str] = {
@@ -224,14 +227,32 @@ def _allowed_types(prop: dict[str, Any]) -> set[str]:
     return set()
 
 
-def bq_type_for_prop(prop: dict[str, Any]) -> str:
+def _assert_pure_bq_nested_prop(prop: dict[str, Any], *, name: str) -> None:
+    """Reject object/array unions with scalars other than null (BQ JSON decode)."""
+    allowed = allowed_types(prop)
+    if not allowed:
+        return
+    extras = allowed - _BQ_NESTED_TYPES
+    if extras:
+        raise ValueError(
+            f"property {name!r} mixes nested type(s) with scalar "
+            f"{sorted(extras)}; BigQuery JSON load cannot both decode Iceberg "
+            "nested text and preserve plain strings — use a pure object/array "
+            "(optional null) or string"
+        )
+
+
+def bq_type_for_prop(prop: dict[str, Any], *, name: str = "property") -> str:
     """Map a JSON Schema property to a BigQuery type name. Nested → JSON.
 
     ``number`` wins over ``integer`` when both appear (e.g.
     ``type: [integer, number, "null"]``) so fractional values stay representable
-    as FLOAT64. Integer-only schemas still map to INT64.
+    as FLOAT64. Integer-only schemas still map to INT64. Object/array may only
+    mix with ``null`` — ``object|string`` is rejected so plain strings are not
+    decoded as nested JSON.
     """
     if is_object_prop(prop) or is_array_prop(prop):
+        _assert_pure_bq_nested_prop(prop, name=name)
         return "JSON"
     allowed = _allowed_types(prop)
     if "number" in allowed:
@@ -253,7 +274,9 @@ def bq_schema_columns(schema: dict[str, Any]) -> list[tuple[str, str]]:
     for name, prop in props.items():
         if not isinstance(name, str):
             continue
-        bq_type = bq_type_for_prop(prop) if isinstance(prop, dict) else "STRING"
+        bq_type = (
+            bq_type_for_prop(prop, name=name) if isinstance(prop, dict) else "STRING"
+        )
         out.append((name, bq_type))
         seen.add(name)
     for name, bq_type in BQ_META_TYPES.items():
@@ -298,18 +321,22 @@ def _jsonable_cell(value: Any) -> Any:
 
 
 def _nested_json_fields(schema: dict[str, Any]) -> frozenset[str]:
-    """Property names whose JSON Schema type is object or array (BQ JSON columns)."""
+    """Property names that are pure object/array (BQ JSON; Iceberg text decode).
+
+    Mixed ``object|string`` (or other scalar) unions are rejected — decoding
+    every string would abort on plain text or turn ``\"{}\"`` into an object.
+    """
     props = schema.get("properties") or {}
     if not isinstance(props, dict):
         return frozenset()
     out: set[str] = set()
     for name, prop in props.items():
-        if (
-            isinstance(name, str)
-            and isinstance(prop, dict)
-            and (is_object_prop(prop) or is_array_prop(prop))
-        ):
-            out.add(name)
+        if not isinstance(name, str) or not isinstance(prop, dict):
+            continue
+        if not (is_object_prop(prop) or is_array_prop(prop)):
+            continue
+        _assert_pure_bq_nested_prop(prop, name=name)
+        out.add(name)
     return frozenset(out)
 
 
