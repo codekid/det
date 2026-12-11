@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import typer
@@ -51,6 +52,10 @@ def check_cmd(
         raise typer.Exit(code=1)
 
 
+def _interactive() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
 @app.command("sample")
 def sample_cmd(
     pipeline: str = typer.Option(..., "--pipeline", "-p", help="Pipeline id (provider.source)"),
@@ -62,8 +67,24 @@ def sample_cmd(
     end: str | None = typer.Option(None, "--end", "-e", help="Interval end (exclusive)"),
     project_root: Path | None = typer.Option(None, "--project-root", help=_PROJECT_ROOT_HELP),
 ) -> None:
-    """Print raw or bronze sample rows UNMASKED (operator only; MCP samples are masked)."""
+    """Print raw or bronze sample rows UNMASKED (operator only; MCP samples are masked).
+
+    Needs an interactive terminal and the pipeline id typed back: friction against
+    agents running it by accident, not a security boundary (see operator runbook).
+    """
     from det.mcp.inspect import sample_bronze, sample_raw  # noqa: PLC0415
+
+    if not _interactive():
+        typer.echo(
+            "det sample prints UNMASKED data and needs an interactive terminal (operator "
+            "only). Agents: use MCP sample_raw / sample_bronze, or ask the user to run it.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    typed = typer.prompt(f"Prints UNMASKED rows. Type the pipeline id ({pipeline}) to continue")
+    if typed.strip() != pipeline:
+        typer.echo("pipeline id did not match; aborted", err=True)
+        raise typer.Exit(code=1)
 
     root = _project_root(project_root)
     common = {"limit": limit, "run_path": run_path, "interval_start": start, "interval_end": end}

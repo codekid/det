@@ -6,8 +6,10 @@ import types
 from pathlib import Path
 
 import pytest
+import typer
 import yaml
 
+import det.cli.inspect_cmd as inspect_cmd
 from det.cli.inspect_cmd import sample_cmd
 from det.destinations.models import bronze_dataset_dir, lake_root
 from det.ingestion.duckdb_writer import write_duckdb_table
@@ -751,7 +753,7 @@ def test_reviewed_untagged_pipeline_samples_unchanged(tmp_path: Path):
 
 
 def test_unreviewed_schema_shows_shapes_not_values(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ):
     _write_pipeline(tmp_path, reviewed=False)
     start, end = "2026-08-06T00:00:00+00:00", "2026-08-07T00:00:00+00:00"
@@ -792,17 +794,28 @@ def test_unreviewed_schema_shows_shapes_not_values(
             "extract_run_datetime": "2026-08-06T10:00:00+00:00",
         },
     )
-    # Operator CLI is unmasked (MCP never exposes it).
-    sample_cmd(
-        pipeline="example_api.events",
-        layer="raw",
-        stage="named",
-        limit=20,
-        run_path=rel,
-        start=None,
-        end=None,
-        project_root=tmp_path,
-    )
+    # Operator CLI is unmasked (MCP never exposes it) and needs a TTY + typed id.
+    cli_args = {
+        "pipeline": "example_api.events",
+        "layer": "raw",
+        "stage": "named",
+        "limit": 20,
+        "run_path": rel,
+        "start": None,
+        "end": None,
+        "project_root": tmp_path,
+    }
+    with pytest.raises(typer.Exit) as no_tty:
+        sample_cmd(**cli_args)
+    assert no_tty.value.exit_code == 2
+    monkeypatch.setattr(inspect_cmd, "_interactive", lambda: True)
+    monkeypatch.setattr(inspect_cmd.typer, "prompt", lambda *_a, **_k: "nope")
+    with pytest.raises(typer.Exit) as wrong:
+        sample_cmd(**cli_args)
+    assert wrong.value.exit_code == 1
+    assert "Alice" not in capsys.readouterr().out
+    monkeypatch.setattr(inspect_cmd.typer, "prompt", lambda *_a, **_k: "example_api.events")
+    sample_cmd(**cli_args)
     printed = capsys.readouterr().out
     assert "Alice Smith" in printed and "Bob Jones" in printed
 

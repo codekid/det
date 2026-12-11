@@ -29,6 +29,28 @@ Agent policy: MCP dry-run only; mutating CLI only after explicit user confirm, t
 
 ---
 
+## PII: masked agents, unmasked operators
+
+MCP samples, validation messages, and `query_analytics` mask `x-det-pii` tagged
+values. Values at paths the schema does not declare are shown by shape, and keys are
+shown as sent. `det sample -p … [--layer bronze]` prints rows **unmasked** for a
+person. It needs an interactive terminal and the pipeline id typed back, and the
+project's Cursor hook (`.cursor/hooks/det-block-unmasked-sample.sh`) denies agent
+runs of it.
+
+That is friction against **accidental** exposure, not a boundary. An agent shell
+running as your OS user with your lake credentials can still read `raw/…/data/`
+directly. For a real boundary, split who can read the lake:
+
+| Lake | Setup |
+| --- | --- |
+| `gs://` / `s3://` | MCP server runs with a service account that can read the lake; developer (and agent) shells have no lake credentials. Operators use their own credentials for `det sample`. |
+| Local path | MCP server runs as a separate OS user (container or service) that owns the lake directory; your login user has no read access. |
+
+Then MCP is the only data path an agent has, and its masking is the boundary.
+
+---
+
 ## Profiles
 
 Both profiles use **lake layout 2** only.

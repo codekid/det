@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# beforeShellExecution: deny agent runs of `det sample` / unmasked sample helpers.
+# Friction, not a boundary: an agent can still read raw files directly.
+set -euo pipefail
+
+INPUT="$(cat || true)" python3 - <<'PY'
+import json, os, re
+
+try:
+    command = json.loads(os.environ.get("INPUT") or "{}").get("command") or ""
+except json.JSONDecodeError:
+    command = ""
+
+opts = r"(\s+-\S+(\s+[^-\s]\S*)?)*"
+# Where a command starts (not prose in a commit message): line start, after ; & | (
+# $( ` or a quote (bash -c "…"), after env assignments and `uv run` / `uvx`.
+start = r"(^|[;&|(`\"']|\$\()\s*(\w+=\S*\s+)*((uv|poetry|pipx)\s+run" + opts + r"\s+|uvx\s+)?"
+patterns = [
+    # det [global opts] sample …  (also .venv/bin/det)
+    start + r"(\S*/)?det" + opts + r"\s+sample(\s|$)",
+    # python -m det(.cli) [opts] sample …
+    start + r"(\S*/)?python[\d.]*\s+-m\s+det(\.cli)?" + opts + r"\s+sample(\s|$)",
+    # sample_raw(..., redact=False) / sample_bronze(..., redact=False) from Python
+    r"sample_(raw|bronze)\b.*redact\s*=\s*False",
+]
+if any(re.search(p, command) for p in patterns):
+    print(json.dumps({
+        "permission": "deny",
+        "user_message": "Blocked: `det sample` prints unmasked data and is operator-only. Run it yourself in a terminal if needed.",
+        "agent_message": "`det sample` is operator-only (unmasked PII). Use MCP sample_raw / sample_bronze, or ask the user to run `det sample` themselves. Do not work around this.",
+    }))
+else:
+    print(json.dumps({"permission": "allow"}))
+PY

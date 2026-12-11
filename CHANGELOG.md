@@ -28,6 +28,9 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   `pii_unreviewed` (warning) when the schema lacks `x-det-pii-reviewed`.
 - `det sample -p <pipeline> [--layer raw|bronze] [--stage …]`: operator-only CLI that
   prints sample rows **unmasked** (MCP samples stay masked; not exposed via MCP).
+  Requires an interactive terminal and the pipeline id typed back; a project Cursor
+  `beforeShellExecution` hook denies agent runs. Friction, not a boundary; see the
+  operator runbook for separating lake credentials.
 
 ### Changed (breaking)
 
