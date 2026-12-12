@@ -78,7 +78,7 @@ from det.scaffold.dbt_yaml import (  # noqa: F401
     _yaml_block,
 )
 from det.scaffold.flatten import iter_relation_paths
-from det.scaffold.pii_columns import model_pii_columns, pii_column_meta
+from det.scaffold.pii_columns import bronze_pii_meta, model_pii_columns, pii_column_meta
 from det.scaffold.relation_load import (
     relation_dedupe_key,
     relation_delete_key,
@@ -293,6 +293,8 @@ def scaffold_dbt(
         column_descriptions=schema_descs,
         schema_properties=props,
         bronze_source=config.destination.type,
+        classification=config.classification,
+        pii_columns=bronze_pii_meta(schema),
     )
     _merge_silver_models_yml(
         models_dir / "_silver__models.yml",

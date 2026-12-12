@@ -565,6 +565,20 @@ destination:
     assert phone_pii["number"] == {"meta": {"det_pii": {"category": "direct"}}}
     assert phone_pii["__row_hash"] is None  # DET meta never tagged
 
+    sources = yaml.safe_load((models / "sources.yml").read_text(encoding="utf-8"))
+    table = sources["sources"][0]["tables"][0]
+    assert table["meta"]["det_classification"]["tier"] == "confidential"
+    assert "external_location" in table["meta"]
+    bronze = {
+        c["name"]: c["config"]["meta"]["det_pii"] for c in table["columns"] if "config" in c
+    }
+    assert bronze == {
+        "customer": {"fields": {"id": {"category": "direct", "data_subject": True}}},
+        "email": {"category": "direct"},
+        "alt_email": {"category": "direct"},
+        "phones": {"category": "direct"},
+    }
+
 
 def test_scaffold_propagates_schema_and_docs_descriptions(tmp_path: Path):
     schema = {

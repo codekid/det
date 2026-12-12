@@ -45,6 +45,8 @@ def _table_entry_yaml(
     column_descriptions: dict[str, str] | None = None,
     schema_properties: dict[str, Any] | None = None,
     bronze_source: str = "filesystem",
+    classification: ClassificationConfig | None = None,
+    pii_columns: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     """
     Emit a sources.yml table block as text (not yaml.dump).
@@ -53,6 +55,7 @@ def _table_entry_yaml(
     """
     descs = column_descriptions or {}
     props = schema_properties or {}
+    pii = pii_columns or {}
 
     identity: list[str] = []
     payload: list[str] = []
@@ -84,6 +87,8 @@ def _table_entry_yaml(
             entry["description"] = _META_COLUMN_DESCRIPTIONS[name]
         elif name in descs:
             entry["description"] = descs[name]
+        if name in pii:
+            entry["config"] = {"meta": {"det_pii": pii[name]}}
         if name == "__row_hash" or name in required:
             entry["tests"] = ["not_null"]
         columns.append(entry)
@@ -109,29 +114,22 @@ def _table_entry_yaml(
     endif = "{% endif %}"
     if bronze_source == "iceberg":
         loc = f"iceberg_scan('{bronze_path}')"
-        lines = [
-            f"      - name: {table}",
-            desc_indented,
-            "        meta:",
-            f'          formatter: "{if_not_bq}template{endif}"',
-            f'          external_location: "{if_not_bq}{loc}{endif}"',
-            "        columns:",
-            cols_indented,
-        ]
-        return "\n".join(lines)
-    loc = (
-        f"read_json('{bronze_path}/**/data.jsonl', "
-        f"columns={columns_struct}, union_by_name=true, hive_partitioning=false)"
-    )
+    else:
+        loc = (
+            f"read_json('{bronze_path}/**/data.jsonl', "
+            f"columns={columns_struct}, union_by_name=true, hive_partitioning=false)"
+        )
     lines = [
         f"      - name: {table}",
         desc_indented,
         "        meta:",
         f'          formatter: "{if_not_bq}template{endif}"',
         f'          external_location: "{if_not_bq}{loc}{endif}"',
-        "        columns:",
-        cols_indented,
     ]
+    if classification is not None:
+        det_cls = classification.model_dump(exclude_defaults=True)
+        lines.append(_yaml_block({"det_classification": det_cls}, indent=10))
+    lines += ["        columns:", cols_indented]
     return "\n".join(lines)
 
 
@@ -207,6 +205,8 @@ def _merge_sources_table(
     column_descriptions: dict[str, str] | None = None,
     schema_properties: dict[str, Any] | None = None,
     bronze_source: str = "filesystem",
+    classification: ClassificationConfig | None = None,
+    pii_columns: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     """
     Merge a bronze table into sources.yml under ``bronze_{provider}``.
@@ -224,6 +224,8 @@ def _merge_sources_table(
         column_descriptions=column_descriptions,
         schema_properties=schema_properties,
         bronze_source=bronze_source,
+        classification=classification,
+        pii_columns=pii_columns,
     )
 
     if not sources_path.exists():

@@ -48,8 +48,10 @@ review (e.g. `CODEOWNERS`). `regimes: [gdpr]` makes `det check` require a
 `det scaffold-dbt` copies both into `_silver__models.yml` for dbt and catalog
 tooling: model `config.meta.det_classification` (`tier`, `regimes`) and, on every
 tagged output column (flattened, coalesced, renamed, relation children),
-`config.meta.det_pii` (`category`, plus `data_subject: true` where tagged). Existing
-models only pick it up with `--force`. MCP `query_analytics` uses the same
+`config.meta.det_pii` (`category`, plus `data_subject: true` where tagged). The
+bronze table in `sources.yml` gets the same: a column holding tagged nested fields
+(`customer.id`) lists them under `det_pii.fields`. Existing entries only pick it up
+with `--force`. MCP `query_analytics` uses the same
 column mapping, so stg `rename` / `coalesce` outputs of a tagged field are masked too.
 
 `det sample -p … [--layer bronze]` prints rows **unmasked** for a

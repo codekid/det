@@ -12,7 +12,7 @@ from det.runtime.config.dbt import DbtStgConfig
 from det.scaffold.adapt_scope import FlatAdapt, compile_relation_adapt
 from det.scaffold.dbt_sql import _parent_flat_adapt
 from det.scaffold.flatten import iter_relation_paths, path_parts_to_column
-from det.validation.pii import FieldPath, rank
+from det.validation.pii import FieldPath, data_subject_fields, pii_paths, rank
 
 ALL_COLUMNS = "*"
 META_COLUMNS = frozenset(
@@ -113,6 +113,25 @@ def pii_column_meta(
             out[name] = {"category": cat}
             if column_category(name, subjects):
                 out[name]["data_subject"] = True
+    return out
+
+
+def bronze_pii_meta(schema: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """dbt ``det_pii`` meta per bronze column (top-level field).
+
+    A column holding tagged nested fields lists them under ``fields`` (relative dotted
+    path → tag), since only part of its value is personal data.
+    """
+    subjects = data_subject_fields(schema)
+    out: dict[str, dict[str, Any]] = {}
+    for path, cat in pii_paths(schema).items():
+        tag: dict[str, Any] = {"category": cat}
+        if any(s[: len(path)] == path for s in subjects):
+            tag["data_subject"] = True
+        if len(path) == 1:
+            out[path[0]] = tag
+        else:
+            out.setdefault(path[0], {}).setdefault("fields", {})[".".join(path[1:])] = tag
     return out
 
 

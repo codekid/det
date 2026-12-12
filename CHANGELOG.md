@@ -15,7 +15,10 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 - `det scaffold-dbt` writes PII policy into `_silver__models.yml`: model
   `config.meta.det_classification` (`tier`, `regimes`) from pipeline `classification`,
   and `config.meta.det_pii` (`category`, `data_subject`) on every `x-det-pii` tagged
-  output column, parent and relation models. Existing models need `--force`.
+  output column, parent and relation models. The bronze table in `sources.yml` gets
+  `meta.det_classification` and per-column `det_pii`; a column holding tagged nested
+  fields lists them under `det_pii.fields` (relative path → tag). Existing entries
+  need `--force`.
 
 ### Fixed
 
