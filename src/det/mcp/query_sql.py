@@ -88,9 +88,12 @@ def _schema_allowed(schema: str, warehouse: Warehouse) -> bool:
 
 
 def _extract_tables(sql: str) -> set[str]:
-    return {
-        _strip_ident(m.group(0).split(".", 1)[1]) for m in _QUALIFIED.finditer(sql)
-    }
+    """``schema.table`` references, lowercased (DuckDB matches identifiers case-insensitively)."""
+    out: set[str] = set()
+    for m in _QUALIFIED.finditer(sql):
+        schema, table = m.group(0).split(".", 1)
+        out.add(f"{_strip_ident(schema)}.{_strip_ident(table)}".lower())
+    return out
 
 
 def _extract_schemas(sql: str) -> set[str]:

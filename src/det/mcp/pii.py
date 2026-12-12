@@ -21,7 +21,7 @@ from typing import Any
 
 from det.runtime.coerce import CoerceError
 from det.runtime.config import ClassificationConfig, load_pipeline_config, resolve_path
-from det.runtime.ids import dbt_model_slug
+from det.runtime.ids import dbt_model_slug, parse_canonical_id
 from det.runtime.pipelines import discover_pipeline_files
 from det.scaffold.flatten import iter_relation_paths, path_parts_to_column
 from det.validation.jsonschema_validator import load_json_schema
@@ -403,7 +403,9 @@ def relation_columns(
 
 
 def analytics_pii_columns(root: Path) -> dict[str, dict[str, str]]:
-    """``stg_/silver_<slug>`` model name → tagged column names, for every pipeline.
+    """``silver_<provider>.stg_/silver_<slug>`` → tagged column names, for every pipeline.
+
+    Keyed by schema too: a gold table named like a DET model is not that model.
 
     Raises if any pipeline or schema fails to load: an unreadable policy must not unmask.
     """
@@ -413,6 +415,7 @@ def analytics_pii_columns(root: Path) -> dict[str, dict[str, str]]:
         schema = load_json_schema(resolve_path(root, config.schema_path))
         paths = mask_policy(schema, config.classification)
         slug = dbt_model_slug(config.name)
+        schema_name = f"silver_{parse_canonical_id(config.name)[0]}"
         models: list[tuple[str, FieldPath]] = [(slug, ())]
         names_by_slug: dict[str, FieldPath] = {}
         for name_parts, chain, _rel in iter_relation_paths(config.dbt.stg.relations):
@@ -422,7 +425,7 @@ def analytics_pii_columns(root: Path) -> dict[str, dict[str, str]]:
         for model_slug, chain in models:
             cols = relation_columns(paths, chain, names_by_slug.get(model_slug))
             for prefix in ("stg_", "silver_"):
-                out[f"{prefix}{model_slug}"] = cols
+                out[f"{schema_name}.{prefix}{model_slug}".lower()] = cols
     return out
 
 

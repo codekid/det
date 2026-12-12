@@ -345,6 +345,16 @@ def test_query_analytics_gold_meta_names_are_not_trusted(tmp_path: Path, monkeyp
     )
     assert silver["rows"][0]["data"] == {"__filename": "x"}  # DET model: meta trusted
 
+    # Same model name in gold is not the DET model (lineage unknown).
+    con = duckdb.connect(str(path))
+    con.execute(
+        "create table gold.silver_example_api__events as "
+        "select 1 as id, 'Alice Smith' as __filename"
+    )
+    con.close()
+    clash = query_analytics("select * from gold.silver_example_api__events", root=tmp_path)
+    assert clash["rows"][0]["data"] == {"id": "[shape:9]", "__filename": "[shape:aaaaa aaaaa]"}
+
 
 def test_query_analytics_public_tier_scans_values(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("DET_ANALYTICS_DUCKDB", raising=False)
