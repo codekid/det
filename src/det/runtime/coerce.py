@@ -9,12 +9,14 @@ class CoerceError(DetContractError, ValueError):
     """Raised when a value cannot be coerced to the schema type.
 
     ``path`` holds the structured field path (keys and list indexes) from the
-    outermost ``coerce_record``; the message's dotted field text is display only.
+    outermost ``coerce_record``; ``value`` is the offending value (the message
+    quotes it for display only).
     """
 
-    def __init__(self, *args: object) -> None:
+    def __init__(self, *args: object, value: Any = None) -> None:
         super().__init__(*args)
         self.path: list[str | int] = []
+        self.value = value
 
 
 def _allowed_types(prop: dict[str, Any]) -> set[str]:
@@ -108,10 +110,12 @@ def coerce_value(value: Any, prop: dict[str, Any], *, field: str) -> Any:
             try:
                 as_float = float(text)
             except ValueError as exc:
-                raise CoerceError(f"{field}: cannot coerce {value!r} to integer") from exc
+                raise CoerceError(
+                    f"{field}: cannot coerce {value!r} to integer", value=value
+                ) from exc
             if as_float.is_integer():
                 return int(as_float)
-            raise CoerceError(f"{field}: cannot coerce {value!r} to integer")
+            raise CoerceError(f"{field}: cannot coerce {value!r} to integer", value=value)
 
     if "number" in allowed:
         if isinstance(value, bool):
@@ -123,7 +127,9 @@ def coerce_value(value: Any, prop: dict[str, Any], *, field: str) -> Any:
             try:
                 return float(text)
             except ValueError as exc:
-                raise CoerceError(f"{field}: cannot coerce {value!r} to number") from exc
+                raise CoerceError(
+                    f"{field}: cannot coerce {value!r} to number", value=value
+                ) from exc
 
     if "boolean" in allowed:
         if isinstance(value, bool):
@@ -134,7 +140,7 @@ def coerce_value(value: Any, prop: dict[str, Any], *, field: str) -> Any:
                 return True
             if lowered in {"false", "0", "no"}:
                 return False
-        raise CoerceError(f"{field}: cannot coerce {value!r} to boolean")
+        raise CoerceError(f"{field}: cannot coerce {value!r} to boolean", value=value)
 
     if "string" in allowed:
         if isinstance(value, str):

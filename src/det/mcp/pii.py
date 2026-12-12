@@ -314,7 +314,7 @@ def redact_coerce_error(exc: CoerceError, paths: dict[FieldPath, str]) -> str:
     if not paths:
         return message
     cat = touches_pii(paths, exc.path)
-    if cat == SUSPECTED and not any(suspect(t.strip("'\",:()")) for t in message.split()):
+    if cat == SUSPECTED and not suspect(exc.value):
         return message
     if not cat:
         return message

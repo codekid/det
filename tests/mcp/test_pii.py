@@ -335,9 +335,9 @@ def test_low_tier_parent_errors_mask_tagged_children():
     exc.path = ["customer"]
     assert "Alice" not in redact_coerce_error(exc, pub)
 
-    plain = CoerceError("count: cannot coerce 'abc' to integer")
-    plain.path = ["count"]
-    assert redact_coerce_error(plain, pub) == str(plain)  # no pattern hit: shown
-    hit = CoerceError("count: cannot coerce 'a@b.co' to integer")
-    hit.path = ["count"]
-    assert "a@b.co" not in redact_coerce_error(hit, pub)
+    for value, shown in (("abc", True), ("a@b.co", False), ("+1 555 123 4567", False)):
+        with pytest.raises(CoerceError) as caught:
+            coerce_record({"count": value}, {"properties": {"count": {"type": "integer"}}})
+        assert caught.value.value == value
+        out = redact_coerce_error(caught.value, pub)
+        assert (out == str(caught.value)) is shown and (value in out) is shown
