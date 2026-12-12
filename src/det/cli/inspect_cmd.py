@@ -53,14 +53,17 @@ def check_cmd(
 
 
 def _interactive() -> bool:
-    return sys.stdin.isatty() and sys.stdout.isatty()
+    # stdout may be piped or redirected (| jq, > rows.json); a person must still type.
+    return sys.stdin.isatty() and sys.stderr.isatty()
 
 
 @app.command("sample")
 def sample_cmd(
     pipeline: str = typer.Option(..., "--pipeline", "-p", help="Pipeline id (provider.source)"),
     layer: str = typer.Option("raw", "--layer", help="raw | bronze"),
-    stage: str = typer.Option("named", "--stage", help="raw stage: wire | rows | named | coerced"),
+    stage: str | None = typer.Option(
+        None, "--stage", help="raw only: wire | rows | named | coerced (default named)"
+    ),
     limit: int = typer.Option(20, "--limit", "-n"),
     run_path: str | None = typer.Option(None, "--run-path", help="Lake-relative run dir"),
     start: str | None = typer.Option(None, "--start", "-s", help="Interval start (inclusive)"),
@@ -74,6 +77,10 @@ def sample_cmd(
     """
     from det.mcp.inspect import sample_bronze, sample_raw  # noqa: PLC0415
 
+    if layer not in ("raw", "bronze"):
+        raise typer.BadParameter("--layer must be raw or bronze")
+    if layer == "bronze" and stage is not None:
+        raise typer.BadParameter("--stage applies to --layer raw only")
     if not _interactive():
         typer.echo(
             "det sample prints UNMASKED data and needs an interactive terminal (operator "
@@ -81,7 +88,9 @@ def sample_cmd(
             err=True,
         )
         raise typer.Exit(code=2)
-    typed = typer.prompt(f"Prints UNMASKED rows. Type the pipeline id ({pipeline}) to continue")
+    typed = typer.prompt(
+        f"Prints UNMASKED rows. Type the pipeline id ({pipeline}) to continue", err=True
+    )
     if typed.strip() != pipeline:
         typer.echo("pipeline id did not match; aborted", err=True)
         raise typer.Exit(code=1)
@@ -89,11 +98,9 @@ def sample_cmd(
     root = _project_root(project_root)
     common = {"limit": limit, "run_path": run_path, "interval_start": start, "interval_end": end}
     if layer == "raw":
-        out = sample_raw(pipeline, stage=stage, root=root, redact=False, **common)  # type: ignore[arg-type]
-    elif layer == "bronze":
-        out = sample_bronze(pipeline, root=root, redact=False, **common)
+        out = sample_raw(pipeline, stage=stage or "named", root=root, redact=False, **common)  # type: ignore[arg-type]
     else:
-        raise typer.BadParameter("--layer must be raw or bronze")
+        out = sample_bronze(pipeline, root=root, redact=False, **common)
     typer.echo(json.dumps(out, indent=2, default=str))
 
 

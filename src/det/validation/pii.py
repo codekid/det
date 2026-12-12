@@ -86,6 +86,31 @@ def iter_props(schema: dict[str, Any]) -> Iterable[tuple[FieldPath, dict[str, An
     yield from walk(schema, ())
 
 
+def unenforced_pii(schema: dict[str, Any]) -> list[str]:
+    """JSON-pointer locations of ``x-det-pii`` tags masking cannot see.
+
+    Masking follows ``properties`` / ``items`` / ``anyOf|oneOf|allOf`` only, so tags
+    under ``$defs`` / ``$ref`` targets, map values (``additionalProperties`` /
+    ``patternProperties``), etc. would be silently ignored.
+    """
+    reached = {id(node) for _, node in iter_props(schema)}
+    found: list[str] = []
+
+    def walk(node: Any, ptr: str) -> None:
+        if isinstance(node, dict):
+            if PII_KEY in node and ptr and id(node) not in reached:
+                found.append(ptr)
+            for key, child in node.items():
+                if key != PII_KEY:
+                    walk(child, f"{ptr}/{key}")
+        elif isinstance(node, list):
+            for i, child in enumerate(node):
+                walk(child, f"{ptr}/{i}")
+
+    walk(schema, "")
+    return found
+
+
 def pii_paths(schema: dict[str, Any]) -> dict[FieldPath, str]:
     """Tagged property paths → category. A tag covers the whole subtree under it."""
     out: dict[FieldPath, str] = {}

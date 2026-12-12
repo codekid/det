@@ -275,6 +275,12 @@ def test_query_analytics_masks_pii_tagged_columns(tmp_path: Path, monkeypatch):
     ]
     assert silver["pii_redacted"] == ["email"]
 
+    events = "silver_example_api.silver_example_api__events"
+    dup = query_analytics(f"select email, email from {events} where id = 1", root=tmp_path)
+    assert set(dup["rows"][0]["data"].values()) == {"[redacted:direct]"}
+    real = query_analytics(f"select id as email_1, email from {events} where id = 1", root=tmp_path)
+    assert real["rows"][0]["data"]["email_1"] == 1  # a real column named email_1 is not a dup
+
     gold = query_analytics("select email, n from gold.gold_contacts", root=tmp_path)
     assert gold["rows"][0]["data"] == {"email": "[redacted:direct]", "n": 3}
 

@@ -8,6 +8,7 @@ from jsonschema import Draft202012Validator
 from det.mcp.pii import (
     column_category,
     field_paths,
+    pii_meta,
     pii_paths,
     query_pii_columns,
     redact,
@@ -213,10 +214,40 @@ def test_relation_columns_ancestor_tag_and_custom_spine_names():
     assert column_category("items__id", cols) == "direct"
 
 
-def test_duplicate_output_column_inherits_category():
-    cols = {"email": "direct"}
-    assert column_category("email_1", cols, ["email", "email_1"]) == "direct"
-    assert column_category("email_1", cols, ["email_1"]) is None
+def test_query_policy_conflicts_are_deterministic_and_real_tags_win():
+    policy = {
+        "silver_b__x": {"email": "unreviewed", "phone": "quasi"},
+        "silver_a__x": {"email": "direct", "phone": "direct"},
+    }
+    cols = query_pii_columns({"silver_a__x", "silver_b__x"}, policy)
+    assert cols == {"email": "direct", "phone": "direct"}  # sorted order: silver_a first
+    assert query_pii_columns({"silver_b__x"}, policy)["email"] == "unreviewed"
+
+
+def test_declared_map_values_visible_and_errors_masked():
+    schema = {
+        "type": "object",
+        "x-det-pii-reviewed": True,
+        "properties": {
+            "tags": {"type": "object", "additionalProperties": {"type": "string"}},
+            "contact": {"anyOf": [{"type": "string"}, {"type": "integer"}]},
+        },
+    }
+    known, pii = field_paths(schema), pii_paths(schema)
+    assert redact({"tags": {"team": "core"}}, pii, known=known) == {"tags": {"team": "core"}}
+    undeclared: set = set()
+    out = redact({"extra": "Alice"}, pii, known=known, undeclared=undeclared)
+    assert out == {"extra": "[shape:aaaaa]"} and undeclared == {("extra",)}
+    meta = pii_meta(pii, undeclared)
+    assert meta["pii_undeclared"] == ["extra"] and "pii_undeclared_note" in meta
+
+    for instance in ({"contact": [1, "alice@example.com"]}, {"tags": {"team": 5}}):
+        for err in Draft202012Validator(schema).iter_errors(instance):
+            entry = {"path": list(err.absolute_path), "message": err.message}
+            masked = redact_schema_error(
+                entry, pii, str(err.validator), known=known, instance=err.instance
+            )
+            assert "alice@" not in json.dumps(masked)
 
 
 def test_declared_container_json_text_is_decoded():
@@ -237,7 +268,4 @@ def test_query_columns_trust_only_det_meta_and_prefer_explicit_tags():
     assert column_category("__email", shaped) == "unreviewed"  # hand-written gold
     assert column_category("__extract_run_datetime", shaped) is None
     assert column_category("__silver_updated_at", shaped) is None
-
-    cols = {"*": "unreviewed", "contact_1": "direct"}
-    assert column_category("contact_1", cols, ["contact", "contact_1"]) == "direct"
-    assert column_category("email_1", {"email": "direct"}, ["email", "email_1"]) == "direct"
+    assert column_category("contact_1", {"*": "unreviewed", "contact_1": "direct"}) == "direct"

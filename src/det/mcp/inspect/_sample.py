@@ -194,7 +194,7 @@ def sample_raw(
     schema = load_json_schema(resolve_path(base, config.schema_path)) if redact else {}
     pii = mask_policy(schema) if redact else {}
 
-    if stage == "wire" and pii:
+    if stage == "wire" and redact:
         return {
             "pipeline": config.name,
             "stage": stage,
@@ -206,8 +206,9 @@ def sample_raw(
                 {
                     "error": "pii_wire_blocked",
                     "message": (
-                        "schema has x-det-pii tags or is not PII-reviewed; wire bytes "
-                        "cannot be masked. Use stage=rows|named|coerced (masked)."
+                        "wire bytes cannot be masked (tagged and undeclared values). Use "
+                        "stage=rows|named|coerced (masked), or ask the user to run "
+                        "det sample --stage wire (operator-only, unmasked)."
                     ),
                 }
             ],
@@ -229,6 +230,7 @@ def sample_raw(
 
     rows, errors, truncated = _iter_load_rows(config, root=base, run=run, limit=capped, stage=stage)
     snake = stage == "rows" and config.bronze.naming.style == "snake_case"
+    undeclared: set[tuple[str, ...]] = set()
     return {
         "pipeline": config.name,
         "stage": stage,
@@ -240,10 +242,11 @@ def sample_raw(
             pii,
             known=field_paths(schema) if redact else None,
             key_fn=to_snake_case if snake else str,
+            undeclared=undeclared,
         ),
         "errors": errors,
         "truncated": truncated,
-        **pii_meta(pii),
+        **pii_meta(pii, undeclared),
     }
 
 
@@ -256,11 +259,16 @@ def collect_validation_errors(
     """Non-raising JSON Schema error collection for MCP (tagged values redacted)."""
     validator = Draft202012Validator(schema)
     pii = mask_policy(schema)
+    known = field_paths(schema)
     errors: list[dict[str, Any]] = []
     for i, record in enumerate(records):
         for err in sorted(validator.iter_errors(record), key=lambda e: list(e.path)):
             entry = {"index": i, "path": list(err.path), "message": err.message}
-            errors.append(redact_schema_error(entry, pii, str(err.validator)))
+            errors.append(
+                redact_schema_error(
+                    entry, pii, str(err.validator), known=known, instance=err.instance
+                )
+            )
             if len(errors) >= max_errors:
                 return errors
     return errors
@@ -911,10 +919,17 @@ def sample_bronze(
         return out
     schema = load_json_schema(resolve_path(base, config.schema_path))
     pii = mask_policy(schema)
+    undeclared: set[tuple[str, ...]] = set()
     return {
         **out,
-        "rows": redact_rows(out.get("rows") or [], pii, known=field_paths(schema), meta=True),
-        **pii_meta(pii),
+        "rows": redact_rows(
+            out.get("rows") or [],
+            pii,
+            known=field_paths(schema),
+            meta=True,
+            undeclared=undeclared,
+        ),
+        **pii_meta(pii, undeclared),
     }
 
 

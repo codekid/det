@@ -216,6 +216,11 @@ def query_analytics(
         result = con.execute(wrapped)
         cols = [d[0] for d in result.description]
         fetched = result.fetchall()
+        # The wrapper dedups duplicate names (email, email_1); classify by the
+        # query's own column names, matched by position.
+        source_cols = (
+            [r[0] for r in con.execute(f"describe {body}").fetchall()] if pii_cols else cols
+        )
     except Exception as exc:
         return {
             **out,
@@ -227,8 +232,16 @@ def query_analytics(
     finally:
         con.close()
 
+    if len(source_cols) != len(cols):
+        return {
+            **out,
+            "ok": False,
+            "error": "pii_policy_unavailable",
+            "detail": "could not map result columns to source names for PII masking",
+            "rows": [],
+        }
     truncated = len(fetched) > capped
-    cats = {c: column_category(c, pii_cols, cols) for c in cols}
+    cats = {c: column_category(src, pii_cols) for c, src in zip(cols, source_cols, strict=True)}
     masked = sorted(c for c, cat in cats.items() if cat)
     rows = [
         {

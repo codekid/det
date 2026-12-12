@@ -216,13 +216,11 @@ def test_sample_raw_and_validate(tmp_path: Path):
             {"id": 3, "eventName": "gamma"},
         ],
     )
-    wire = sample_raw(
-        "example_api.events",
-        stage="wire",
-        limit=2,
-        run_path=str(run_dir.relative_to(tmp_path)),
-        root=tmp_path,
-    )
+    wire_kw = {"stage": "wire", "limit": 2, "run_path": str(run_dir.relative_to(tmp_path))}
+    blocked = sample_raw("example_api.events", root=tmp_path, **wire_kw)
+    assert blocked["rows"] == []
+    assert blocked["errors"][0]["error"] == "pii_wire_blocked"
+    wire = sample_raw("example_api.events", root=tmp_path, redact=False, **wire_kw)
     assert wire["limit"] == 2
     assert wire["rows"]
 
@@ -746,7 +744,6 @@ def test_reviewed_untagged_pipeline_samples_unchanged(tmp_path: Path):
         events=[{"id": 1, "eventName": "alpha"}],
     )
     rel = str(run_dir.relative_to(tmp_path))
-    assert sample_raw("example_api.events", stage="wire", run_path=rel, root=tmp_path)["rows"]
     named = sample_raw("example_api.events", stage="named", run_path=rel, root=tmp_path)
     assert named["rows"][0]["data"]["event_name"] == "alpha"
     assert "pii_redacted" not in named
@@ -805,6 +802,8 @@ def test_unreviewed_schema_shows_shapes_not_values(
         "end": None,
         "project_root": tmp_path,
     }
+    with pytest.raises(typer.BadParameter):
+        sample_cmd(**{**cli_args, "layer": "bronze"})  # --stage is raw-only
     with pytest.raises(typer.Exit) as no_tty:
         sample_cmd(**cli_args)
     assert no_tty.value.exit_code == 2

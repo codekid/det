@@ -46,7 +46,7 @@ from det.runtime.secrets import looks_like_passwordful_uri, uri_has_userinfo
 from det.runtime.settings import DetSettings
 from det.runtime.slo import SLO_SEED_RELPATH, slo_seed_is_stale
 from det.validation.jsonschema_validator import load_json_schema
-from det.validation.pii import is_reviewed, suggested_paths
+from det.validation.pii import is_reviewed, suggested_paths, unenforced_pii
 
 Severity = Literal["error", "warning"]
 
@@ -216,6 +216,21 @@ def check_pipeline_config(
 
 
 def _pii_findings(schema: dict[str, Any], pipeline_id: str, rel: str) -> list[Finding]:
+    unenforced = unenforced_pii(schema)
+    if unenforced:
+        return [
+            Finding(
+                severity="error",
+                code="pii_unenforced",
+                pipeline=pipeline_id,
+                path=rel,
+                detail=(
+                    "x-det-pii tags in places masking does not follow ($defs/$ref, map "
+                    "values, patternProperties); move them onto inline properties: "
+                    + ", ".join(unenforced)
+                ),
+            )
+        ]
     unconfirmed = suggested_paths(schema)
     if unconfirmed:
         return [

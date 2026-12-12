@@ -36,7 +36,10 @@ values. Values at paths the schema does not declare are shown by shape, and keys
 shown as sent. `det sample -p … [--layer bronze]` prints rows **unmasked** for a
 person. It needs an interactive terminal and the pipeline id typed back, and the
 project's Cursor hook (`.cursor/hooks/det-block-unmasked-sample.sh`) denies agent
-runs of it.
+runs of it. The hook only reads the command text, so a command that merely mentions
+the call (a commit message with it in backticks, a heredoc that writes it) is also
+denied; edit those files with the editor instead. Without `python3` the hook uses a
+coarser bash match that denies any mention of the CLI command.
 
 That is friction against **accidental** exposure, not a boundary. An agent shell
 running as your OS user with your lake credentials can still read `raw/…/data/`

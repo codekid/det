@@ -26,6 +26,7 @@ from det.validation.pii import FieldPath, is_reviewed, iter_props, pii_paths
 
 UNREVIEWED = "unreviewed"
 ALL_COLUMNS = "*"
+MAP_KEY = "\x00map"  # field_paths marker: any key under the map path is declared
 
 # jsonschema validators whose messages name keys, never instance values. Keys are
 # shown like in samples (unexpected keys are how drift is debugged).
@@ -68,12 +69,33 @@ def field_paths(schema: dict[str, Any]) -> dict[FieldPath, bool]:
     bronze), so they are decoded to check what is inside.
     """
     out: dict[FieldPath, bool] = {}
-    for path, prop in iter_props(schema):
-        types = prop.get("type")
-        types = {types} if isinstance(types, str) else set(types or [])
-        container = bool(types & {"object", "array"}) or "properties" in prop or "items" in prop
-        out[path] = out.get(path, False) or container
+    for path, prop in [((), schema), *iter_props(schema)]:
+        if path:
+            out[path] = out.get(path, False) or _is_container(prop)
+        # Map values (``additionalProperties`` / ``patternProperties`` schemas) are
+        # declared by the schema: ``(*path, MAP_KEY)`` matches any key there.
+        # shortcut: properties nested inside map values stay undeclared; walk them if needed.
+        maps = [prop.get("additionalProperties"), *(prop.get("patternProperties") or {}).values()]
+        for sub in maps:
+            if isinstance(sub, dict):
+                key = (*path, MAP_KEY)
+                out[key] = out.get(key, False) or _is_container(sub)
     return out
+
+
+def _is_container(prop: dict[str, Any]) -> bool:
+    types = prop.get("type")
+    types = {types} if isinstance(types, str) else set(types or [])
+    return bool(types & {"object", "array"}) or "properties" in prop or "items" in prop
+
+
+def _declared(known: dict[FieldPath, bool], path: FieldPath) -> bool | None:
+    """Container flag if *path* is declared (directly or as a map value), else None."""
+    if path in known:
+        return known[path]
+    if path and (*path[:-1], MAP_KEY) in known:
+        return known[(*path[:-1], MAP_KEY)]
+    return None
 
 
 def _is_meta(path: FieldPath) -> bool:
@@ -135,30 +157,34 @@ def redact(
     key_fn: Callable[[str], str] = str,
     path: FieldPath = (),
     meta: bool = False,
+    undeclared: set[FieldPath] | None = None,
 ) -> Any:
     """Copy of *value* with tagged paths masked. *key_fn* maps wire keys to schema names.
 
     Keys are shown as the source sends them: a name or email used as a map key is
     the operator's due diligence on the source. With *known* (``field_paths``),
     values at undeclared paths (drift, free-form objects) were never reviewed and
-    are shown as their shape. *meta* (bronze rows DET wrote) keeps top-level DET
-    meta columns readable.
+    are shown as their shape (outermost such paths are added to *undeclared*).
+    *meta* (bronze rows DET wrote) keeps top-level DET meta columns readable.
     """
     if not paths and known is None:
         return value
     cat = _tagged(paths, path, meta=meta) if path else None
     if cat and cat != UNREVIEWED:
         return mask(value, cat)
-    if path and known is not None and path not in known and not (meta and _is_meta(path)):
+    declared = _declared(known, path) if known is not None and path else None
+    if path and known is not None and declared is None and not (meta and _is_meta(path)):
+        if cat is None and undeclared is not None:
+            undeclared.add(path)
         cat = UNREVIEWED
-    kw: dict[str, Any] = {"known": known, "key_fn": key_fn, "meta": meta}
+    kw: dict[str, Any] = {"known": known, "key_fn": key_fn, "meta": meta, "undeclared": undeclared}
     if isinstance(value, dict):
         return {k: redact(v, paths, **kw, path=(*path, key_fn(str(k)))) for k, v in value.items()}
     if isinstance(value, list):
         return [redact(v, paths, **kw, path=path) for v in value]
     if isinstance(value, str) and path:
         sensitive = bool(cat) or _has_tagged_below(paths, path)
-        if sensitive or (known is not None and known.get(path)):
+        if sensitive or declared:
             # JSON-encoded nested column (DuckDB / Postgres bronze).
             parsed = _json_container(value)
             if parsed is not None:
@@ -187,11 +213,26 @@ def touches_pii(paths: dict[FieldPath, str], path: Iterable[Any]) -> str | None:
 
 
 def redact_schema_error(
-    err: dict[str, Any], paths: dict[FieldPath, str], validator: str
+    err: dict[str, Any],
+    paths: dict[FieldPath, str],
+    validator: str,
+    *,
+    known: dict[FieldPath, bool] | None = None,
+    instance: Any = None,
 ) -> dict[str, Any]:
+    """Mask a jsonschema message that could quote a tagged or unreviewed value.
+
+    With *known*, errors at undeclared paths, and errors whose instance is an
+    object/array (``anyOf`` / ``type`` messages print the whole instance, undeclared
+    parts included), are masked as ``unreviewed``.
+    """
     if validator in _KEY_ONLY_VALIDATORS:
         return err
     cat = touches_pii(paths, err.get("path") or [])
+    if not cat and known is not None:
+        parts = tuple(str(p) for p in err.get("path") or [] if not isinstance(p, int))
+        if (parts and _declared(known, parts) is None) or isinstance(instance, (dict, list)):
+            cat = UNREVIEWED
     if not cat:
         return err
     return {**err, "message": f"{validator} failed (value redacted: {cat})"}
@@ -214,11 +255,19 @@ def redact_coerce_error(exc: CoerceError, paths: dict[FieldPath, str]) -> str:
     return f"{field or '<value>'}: coerce failed (value redacted: {cat})"
 
 
-def pii_meta(paths: dict[FieldPath, str]) -> dict[str, Any]:
+def pii_meta(paths: dict[FieldPath, str], undeclared: Iterable[FieldPath] = ()) -> dict[str, Any]:
     """What was masked (field names, never values) for MCP payloads."""
+    out: dict[str, Any] = {}
+    shaped = sorted({".".join(p) for p in undeclared})
+    if shaped:
+        out["pii_undeclared"] = shaped
+        out["pii_undeclared_note"] = (
+            "fields the schema does not declare are shown as shapes (unreviewed); "
+            "declare them in the schema (tag with x-det-pii if personal) to see values."
+        )
     if not paths:
-        return {}
-    out: dict[str, Any] = {"pii_redacted": sorted(".".join(p) for p in paths if p)}
+        return out
+    out["pii_redacted"] = sorted(".".join(p) for p in paths if p)
     if () in paths:
         out["pii_review"] = (
             "schema not PII-reviewed (no x-det-pii-reviewed): values shown as shapes only. "
@@ -297,25 +346,17 @@ def query_pii_columns(tables: set[str], policy: dict[str, dict[str, str]]) -> di
     if not tables or any(t not in policy for t in tables):
         tables = set(policy)
     cols: dict[str, str] = {}
-    for t in tables:
+    for t in sorted(tables):
         for name, cat in policy[t].items():
-            cols.setdefault(name, cat)
+            if cols.get(name) in (None, UNREVIEWED):  # a real tag beats shape-only
+                cols[name] = cat
     return cols
 
 
-_DUP_SUFFIX = re.compile(r"^(?P<base>.+)_\d+$")
-
-
-def column_category(col: str, cols: dict[str, str], output_cols: Iterable[str] = ()) -> str | None:
-    """Category for result column *col*. DuckDB renames duplicate ``select *`` outputs
-    (``email``, ``email_1``), so a suffixed copy of another output column inherits it."""
+def column_category(col: str, cols: dict[str, str]) -> str | None:
+    """Category for result column *col* (its original, un-deduplicated name)."""
     if col in cols:
         return cols[col]
-    m = _DUP_SUFFIX.match(col)
-    if m and m.group("base") in set(output_cols):
-        base = column_category(m.group("base"), cols)
-        if base:
-            return base
     if col in TRUSTED_COLUMNS:
         return None
     for key, cat in cols.items():

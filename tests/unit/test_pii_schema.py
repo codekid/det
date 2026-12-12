@@ -11,7 +11,13 @@ from det.mcp.generate import schema_from_sample_dry_run
 from det.runtime.check import _pii_findings
 from det.runtime.config import load_pipeline_config
 from det.scaffold.dbt import scaffold_dbt
-from det.validation.pii import is_reviewed, pii_paths, suggest_pii, suggested_paths
+from det.validation.pii import (
+    is_reviewed,
+    pii_paths,
+    suggest_pii,
+    suggested_paths,
+    unenforced_pii,
+)
 
 RECORDS = [
     {
@@ -84,6 +90,22 @@ def test_check_pii_findings():
     suggest_pii(schema, RECORDS)
     (finding,) = _pii_findings(schema, "p", "s.yaml")
     assert finding.severity == "error" and finding.code == "pii_unconfirmed"
+
+
+def test_tags_masking_cannot_follow_are_check_errors():
+    schema = {
+        "type": "object",
+        "x-det-pii-reviewed": True,
+        "$defs": {"email": {"type": "string", "x-det-pii": "direct"}},
+        "properties": {
+            "contact": {"$ref": "#/$defs/email"},
+            "tags": {"type": "object", "additionalProperties": {"x-det-pii": "quasi"}},
+            "phone": {"type": "string", "x-det-pii": "direct"},
+        },
+    }
+    assert unenforced_pii(schema) == ["/$defs/email", "/properties/tags/additionalProperties"]
+    (finding,) = _pii_findings(schema, "p", "s.yaml")
+    assert finding.code == "pii_unenforced" and "/$defs/email" in finding.detail
 
 
 def test_reviewed_marker_must_be_boolean_true():

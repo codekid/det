@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -35,11 +36,24 @@ ALLOW = [
 ]
 
 
-def _permission(command: str) -> str:
+def _permission(command: str, env: dict[str, str] | None = None) -> str:
     out = subprocess.run(
-        [str(HOOK)], input=json.dumps({"command": command}), capture_output=True, text=True
+        [shutil.which("bash") or "/bin/bash", str(HOOK)],
+        input=json.dumps({"command": command}),
+        capture_output=True,
+        text=True,
+        env=env,
     )
     return json.loads(out.stdout)["permission"]
+
+
+def test_hook_falls_back_to_bash_without_python3(tmp_path: Path):
+    (tmp_path / "cat").symlink_to(shutil.which("cat") or "/bin/cat")
+    env = {"PATH": str(tmp_path)}
+    for command in DENY[:4]:
+        assert _permission(command, env) == "deny", command
+    for command in ("det check", "det sample-foo", "pytest -k sample"):
+        assert _permission(command, env) == "allow", command
 
 
 @pytest.mark.parametrize("command", DENY)

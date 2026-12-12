@@ -3,7 +3,20 @@
 # Friction, not a boundary: an agent can still read raw files directly.
 set -euo pipefail
 
-INPUT="$(cat || true)" python3 - <<'PY'
+INPUT="$(cat || true)"
+export INPUT
+
+if ! command -v python3 >/dev/null 2>&1; then
+  # Coarse fallback so a missing python3 does not fail closed on every "sample" command.
+  if [[ "$INPUT" =~ (^|[^[:alnum:]_.-])det([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+sample([[:space:]]|\"|$) ]]; then
+    echo '{"permission": "deny", "user_message": "Blocked: det sample is operator-only (unmasked data).", "agent_message": "det sample is operator-only. Use MCP sample_raw / sample_bronze or ask the user."}'
+  else
+    echo '{"permission": "allow"}'
+  fi
+  exit 0
+fi
+
+python3 - <<'PY'
 import json, os, re
 
 try:
