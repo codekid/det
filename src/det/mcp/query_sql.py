@@ -11,16 +11,12 @@ from typing import Any, Literal
 from det.mcp.context import project_root
 from det.mcp.errors import sanitize_detail
 from det.mcp.inspect import clamp_sample_limit
-from det.mcp.pii import (
-    SUSPECTED,
-    analytics_pii_columns,
-    column_category,
-    mask,
-    query_pii_columns,
-)
+from det.mcp.pii import analytics_pii_columns, mask, query_pii_columns
 from det.optional_deps import require_duckdb
 from det.runtime.lake import relpath as lake_relpath
 from det.runtime.warehouse_paths import analytics_duckdb_path, ops_duckdb_path
+from det.scaffold.pii_columns import column_category
+from det.validation.pii import SUSPECTED
 
 Warehouse = Literal["analytics", "ops"]
 

@@ -481,6 +481,91 @@ destination:
     assert any(isinstance(t, dict) and "accepted_values" in t for t in col_tests["event_severity"])
 
 
+def test_scaffold_writes_pii_and_classification_meta(tmp_path: Path):
+    schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+            "id": {"type": "string"},
+            "customer": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "x-det-pii": {"category": "direct", "data_subject": True},
+                    },
+                    "tier": {"type": "string"},
+                },
+            },
+            "email": {"type": "string", "x-det-pii": "direct"},
+            "alt_email": {"type": "string", "x-det-pii": "direct"},
+            "status": {"type": "string"},
+            "phones": {
+                "type": "array",
+                "x-det-pii": "direct",
+                "items": {"type": "object", "properties": {"number": {"type": "string"}}},
+            },
+        },
+    }
+    schema_path = tmp_path / "schemas" / "example_api" / "orders" / "orders.schema.yaml"
+    schema_path.parent.mkdir(parents=True)
+    schema_path.write_text(yaml.safe_dump(schema), encoding="utf-8")
+    pipeline = tmp_path / "configs" / "pipelines" / "example_api" / "orders.yaml"
+    pipeline.parent.mkdir(parents=True)
+    pipeline.write_text(
+        """
+name: example_api.orders
+source:
+  type: example_api.orders
+schema: schemas/example_api/orders/orders.schema.yaml
+classification: {tier: confidential, regimes: [gdpr]}
+dbt:
+  silver:
+    unique_key: [id]
+    order_by: ["__extract_run_datetime desc"]
+  stg:
+    coalesce:
+      email: [email, alt_email]
+    rename:
+      email: contact_email
+    exclude: [alt_email]
+    relations:
+      phones: {}
+destination:
+  type: filesystem
+  path: ./data/lake
+""",
+        encoding="utf-8",
+    )
+    models = tmp_path / "dbt" / "models" / "silver"
+    scaffold_dbt(load_pipeline_config(pipeline), project_root=tmp_path, dbt_models_dir=models)
+
+    doc = yaml.safe_load((models / "_silver__models.yml").read_text(encoding="utf-8"))
+    by_name = {m["name"]: m for m in doc["models"]}
+    parent = by_name["silver_example_api__orders"]
+    assert parent["config"]["meta"]["det_classification"] == {
+        "tier": "confidential",
+        "regimes": ["gdpr"],
+    }
+    pii = {
+        c["name"]: c["config"]["meta"]["det_pii"]
+        for c in parent["columns"]
+        if "config" in c
+    }
+    assert pii == {
+        "customer__id": {"category": "direct", "data_subject": True},
+        "contact_email": {"category": "direct"},
+    }
+    id_col = next(c for c in parent["columns"] if c["name"] == "id")
+    assert "config" not in id_col and id_col["tests"]  # tests kept, untagged
+
+    phones = by_name["silver_example_api__orders__phones"]
+    phone_pii = {c["name"]: c.get("config") for c in phones["columns"]}
+    assert phone_pii["number"] == {"meta": {"det_pii": {"category": "direct"}}}
+    assert phone_pii["__row_hash"] is None  # DET meta never tagged
+
+
 def test_scaffold_propagates_schema_and_docs_descriptions(tmp_path: Path):
     schema = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

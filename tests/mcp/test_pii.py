@@ -6,7 +6,6 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from det.mcp.pii import (
-    column_category,
     field_paths,
     mask_policy,
     pii_meta,
@@ -15,12 +14,12 @@ from det.mcp.pii import (
     redact,
     redact_coerce_error,
     redact_schema_error,
-    relation_columns,
     touches_pii,
 )
 from det.runtime.coerce import CoerceError, coerce_record, coerce_value
-from det.runtime.config import ClassificationConfig
+from det.runtime.config import ClassificationConfig, DbtStgConfig
 from det.runtime.naming import to_snake_case
+from det.scaffold.pii_columns import column_category, model_pii_columns, relation_columns
 
 SCHEMA = {
     "type": "object",
@@ -214,6 +213,20 @@ def test_relation_columns_ancestor_tag_and_custom_spine_names():
         {("line_items", "id"): "direct"}, ("line_items", "tax"), ("items", "tax")
     )
     assert column_category("items__id", cols) == "direct"
+
+
+def test_model_pii_columns_follow_stg_coalesce_and_rename():
+    stg = DbtStgConfig.model_validate(
+        {
+            "coalesce": {"contact": ["email", "backup"]},
+            "rename": {"contact": "contact_email", "customer__id": "customer_ref"},
+        }
+    )
+    paths = {("email",): "direct", ("customer", "id"): "direct", (): "suspected"}
+    cols = model_pii_columns(paths, stg)[()]
+    assert column_category("contact_email", cols) == "direct"
+    assert column_category("customer_ref", cols) == "direct"
+    assert column_category("status", cols) == "suspected"
 
 
 def test_query_policy_conflicts_are_deterministic_and_real_tags_win():

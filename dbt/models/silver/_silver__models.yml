@@ -4,6 +4,10 @@ models:
   description: 'NOAA Storm Events details (StormEvents_details CSV). Bronze contract:
     snake_case names and typed values. DET coerces source strings to these types before
     validation. Field meanings from NCEI Storm-Data-Bulk-csv-Format.pdf.'
+  config:
+    meta:
+      det_classification:
+        tier: public
   columns:
   - name: __row_hash
     description: DET content hash used for silver dedupe.
@@ -27,6 +31,10 @@ models:
   description: 'NOAA Storm Events fatalities (StormEvents_fatalities CSV). Bronze
     contract: snake_case names and typed values. DET coerces source strings to these
     types before validation. Field meanings from NCEI Storm-Data-Bulk-csv-Format.pdf.'
+  config:
+    meta:
+      det_classification:
+        tier: public
   columns:
   - name: __row_hash
     description: DET content hash used for silver dedupe.
@@ -46,6 +54,10 @@ models:
   description: 'NOAA Storm Events locations (StormEvents_locations CSV). Bronze contract:
     snake_case names and typed values. DET coerces source strings to these types before
     validation. Field meanings from NCEI Storm-Data-Bulk-csv-Format.pdf.'
+  config:
+    meta:
+      det_classification:
+        tier: public
   columns:
   - name: __row_hash
     description: DET content hash used for silver dedupe.
@@ -64,6 +76,10 @@ models:
     - not_null
 - name: silver_openlibrary__subjects
   description: Cleaned, deduped openlibrary__subjects (silver)
+  config:
+    meta:
+      det_classification:
+        tier: public
   columns:
   - name: __row_hash
     description: DET content hash used for silver dedupe.
@@ -79,6 +95,10 @@ models:
 - name: silver_example_api__events
   description: Bronze contract for example_api events. Wire-faithful typed landing;
     analytics renames/coalesce live in dbt.stg.
+  config:
+    meta:
+      det_classification:
+        tier: internal
   columns:
   - name: __row_hash
     description: DET content hash used for silver dedupe.
@@ -122,6 +142,12 @@ models:
       '
 - name: silver_example_api__orders
   description: Cleaned, deduped example_api__orders (silver)
+  config:
+    meta:
+      det_classification:
+        tier: confidential
+        regimes:
+        - gdpr
   columns:
   - name: __row_hash
     description: DET content hash used for silver dedupe.
@@ -131,3 +157,44 @@ models:
   - name: id
     tests:
     - not_null
+  - name: customer__id
+    config:
+      meta:
+        det_pii:
+          category: direct
+          data_subject: true
+  - name: customer__default_address__city
+    config:
+      meta:
+        det_pii:
+          category: location
+  - name: customer__default_address__geo__coords__lat
+    config:
+      meta:
+        det_pii:
+          category: location
+  - name: customer__default_address__geo__coords__lon
+    config:
+      meta:
+        det_pii:
+          category: location
+  - name: email
+    config:
+      meta:
+        det_pii:
+          category: direct
+  - name: shipping_address__geo__accuracy_m
+    config:
+      meta:
+        det_pii:
+          category: location
+  - name: shipping_address__geo__coords__lat
+    config:
+      meta:
+        det_pii:
+          category: location
+  - name: shipping_address__geo__coords__lon
+    config:
+      meta:
+        det_pii:
+          category: location

@@ -9,7 +9,7 @@ from typing import Any
 import yaml
 
 from det.logging import get_logger
-from det.runtime.config import DbtDocsConfig, DbtSilverConfig
+from det.runtime.config import ClassificationConfig, DbtDocsConfig, DbtSilverConfig
 
 from .dbt_sql import (
     _META_COLUMN_DESCRIPTIONS,
@@ -349,6 +349,8 @@ def _merge_silver_models_yml(
     model_description: str | None = None,
     column_descriptions: dict[str, str] | None = None,
     docs: DbtDocsConfig | None = None,
+    classification: ClassificationConfig | None = None,
+    pii_columns: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     model_name = f"silver_{dataset}"
     if models_yml.exists():
@@ -392,6 +394,7 @@ def _merge_silver_models_yml(
             return mapped[name]
         return None
 
+    pii = pii_columns or {}
     columns_out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for name, tests in by_col.items():
@@ -399,6 +402,8 @@ def _merge_silver_models_yml(
         desc = _desc_for(name)
         if desc:
             entry["description"] = desc
+        if name in pii:
+            entry["config"] = {"meta": {"det_pii": pii[name]}}
         entry["tests"] = tests
         columns_out.append(entry)
         seen.add(name)
@@ -406,14 +411,24 @@ def _merge_silver_models_yml(
     for name, text in docs_cols.items():
         if name in seen:
             continue
-        columns_out.append({"name": name, "description": text})
+        doc_col: dict[str, Any] = {"name": name, "description": text}
+        if name in pii:
+            doc_col["config"] = {"meta": {"det_pii": pii[name]}}
+        columns_out.append(doc_col)
         seen.add(name)
+    for name, tag in pii.items():
+        if name not in seen:
+            columns_out.append({"name": name, "config": {"meta": {"det_pii": tag}}})
 
     entry = {
         "name": model_name,
         "description": model_description or f"Cleaned, deduped {dataset} (silver)",
-        "columns": columns_out,
     }
+    if classification is not None:
+        entry["config"] = {
+            "meta": {"det_classification": classification.model_dump(exclude_defaults=True)}
+        }
+    entry["columns"] = columns_out
 
     if existing is not None and not force:
         actions.append(

@@ -8,6 +8,21 @@ breaks — not a full commit log.
 
 Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/releases).
 
+## [Unreleased]
+
+### Added
+
+- `det scaffold-dbt` writes PII policy into `_silver__models.yml`: model
+  `config.meta.det_classification` (`tier`, `regimes`) from pipeline `classification`,
+  and `config.meta.det_pii` (`category`, `data_subject`) on every `x-det-pii` tagged
+  output column, parent and relation models. Existing models need `--force`.
+
+### Fixed
+
+- MCP `query_analytics` masked tagged fields under their flatten names only; a
+  `dbt.stg.rename` / `coalesce` output of a tagged field (e.g. `email` →
+  `contact_email`) is now masked too.
+
 ## [0.13.0] - 2026-12-11
 
 ### Added
