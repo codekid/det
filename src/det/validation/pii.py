@@ -1,7 +1,7 @@
-"""``x-det-pii`` schema tags: tagged paths, the review marker, and draft suggestions.
+"""``x-det-pii`` schema tags: tagged paths, value patterns, and draft suggestions.
 
-Tags are annotations only (validation ignores ``x-*`` keys). A schema without
-``x-det-pii-reviewed`` is *unreviewed*: MCP tools show value shapes, not values.
+Tags are annotations only (validation ignores ``x-*`` keys). How much MCP shows is
+set per pipeline by ``classification.tier`` (see ``det.mcp.pii.mask_policy``).
 """
 
 from __future__ import annotations
@@ -11,7 +11,6 @@ from collections.abc import Iterable
 from typing import Any
 
 PII_KEY = "x-det-pii"
-REVIEWED_KEY = "x-det-pii-reviewed"
 
 FieldPath = tuple[str, ...]
 
@@ -53,11 +52,6 @@ def _category(tag: Any) -> str:
     if isinstance(tag, str) and tag:
         return tag
     return "pii"
-
-
-def is_reviewed(schema: dict[str, Any]) -> bool:
-    """Only boolean ``true`` lifts default-deny (``"false"`` or ``1`` stay unreviewed)."""
-    return schema.get(REVIEWED_KEY) is True
 
 
 def iter_props(schema: dict[str, Any]) -> Iterable[tuple[FieldPath, dict[str, Any]]]:
@@ -120,6 +114,15 @@ def pii_paths(schema: dict[str, Any]) -> dict[FieldPath, str]:
     return out
 
 
+def data_subject_paths(schema: dict[str, Any]) -> list[str]:
+    """Dotted paths tagged ``data_subject: true`` (the id of the person a row is about)."""
+    return sorted(
+        ".".join(path)
+        for path, node in iter_props(schema)
+        if isinstance(node.get(PII_KEY), dict) and node[PII_KEY].get("data_subject") is True
+    )
+
+
 def suggested_paths(schema: dict[str, Any]) -> list[str]:
     """Dotted paths whose tag still has ``suggested: true`` (not yet confirmed)."""
     return sorted(
@@ -139,30 +142,40 @@ def _luhn(digits: str) -> bool:
     return total % 10 == 0
 
 
+_CHECKS = (
+    ("direct", "email", lambda t: bool(_EMAIL.match(t))),
+    (
+        "direct",
+        "card_number",
+        lambda t: bool(_CARD.match(t))
+        and 13 <= len(d := re.sub(r"\D", "", t)) <= 19
+        and _luhn(d),
+    ),
+    ("online_id", "ipv4", lambda t: bool(_IPV4.match(t))),
+    (
+        "direct",
+        "phone",
+        lambda t: bool(_PHONE.match(t))
+        and 10 <= len(re.sub(r"\D", "", t)) <= 15
+        and not t.isdigit(),
+    ),
+)
+
+
+def value_pattern(value: Any) -> str | None:
+    """Name of the personal-data pattern one scalar value matches (email, card, …)."""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    text = str(value).strip()
+    return next((name for _, name, match in _CHECKS if text and match(text)), None)
+
+
 def _value_category(values: list[Any]) -> tuple[str, str] | None:
     """(category, pattern) when most non-empty string values match one PII pattern."""
     texts = [str(v).strip() for v in values if isinstance(v, (str, int)) and str(v).strip()]
     if not texts:
         return None
-    checks = (
-        ("direct", "email", lambda t: bool(_EMAIL.match(t))),
-        (
-            "direct",
-            "card_number",
-            lambda t: bool(_CARD.match(t))
-            and 13 <= len(d := re.sub(r"\D", "", t)) <= 19
-            and _luhn(d),
-        ),
-        ("online_id", "ipv4", lambda t: bool(_IPV4.match(t))),
-        (
-            "direct",
-            "phone",
-            lambda t: bool(_PHONE.match(t))
-            and 10 <= len(re.sub(r"\D", "", t)) <= 15
-            and not t.isdigit(),
-        ),
-    )
-    for cat, name, match in checks:
+    for cat, name, match in _CHECKS:
         if sum(1 for t in texts if match(t)) * 2 > len(texts):
             return cat, name
     return None

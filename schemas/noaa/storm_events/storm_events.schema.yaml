@@ -6,7 +6,6 @@ description: >
   Field meanings from NCEI Storm-Data-Bulk-csv-Format.pdf.
 type: object
 # PII-reviewed: lat/lon locate storm events, not people.
-x-det-pii-reviewed: true
 required: [begin_day, begin_time, event_id]
 properties:
   begin_yearmonth:

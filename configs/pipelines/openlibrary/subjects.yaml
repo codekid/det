@@ -24,3 +24,5 @@ medallion:
 # Stamp on raw manifests and lake id suffix ({name}_vN, including _v1).
 # Bump wire_version on true wire/parse breaks; rebuild older raw with det migrate.
 wire_version: 1
+classification:
+  tier: public

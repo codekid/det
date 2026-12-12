@@ -32,8 +32,20 @@ Agent policy: MCP dry-run only; mutating CLI only after explicit user confirm, t
 ## PII: masked agents, unmasked operators
 
 MCP samples, validation messages, and `query_analytics` mask `x-det-pii` tagged
-values. Values at paths the schema does not declare are shown by shape, and keys are
-shown as sent. `det sample -p … [--layer bronze]` prints rows **unmasked** for a
+values, and keys are shown as sent. The rest follows the pipeline YAML
+`classification.tier`:
+
+| Tier | Agents see |
+| --- | --- |
+| unset / `restricted` | Shapes only (`aaaaa@aaa.aa`, `9999`) |
+| `confidential` | Declared untagged values; undeclared (drift) values as shapes |
+| `public` / `internal` | All values, except email / phone / card / IPv4 pattern hits (`[redacted:suspected]`) |
+
+Choosing the tier is a human decision; changes to `configs/pipelines/` deserve code
+review (e.g. `CODEOWNERS`). `regimes: [gdpr]` makes `det check` require a
+`data_subject: true` field so a person's rows can be located later.
+
+`det sample -p … [--layer bronze]` prints rows **unmasked** for a
 person. It needs an interactive terminal and the pipeline id typed back, and the
 project's Cursor hook (`.cursor/hooks/det-block-unmasked-sample.sh`) denies agent
 runs of it. The hook only reads the command text, so a command that merely mentions

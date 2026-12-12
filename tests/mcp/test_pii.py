@@ -8,6 +8,7 @@ from jsonschema import Draft202012Validator
 from det.mcp.pii import (
     column_category,
     field_paths,
+    mask_policy,
     pii_meta,
     pii_paths,
     query_pii_columns,
@@ -18,6 +19,7 @@ from det.mcp.pii import (
     touches_pii,
 )
 from det.runtime.coerce import CoerceError, coerce_record, coerce_value
+from det.runtime.config.pipeline import ClassificationConfig
 from det.runtime.naming import to_snake_case
 
 SCHEMA = {
@@ -227,7 +229,6 @@ def test_query_policy_conflicts_are_deterministic_and_real_tags_win():
 def test_declared_map_values_visible_and_errors_masked():
     schema = {
         "type": "object",
-        "x-det-pii-reviewed": True,
         "properties": {
             "tags": {"type": "object", "additionalProperties": {"type": "string"}},
             "contact": {"anyOf": [{"type": "string"}, {"type": "integer"}]},
@@ -269,3 +270,46 @@ def test_query_columns_trust_only_det_meta_and_prefer_explicit_tags():
     assert column_category("__extract_run_datetime", shaped) is None
     assert column_category("__silver_updated_at", shaped) is None
     assert column_category("contact_1", {"*": "unreviewed", "contact_1": "direct"}) == "direct"
+
+
+def _tier(tier: str | None) -> ClassificationConfig | None:
+    return ClassificationConfig(tier=tier) if tier else None
+
+
+def test_mask_policy_follows_classification_tier():
+    schema = {
+        "type": "object",
+        "properties": {
+            "id": {"type": "integer"},
+            "email": {"type": "string", "x-det-pii": "direct"},
+            "payload": {"type": "object"},
+        },
+    }
+    known = field_paths(schema)
+    row = {"id": 7, "email": "a@b.co", "payload": {"ip": "10.0.0.1", "n": 1}, "drift": "x"}
+
+    conf = redact(row, mask_policy(schema, _tier("confidential")), known=known)
+    assert conf["id"] == 7 and conf["drift"] == "[shape:a]"
+    for tier in (None, "restricted"):
+        shaped = redact(row, mask_policy(schema, _tier(tier)), known=known)
+        assert shaped["id"] == "[shape:9]" and shaped["email"] == "[redacted:direct]"
+    assert "operator" in pii_meta(mask_policy(schema, _tier("restricted")))["pii_review"]
+
+    pub = mask_policy({"type": "object"}, _tier("public"))
+    hits: set = set()
+    out = redact(row, pub, known=field_paths({"type": "object"}), suspected=hits)
+    assert out == {
+        "id": 7,
+        "email": "[redacted:suspected]",
+        "payload": {"ip": "[redacted:suspected]", "n": 1},
+        "drift": "x",  # undeclared is visible on low tiers
+    }
+    assert hits == {("email",), ("payload", "ip")}
+    assert pii_meta(pub, suspected=hits)["pii_suspected"] == ["email", "payload.ip"]
+    json_text = redact({"blob": json.dumps({"to": "a@b.co"})}, pub)
+    assert json.loads(json_text["blob"]) == {"to": "[redacted:suspected]"}
+
+    err = {"path": ["id"], "message": "'a@b.co' is not of type 'integer'"}
+    assert "redacted" in redact_schema_error(err, pub, "type", instance="a@b.co")["message"]
+    ok = {"path": ["id"], "message": "'abc' is not of type 'integer'"}
+    assert redact_schema_error(ok, pub, "type", instance="abc") == ok

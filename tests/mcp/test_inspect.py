@@ -43,7 +43,7 @@ def _write_pipeline(
     *,
     destination: dict | None = None,
     schema_props: dict | None = None,
-    reviewed: bool = True,
+    tier: str | None = "confidential",
 ) -> Path:
     provider, source = canonical.split(".", 1)
     pipe_dir = root / "configs" / "pipelines" / provider
@@ -63,7 +63,6 @@ def _write_pipeline(
                 "required": ["id"],
                 "properties": props,
                 "additionalProperties": False,
-                **({"x-det-pii-reviewed": True} if reviewed else {}),
             }
         ),
         encoding="utf-8",
@@ -79,6 +78,7 @@ def _write_pipeline(
                 "ingestion": {"library": "thin"},
                 "destination": dest,
                 "medallion": {"bronze_prefix": "bronze", "raw_prefix": "raw"},
+                **({"classification": {"tier": tier}} if tier else {}),
             }
         ),
         encoding="utf-8",
@@ -752,7 +752,7 @@ def test_reviewed_untagged_pipeline_samples_unchanged(tmp_path: Path):
 def test_unreviewed_schema_shows_shapes_not_values(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ):
-    _write_pipeline(tmp_path, reviewed=False)
+    _write_pipeline(tmp_path, tier=None)
     start, end = "2026-08-06T00:00:00+00:00", "2026-08-07T00:00:00+00:00"
     run_dir = _write_example_raw(
         tmp_path,
@@ -774,7 +774,7 @@ def test_unreviewed_schema_shows_shapes_not_values(
         assert "Alice" not in blob and "Bob" not in blob  # source "__filename" is not DET meta
     named = sample_raw("example_api.events", stage="named", run_path=rel, root=tmp_path)
     assert named["rows"][0]["data"] == {"id": "[shape:9]", "event_name": "[shape:aaaaa aaaaa]"}
-    assert "x-det-pii-reviewed" in named["pii_review"]
+    assert "classification.tier" in named["pii_review"]
 
     checked = validate_sample("example_api.events", run_path=rel, root=tmp_path)
     assert checked["rows_checked"] == 2

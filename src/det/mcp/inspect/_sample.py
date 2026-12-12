@@ -30,6 +30,7 @@ from det.optional_deps import require_duckdb, require_psycopg
 from det.plugins import load_plugins
 from det.runtime.coerce import CoerceError, coerce_record
 from det.runtime.config import PipelineConfig, resolve_path
+from det.runtime.config.pipeline import ClassificationConfig
 from det.runtime.ids import sql_names_for_config
 from det.runtime.lake import LakeRef
 from det.runtime.manifest import is_committed_raw_dir
@@ -79,7 +80,7 @@ def _iter_load_rows(
     source = get_source(config.source.type, project_root=root)
     effective = merge_source_config(source.defaults(), config.source.overrides)
     schema = load_json_schema(resolve_path(root, config.schema_path))
-    pii = mask_policy(schema)
+    pii = mask_policy(schema, config.classification)
 
     rows: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
@@ -192,7 +193,7 @@ def sample_raw(
     )
     run_dir = _raw_run_dir(run, base)
     schema = load_json_schema(resolve_path(base, config.schema_path)) if redact else {}
-    pii = mask_policy(schema) if redact else {}
+    pii = mask_policy(schema, config.classification) if redact else {}
 
     if stage == "wire" and redact:
         return {
@@ -231,6 +232,7 @@ def sample_raw(
     rows, errors, truncated = _iter_load_rows(config, root=base, run=run, limit=capped, stage=stage)
     snake = stage == "rows" and config.bronze.naming.style == "snake_case"
     undeclared: set[tuple[str, ...]] = set()
+    suspected: set[tuple[str, ...]] = set()
     return {
         "pipeline": config.name,
         "stage": stage,
@@ -243,10 +245,11 @@ def sample_raw(
             known=field_paths(schema) if redact else None,
             key_fn=to_snake_case if snake else str,
             undeclared=undeclared,
+            suspected=suspected,
         ),
         "errors": errors,
         "truncated": truncated,
-        **pii_meta(pii, undeclared),
+        **pii_meta(pii, undeclared, suspected),
     }
 
 
@@ -255,10 +258,11 @@ def collect_validation_errors(
     schema: dict[str, Any],
     *,
     max_errors: int = 20,
+    classification: ClassificationConfig | None = None,
 ) -> list[dict[str, Any]]:
     """Non-raising JSON Schema error collection for MCP (tagged values redacted)."""
     validator = Draft202012Validator(schema)
-    pii = mask_policy(schema)
+    pii = mask_policy(schema, classification)
     known = field_paths(schema)
     errors: list[dict[str, Any]] = []
     for i, record in enumerate(records):
@@ -303,7 +307,7 @@ def validate_sample(
     source = get_source(config.source.type, project_root=base)
     effective = merge_source_config(source.defaults(), config.source.overrides)
     schema = load_json_schema(resolve_path(base, config.schema_path))
-    pii = mask_policy(schema)
+    pii = mask_policy(schema, config.classification)
 
     coerce_errors: list[dict[str, Any]] = []
     schema_errors: list[dict[str, Any]] = []
@@ -333,7 +337,9 @@ def validate_sample(
             if len(coerce_errors) + len(schema_errors) >= err_cap:
                 break
             continue
-        row_errs = collect_validation_errors([typed], schema, max_errors=err_cap)
+        row_errs = collect_validation_errors(
+            [typed], schema, max_errors=err_cap, classification=config.classification
+        )
         for e in row_errs:
             schema_errors.append(
                 {
@@ -918,8 +924,9 @@ def sample_bronze(
     if not redact:
         return out
     schema = load_json_schema(resolve_path(base, config.schema_path))
-    pii = mask_policy(schema)
+    pii = mask_policy(schema, config.classification)
     undeclared: set[tuple[str, ...]] = set()
+    suspected: set[tuple[str, ...]] = set()
     return {
         **out,
         "rows": redact_rows(
@@ -928,8 +935,9 @@ def sample_bronze(
             known=field_paths(schema),
             meta=True,
             undeclared=undeclared,
+            suspected=suspected,
         ),
-        **pii_meta(pii, undeclared),
+        **pii_meta(pii, undeclared, suspected),
     }
 
 

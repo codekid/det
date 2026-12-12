@@ -10,9 +10,9 @@ from det.errors import DetContractError
 from det.mcp.generate import schema_from_sample_dry_run
 from det.runtime.check import _pii_findings
 from det.runtime.config import load_pipeline_config
+from det.runtime.config.pipeline import ClassificationConfig
 from det.scaffold.dbt import scaffold_dbt
 from det.validation.pii import (
-    is_reviewed,
     pii_paths,
     suggest_pii,
     suggested_paths,
@@ -82,20 +82,41 @@ def test_suggest_pii_carries_existing_tags_on_redraft():
     assert pii_paths(new)[("notes",)] == "special"
 
 
+def _codes(schema: dict, tier: str | None, regimes: tuple[str, ...] = ()) -> list[str]:
+    cls = ClassificationConfig(tier=tier, regimes=list(regimes)) if tier else None
+    return [f.code for f in _pii_findings(schema, cls, "p", "s.yaml")]
+
+
 def test_check_pii_findings():
     schema = _schema()
-    assert [f.code for f in _pii_findings(schema, "p", "s.yaml")] == ["pii_unreviewed"]
-    schema["x-det-pii-reviewed"] = True
-    assert _pii_findings(schema, "p", "s.yaml") == []
+    assert _codes(schema, None) == ["pii_unclassified"]
+    assert _codes(schema, "public") == []
+    assert _codes(schema, "restricted") == ["pii_restricted_untagged"]
+    assert _codes(schema, "confidential", ("gdpr",)) == ["pii_no_data_subject"]
     suggest_pii(schema, RECORDS)
-    (finding,) = _pii_findings(schema, "p", "s.yaml")
-    assert finding.severity == "error" and finding.code == "pii_unconfirmed"
+    assert _codes(schema, "confidential") == ["pii_unconfirmed"]
+
+    for node in (schema["properties"]["contact"], schema["properties"]["customer"]):
+        node.pop("x-det-pii", None)
+    schema["properties"]["card"]["x-det-pii"] = {"category": "direct"}
+    schema["properties"]["seen_from"]["x-det-pii"] = {"category": "online_id"}
+    schema["properties"]["customer"]["properties"]["zip_code"]["x-det-pii"] = "location"
+    assert _codes(schema, "internal") == ["pii_tier_conflict"]
+    assert _codes(schema, "confidential", ("gdpr",)) == ["pii_no_data_subject"]
+    schema["properties"]["card"]["x-det-pii"]["data_subject"] = True
+    assert _codes(schema, "confidential", ("gdpr",)) == []
+
+
+def test_classification_is_a_closed_set():
+    with pytest.raises(ValueError):
+        ClassificationConfig(tier="secret")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        ClassificationConfig(tier="public", regimes=["hipaa"])  # type: ignore[list-item]
 
 
 def test_tags_masking_cannot_follow_are_check_errors():
     schema = {
         "type": "object",
-        "x-det-pii-reviewed": True,
         "$defs": {"email": {"type": "string", "x-det-pii": "direct"}},
         "properties": {
             "contact": {"$ref": "#/$defs/email"},
@@ -104,14 +125,8 @@ def test_tags_masking_cannot_follow_are_check_errors():
         },
     }
     assert unenforced_pii(schema) == ["/$defs/email", "/properties/tags/additionalProperties"]
-    (finding,) = _pii_findings(schema, "p", "s.yaml")
+    (finding,) = _pii_findings(schema, None, "p", "s.yaml")
     assert finding.code == "pii_unenforced" and "/$defs/email" in finding.detail
-
-
-def test_reviewed_marker_must_be_boolean_true():
-    for value in ("false", "true", 1):
-        assert not is_reviewed({"x-det-pii-reviewed": value})
-    assert is_reviewed({"x-det-pii-reviewed": True})
 
 
 def test_composition_branch_tag_is_found():
@@ -165,7 +180,6 @@ def test_schema_from_sample_dry_run_returns_suggestions(tmp_path: Path):
     paths = {s["path"] for s in out["pii_suggestions"]}
     assert {"contact", "card", "seen_from", "customer.zip_code"} <= paths
     assert "suggested: true" in out["yaml"]
-    assert "x-det-pii-reviewed" not in out["yaml"]
     assert "alice" not in json.dumps(out)
 
 

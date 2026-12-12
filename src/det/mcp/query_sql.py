@@ -11,7 +11,13 @@ from typing import Any, Literal
 from det.mcp.context import project_root
 from det.mcp.errors import sanitize_detail
 from det.mcp.inspect import clamp_sample_limit
-from det.mcp.pii import analytics_pii_columns, column_category, mask, query_pii_columns
+from det.mcp.pii import (
+    SUSPECTED,
+    analytics_pii_columns,
+    column_category,
+    mask,
+    query_pii_columns,
+)
 from det.optional_deps import require_duckdb
 from det.runtime.lake import relpath as lake_relpath
 from det.runtime.warehouse_paths import analytics_duckdb_path, ops_duckdb_path
@@ -242,17 +248,19 @@ def query_analytics(
         }
     truncated = len(fetched) > capped
     cats = {c: column_category(src, pii_cols) for c, src in zip(cols, source_cols, strict=True)}
-    masked = sorted(c for c, cat in cats.items() if cat)
+    masked = sorted(c for c, cat in cats.items() if cat and cat != SUSPECTED)
     rows = [
         {
             "index": i,
             "data": {
-                col: mask(val, cat) if (cat := cats[col]) else _jsonable(val)
+                col: mask(_jsonable(val), cat) if (cat := cats[col]) else _jsonable(val)
                 for col, val in zip(cols, row, strict=True)
             },
         }
         for i, row in enumerate(fetched[:capped])
     ]
+    hit = f"[redacted:{SUSPECTED}]"
+    suspected = sorted({c for r in rows for c, v in r["data"].items() if v == hit})
     return {
         **out,
         "ok": True,
@@ -261,4 +269,5 @@ def query_analytics(
         "rows": rows,
         "errors": [],
         **({"pii_redacted": masked} if masked else {}),
+        **({"pii_suspected": suspected} if suspected else {}),
     }

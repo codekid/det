@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import duckdb
+import pytest
 import yaml
 
 from det.mcp.errors import sanitize_detail
@@ -230,7 +231,6 @@ def _tagged_pipeline(root: Path) -> Path:
                     "id": {"type": "integer"},
                     "email": {"type": "string", "x-det-pii": {"category": "direct"}},
                 },
-                "x-det-pii-reviewed": True,
             }
         ),
         encoding="utf-8",
@@ -244,6 +244,7 @@ def _tagged_pipeline(root: Path) -> Path:
                 "source": {"type": "example_api.events"},
                 "schema": schema_rel,
                 "destination": {"type": "filesystem", "path": str(root / "lake")},
+                "classification": {"tier": "confidential"},
             }
         ),
         encoding="utf-8",
@@ -293,15 +294,20 @@ def test_query_analytics_masks_pii_tagged_columns(tmp_path: Path, monkeypatch):
     assert broken["ok"] is False and broken["error"] == "pii_policy_unavailable"
 
 
-def test_query_analytics_unreviewed_pipeline_shapes_its_models(tmp_path: Path, monkeypatch):
+def _set_tier(pipe: Path, tier: str | None) -> None:
+    cfg = yaml.safe_load(pipe.read_text(encoding="utf-8"))
+    cfg.pop("classification")
+    if tier:
+        cfg["classification"] = {"tier": tier}
+    pipe.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+
+@pytest.mark.parametrize("tier", [None, "restricted"])
+def test_query_analytics_unclassified_or_restricted_shapes_its_models(
+    tmp_path: Path, monkeypatch, tier
+):
     monkeypatch.delenv("DET_ANALYTICS_DUCKDB", raising=False)
-    pipe = _tagged_pipeline(tmp_path)
-    schema = tmp_path / "schemas/example_api/events/events.schema.yaml"
-    schema.write_text(
-        schema.read_text(encoding="utf-8").replace("x-det-pii-reviewed: true\n", ""),
-        encoding="utf-8",
-    )
-    assert pipe.is_file()
+    _set_tier(_tagged_pipeline(tmp_path), tier)
     path = _analytics_db(tmp_path)
     con = duckdb.connect(str(path))
     con.execute("create schema silver_example_api")
@@ -318,3 +324,30 @@ def test_query_analytics_unreviewed_pipeline_shapes_its_models(tmp_path: Path, m
         "email": "[redacted:direct]",
         "__silver_processed_at": "x",
     }
+
+
+def test_query_analytics_public_tier_scans_values(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("DET_ANALYTICS_DUCKDB", raising=False)
+    pipe = _tagged_pipeline(tmp_path)
+    schema = tmp_path / "schemas/example_api/events/events.schema.yaml"
+    schema.write_text(yaml.safe_dump({"type": "object"}), encoding="utf-8")
+    _set_tier(pipe, "public")
+    path = _analytics_db(tmp_path)
+    con = duckdb.connect(str(path))
+    con.execute("create schema silver_example_api")
+    con.execute(
+        "create table silver_example_api.silver_example_api__events as select 12 as id, "
+        "'drift@example.com' as note, '{\"ip\": \"10.0.0.1\"}' as payload, 'ok' as status"
+    )
+    con.close()
+    out = query_analytics(
+        "select * from silver_example_api.silver_example_api__events", root=tmp_path
+    )
+    assert out["rows"][0]["data"] == {
+        "id": 12,
+        "note": "[redacted:suspected]",
+        "payload": "[redacted:suspected]",
+        "status": "ok",
+    }
+    assert out["pii_suspected"] == ["note", "payload"]
+    assert "pii_redacted" not in out

@@ -12,9 +12,11 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ### Added
 
-- PII tags in JSON Schema: `x-det-pii: {category, treatment?, subject_key?}` on any
-  property (validation still ignores `x-*`), and `x-det-pii-reviewed: true` at the
-  schema root once a human has reviewed personal-data fields.
+- PII tags in JSON Schema: `x-det-pii: {category, treatment?, data_subject?}` on any
+  property (validation still ignores `x-*`). `data_subject: true` marks the field
+  identifying the person a row is about (for GDPR access / erasure requests).
+- Pipeline YAML `classification: {tier, regimes?}` (closed sets). `tier` is
+  `public | internal | confidential | restricted`; `regimes` is `[gdpr]` for now.
 - MCP masking. `sample_raw` (rows/named/coerced), `sample_bronze`, `validate_sample`
   / `diagnose_pipeline` messages, and `query_analytics` mask tagged fields as
   `[redacted:<category>]` (nested objects, arrays, JSON-string columns, flattened
@@ -25,9 +27,11 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   email / phone / IPv4 / Luhn card value patterns; values are never echoed).
   Redrafts carry tags over from the existing schema file.
 - `det check`: `pii_unconfirmed` (error) while any tag is still `suggested`;
-  `pii_unreviewed` (warning) when the schema lacks `x-det-pii-reviewed`;
   `pii_unenforced` (error) for tags masking cannot follow (`$defs` / `$ref`
-  targets, map values, `patternProperties`).
+  targets, map values, `patternProperties`); `pii_unclassified` (warning) without
+  `classification`; `pii_tier_conflict` (error) for tags on a `public` / `internal`
+  pipeline; `pii_restricted_untagged` (warning); `pii_no_data_subject` (error) for
+  `gdpr` without a `data_subject` field.
 - `det sample -p <pipeline> [--layer raw|bronze] [--stage …]`: operator-only CLI that
   prints sample rows **unmasked** (MCP samples stay masked; not exposed via MCP).
   Requires an interactive terminal and the pipeline id typed back; a project Cursor
@@ -36,26 +40,32 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ### Changed (breaking)
 
-- Unreviewed schemas are default-deny in MCP. Without `x-det-pii-reviewed`, sample
-  tools and `query_analytics` show value **shapes** (`aaaaa@aaa.aa`, `9999`) instead
-  of values. DET meta columns stay readable in bronze samples.
+- MCP visibility follows `classification.tier`. Unclassified and `restricted`
+  pipelines are default-deny: sample tools and `query_analytics` show value
+  **shapes** (`aaaaa@aaa.aa`, `9999`) instead of values. `confidential` shows
+  declared untagged values. `public` / `internal` show all values, but any matching
+  an email / phone / card / IPv4 pattern is `[redacted:suspected]` (listed in
+  `pii_suspected`). DET meta columns stay readable in bronze samples.
 - MCP `sample_raw` `stage=wire` always returns `pii_wire_blocked` (raw bytes cannot
   be masked); use `rows|named|coerced`, or have the operator run the CLI.
-- MCP samples show every key as the source sends it but shape values at paths the
-  schema does not declare (drift fields, free-form objects), even in reviewed
-  schemas, listing them in `pii_undeclared`. Declared map values
-  (`additionalProperties` / `patternProperties` schemas) are shown. Drift field
-  names stay visible in samples and `additionalProperties` errors. A name or email used as a map key is shown; vetting the source for that
-  is the operator's responsibility. While any pipeline is unreviewed,
-  `query_analytics` on gold / non-DET tables shapes every column (lineage unknown).
-  **Upgrade:** review each schema, tag personal-data fields, set
-  `x-det-pii-reviewed: true`.
+- MCP samples show every key as the source sends it. In `confidential` pipelines,
+  values at paths the schema does not declare (drift fields, free-form objects) are
+  shapes, listed in `pii_undeclared`. Declared map values (`additionalProperties` /
+  `patternProperties` schemas) are shown. Drift field names stay visible in samples
+  and `additionalProperties` errors. A name or email used as a map key is shown;
+  vetting the source for that is the operator's responsibility. `query_analytics`
+  on gold / non-DET tables applies the strictest policy of any pipeline (lineage
+  unknown): one unclassified or restricted pipeline shapes every gold column.
+  **Upgrade:** tag personal-data fields and set `classification.tier` in each
+  pipeline YAML.
 - `query_analytics` fails closed with `pii_policy_unavailable` if any pipeline YAML
   or schema cannot be loaded.
 - `scaffold-dbt` (CLI, init, MCP dry-run) raises `DetContractError` while a schema
   has unconfirmed `suggested` tags.
-- Bundled schemas are marked reviewed; `example_api.orders` tags `email`,
-  `customer.id`, `customer.default_address`, and `shipping_address.geo`.
+- Bundled pipelines are classified: NOAA and openlibrary `public`,
+  `example_api.events` `internal`, `example_api.orders` `confidential` + `gdpr`
+  (tags `email`, `customer.id` as `data_subject`, `customer.default_address`,
+  `shipping_address.geo`).
 
 ### Fixed
 

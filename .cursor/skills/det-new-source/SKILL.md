@@ -76,12 +76,15 @@ Config holds names, the environment holds values.
    - **PII review (with the user — never decide alone):** walk `pii_suggestions`.
      For each `x-det-pii` tag the user confirms, drop `suggested: true`; delete the
      rest; ask about fields the detector cannot see (free-text notes, names in
-     IDs, health/religion/union data). Then set `x-det-pii-reviewed: true` at the
-     schema root. Until then MCP samples show value *shapes* only (and `wire` is
-     blocked). While any tag still has `suggested: true`, `det check` fails with
-     error `pii_unconfirmed` and scaffold-dbt refuses to run; once confirmed but
-     not yet reviewed, `det check` warns `pii_unreviewed`. Do not set `reviewed`
-     just to see values.
+     IDs, health/religion/union data). Then ask the user for the pipeline YAML
+     `classification.tier`: `public` / `internal` (no personal data; values shown,
+     pattern hits `[redacted:suspected]`), `confidential` (tagged fields masked,
+     undeclared values shaped), or `restricted` (shapes only). Add `regimes: [gdpr]`
+     if the user says GDPR applies, and tag the person-id field
+     `data_subject: true`. Until classified, MCP samples show value *shapes* only.
+     While any tag still has `suggested: true`, `det check` fails with error
+     `pii_unconfirmed` and scaffold-dbt refuses to run. Never pick or lower a tier
+     yourself just to see values.
    - MCP samples always show keys as sent, so check with the user whether the source
      uses personal data as map keys (names, emails, user IDs as object keys). DET
      cannot detect that; it is the user's call. To see real values, ask the

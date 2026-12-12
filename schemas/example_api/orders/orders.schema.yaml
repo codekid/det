@@ -5,7 +5,6 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $title: example_api_orders
 type: object
 required: [id]
-x-det-pii-reviewed: true
 properties:
   id: { type: string }
   email: { type: ["string", "null"], x-det-pii: { category: direct } }
@@ -15,7 +14,7 @@ properties:
   customer:
     type: ["object", "null"]
     properties:
-      id: { type: ["string", "null"], x-det-pii: { category: direct, subject_key: true } }
+      id: { type: ["string", "null"], x-det-pii: { category: direct, data_subject: true } }
       loyalty:
         type: ["object", "null"]
         properties:

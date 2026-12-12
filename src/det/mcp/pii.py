@@ -3,9 +3,12 @@
 Guards against *accidental* exposure to agents (``select *``, row samples). It is
 not access control: SQL aliases or expressions over a tagged column are not traced.
 
-Schemas without ``x-det-pii-reviewed`` are default-deny: every business value is
-shown as its shape (``aaa@aaa.aa``, ``9999``) so agents can design a schema without
-seeing data. Tagged fields are always ``[redacted:<category>]``.
+What is shown follows the pipeline's ``classification.tier`` (``mask_policy``).
+Tagged fields are always ``[redacted:<category>]``. Unclassified pipelines and
+``restricted`` ones show every value as its shape (``aaa@aaa.aa``, ``9999``), so
+agents can design a schema without seeing data. ``public`` / ``internal`` show
+values, but any matching an email / phone / card / IPv4 pattern is
+``[redacted:suspected]``.
 """
 
 from __future__ import annotations
@@ -18,13 +21,19 @@ from typing import Any
 
 from det.runtime.coerce import CoerceError
 from det.runtime.config import load_pipeline_config, resolve_path
+from det.runtime.config.pipeline import ClassificationConfig
 from det.runtime.ids import dbt_model_slug
 from det.runtime.pipelines import discover_pipeline_files
 from det.scaffold.flatten import iter_relation_paths, path_parts_to_column
 from det.validation.jsonschema_validator import load_json_schema
-from det.validation.pii import FieldPath, is_reviewed, iter_props, pii_paths
+from det.validation.pii import FieldPath, iter_props, pii_paths, value_pattern
 
 UNREVIEWED = "unreviewed"
+RESTRICTED = "restricted"
+SUSPECTED = "suspected"
+SHAPE_ONLY = frozenset({UNREVIEWED, RESTRICTED})
+# Table-wide categories that still look at each value (vs a field tag: mask outright).
+_SOFT = SHAPE_ONLY | {SUSPECTED}
 ALL_COLUMNS = "*"
 MAP_KEY = "\x00map"  # field_paths marker: any key under the map path is declared
 
@@ -56,10 +65,30 @@ TRUSTED_COLUMNS = META_COLUMNS | {"__silver_updated_at", "__silver_processed_at"
 _SHAPE_MAX = 32
 
 
-def mask_policy(schema: dict[str, Any]) -> dict[FieldPath, str]:
-    """Tagged paths, plus ``() → unreviewed`` (everything) until the schema is reviewed."""
+def mask_policy(
+    schema: dict[str, Any], classification: ClassificationConfig | None
+) -> dict[FieldPath, str]:
+    """Tagged paths, plus a ``()`` (whole record) category from the pipeline tier.
+
+    ``confidential`` adds none: declared untagged values are shown, undeclared ones
+    shaped (via ``field_paths``).
+    """
     paths = pii_paths(schema)
-    return paths if is_reviewed(schema) else {(): UNREVIEWED, **paths}
+    tier = classification.tier if classification else None
+    if tier == "confidential":
+        return paths
+    if tier in ("public", "internal"):
+        return {(): SUSPECTED, **paths}
+    return {(): RESTRICTED if tier == "restricted" else UNREVIEWED, **paths}
+
+
+def _rank(cat: str | None) -> int:
+    """Strictness when policies merge: field tag > shapes > pattern scan > none."""
+    if cat is None:
+        return 0
+    if cat == SUSPECTED:
+        return 1
+    return 2 if cat in SHAPE_ONLY else 3
 
 
 def field_paths(schema: dict[str, Any]) -> dict[FieldPath, bool]:
@@ -135,10 +164,23 @@ def shape(value: Any) -> str:
     return f"[shape:{_pattern(str(value))}]"
 
 
+def suspect(value: Any) -> bool:
+    """Whether *value* (or anything inside it, incl. JSON text) matches a PII pattern."""
+    if isinstance(value, dict):
+        return any(suspect(v) for v in value.values())
+    if isinstance(value, list):
+        return any(suspect(v) for v in value)
+    if isinstance(value, str) and (parsed := _json_container(value)) is not None:
+        return suspect(parsed)
+    return value_pattern(value) is not None
+
+
 def mask(value: Any, category: str) -> Any:
     if value is None:
         return None
-    return shape(value) if category == UNREVIEWED else f"[redacted:{category}]"
+    if category == SUSPECTED:
+        return f"[redacted:{SUSPECTED}]" if suspect(value) else value
+    return shape(value) if category in SHAPE_ONLY else f"[redacted:{category}]"
 
 
 def _json_container(value: str) -> Any:
@@ -158,6 +200,7 @@ def redact(
     path: FieldPath = (),
     meta: bool = False,
     undeclared: set[FieldPath] | None = None,
+    suspected: set[FieldPath] | None = None,
 ) -> Any:
     """Copy of *value* with tagged paths masked. *key_fn* maps wire keys to schema names.
 
@@ -166,18 +209,31 @@ def redact(
     values at undeclared paths (drift, free-form objects) were never reviewed and
     are shown as their shape (outermost such paths are added to *undeclared*).
     *meta* (bronze rows DET wrote) keeps top-level DET meta columns readable.
+    Leaf values masked by the pattern scan are added to *suspected*.
     """
     if not paths and known is None:
         return value
     cat = _tagged(paths, path, meta=meta) if path else None
-    if cat and cat != UNREVIEWED:
+    if cat and cat not in _SOFT:
         return mask(value, cat)
     declared = _declared(known, path) if known is not None and path else None
-    if path and known is not None and declared is None and not (meta and _is_meta(path)):
+    if (
+        path
+        and known is not None
+        and declared is None
+        and cat != SUSPECTED
+        and not (meta and _is_meta(path))
+    ):
         if cat is None and undeclared is not None:
             undeclared.add(path)
         cat = UNREVIEWED
-    kw: dict[str, Any] = {"known": known, "key_fn": key_fn, "meta": meta, "undeclared": undeclared}
+    kw: dict[str, Any] = {
+        "known": known,
+        "key_fn": key_fn,
+        "meta": meta,
+        "undeclared": undeclared,
+        "suspected": suspected,
+    }
     if isinstance(value, dict):
         return {k: redact(v, paths, **kw, path=(*path, key_fn(str(k)))) for k, v in value.items()}
     if isinstance(value, list):
@@ -189,9 +245,16 @@ def redact(
             parsed = _json_container(value)
             if parsed is not None:
                 return json.dumps(redact(parsed, paths, **kw, path=path))
-            if sensitive:
+            if sensitive and cat != SUSPECTED:
                 return mask(value, cat or "pii")
-    return mask(value, cat) if cat else value
+            if cat == SUSPECTED and _has_tagged_below(paths, path):
+                return mask(value, "pii")
+    if not cat:
+        return value
+    masked = mask(value, cat)
+    if cat == SUSPECTED and masked is not value and suspected is not None:
+        suspected.add(path)
+    return masked
 
 
 def redact_rows(
@@ -229,7 +292,9 @@ def redact_schema_error(
     if validator in _KEY_ONLY_VALIDATORS:
         return err
     cat = touches_pii(paths, err.get("path") or [])
-    if not cat and known is not None:
+    if cat == SUSPECTED:
+        cat = SUSPECTED if suspect(instance) else None
+    elif not cat and known is not None:
         parts = tuple(str(p) for p in err.get("path") or [] if not isinstance(p, int))
         if (parts and _declared(known, parts) is None) or isinstance(instance, (dict, list)):
             cat = UNREVIEWED
@@ -249,15 +314,29 @@ def redact_coerce_error(exc: CoerceError, paths: dict[FieldPath, str]) -> str:
     if not paths:
         return message
     cat = touches_pii(paths, exc.path)
+    if cat == SUSPECTED and not any(suspect(t.strip("'\",:()")) for t in message.split()):
+        return message
     if not cat:
         return message
     field = "".join(f"[{p}]" if isinstance(p, int) else f".{p}" for p in exc.path).lstrip(".")
     return f"{field or '<value>'}: coerce failed (value redacted: {cat})"
 
 
-def pii_meta(paths: dict[FieldPath, str], undeclared: Iterable[FieldPath] = ()) -> dict[str, Any]:
+def pii_meta(
+    paths: dict[FieldPath, str],
+    undeclared: Iterable[FieldPath] = (),
+    suspected: Iterable[FieldPath] = (),
+) -> dict[str, Any]:
     """What was masked (field names, never values) for MCP payloads."""
     out: dict[str, Any] = {}
+    hits = sorted({".".join(p) for p in suspected})
+    if hits:
+        out["pii_suspected"] = hits
+        out["pii_suspected_note"] = (
+            "values matching personal-data patterns (email / phone / card / IPv4) in a "
+            "public or internal source. Check the source; tag the field with x-det-pii "
+            "and raise classification.tier if it is personal data."
+        )
     shaped = sorted({".".join(p) for p in undeclared})
     if shaped:
         out["pii_undeclared"] = shaped
@@ -265,13 +344,19 @@ def pii_meta(paths: dict[FieldPath, str], undeclared: Iterable[FieldPath] = ()) 
             "fields the schema does not declare are shown as shapes (unreviewed); "
             "declare them in the schema (tag with x-det-pii if personal) to see values."
         )
-    if not paths:
-        return out
-    out["pii_redacted"] = sorted(".".join(p) for p in paths if p)
-    if () in paths:
+    named = sorted(".".join(p) for p in paths if p)
+    if named:
+        out["pii_redacted"] = named
+    if paths.get(()) == UNREVIEWED:
         out["pii_review"] = (
-            "schema not PII-reviewed (no x-det-pii-reviewed): values shown as shapes only. "
-            "Tag personal-data fields with x-det-pii, then set x-det-pii-reviewed: true."
+            "pipeline not classified (no classification.tier in its YAML): values shown "
+            "as shapes only. Tag personal-data fields with x-det-pii, then set "
+            "classification.tier (public | internal | confidential | restricted)."
+        )
+    elif paths.get(()) == RESTRICTED:
+        out["pii_review"] = (
+            "restricted pipeline: values shown as shapes only. Ask the user to run "
+            "the operator sample CLI for values."
         )
     return out
 
@@ -289,7 +374,7 @@ def relation_columns(
     cols: dict[str, str] = {}
 
     def set_all(cat: str) -> None:
-        if cols.get(ALL_COLUMNS) in (None, UNREVIEWED):
+        if _rank(cat) > _rank(cols.get(ALL_COLUMNS)):
             cols[ALL_COLUMNS] = cat
 
     for p, cat in paths.items():
@@ -325,7 +410,8 @@ def analytics_pii_columns(root: Path) -> dict[str, dict[str, str]]:
     out: dict[str, dict[str, str]] = {}
     for pipe_path in discover_pipeline_files(root):
         config = load_pipeline_config(pipe_path)
-        paths = mask_policy(load_json_schema(resolve_path(root, config.schema_path)))
+        schema = load_json_schema(resolve_path(root, config.schema_path))
+        paths = mask_policy(schema, config.classification)
         slug = dbt_model_slug(config.name)
         models: list[tuple[str, FieldPath]] = [(slug, ())]
         names_by_slug: dict[str, FieldPath] = {}
@@ -348,7 +434,7 @@ def query_pii_columns(tables: set[str], policy: dict[str, dict[str, str]]) -> di
     cols: dict[str, str] = {}
     for t in sorted(tables):
         for name, cat in policy[t].items():
-            if cols.get(name) in (None, UNREVIEWED):  # a real tag beats shape-only
+            if _rank(cat) > _rank(cols.get(name)):
                 cols[name] = cat
     return cols
 

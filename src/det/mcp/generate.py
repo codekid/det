@@ -407,8 +407,9 @@ def schema_from_sample_dry_run(
         note += " Review warnings (mechanical type widenings) before accepting the draft."
     note += (
         " PII: confirm or remove each x-det-pii tag (drop `suggested: true`), tag anything "
-        "missed, then set x-det-pii-reviewed: true. Until then MCP shows value shapes only "
-        "and scaffold-dbt refuses unconfirmed suggestions."
+        "missed, then set classification.tier in the pipeline YAML (public | internal | "
+        "confidential | restricted). Until then MCP shows value shapes only and "
+        "scaffold-dbt refuses unconfirmed suggestions."
     )
     return {
         "dry_run": True,

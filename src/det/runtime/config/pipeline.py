@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -31,6 +31,15 @@ from det.runtime.naming import BronzeConfig
 from det.runtime.slo import SloConfig
 
 
+class ClassificationConfig(BaseModel):
+    """How sensitive the source is; drives what MCP tools show agents."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tier: Literal["public", "internal", "confidential", "restricted"]
+    regimes: list[Literal["gdpr"]] = Field(default_factory=list)
+
+
 class PipelineConfig(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
@@ -47,6 +56,8 @@ class PipelineConfig(BaseModel):
     lease: LeaseConfig | None = None
     # Opt-in fleet SLOs (dbt tests). Omit → pipeline is not in ops_slo_expected.
     slo: SloConfig | None = None
+    # Omit → unclassified: MCP shows value shapes only (default-deny).
+    classification: ClassificationConfig | None = None
     # Rejected if set: lake ids are always ``{name}_v{wire_version}``. Use
     # ``wire_version`` (and ``det migrate``) for cutovers.
     dataset: str | None = None

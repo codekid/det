@@ -6,7 +6,6 @@ description: >
   Bronze contract for example_api events. Wire-faithful typed landing;
   analytics renames/coalesce live in dbt.stg.
 type: object
-x-det-pii-reviewed: true
 required: [id, occurred_at]
 properties:
   id:
