@@ -7,8 +7,22 @@ INPUT="$(cat || true)"
 export INPUT
 
 if ! command -v python3 >/dev/null 2>&1; then
-  # Coarse fallback so a missing python3 does not fail closed on every "sample" command.
-  if [[ "$INPUT" =~ (^|[^[:alnum:]_.-])det([[:space:]]+-[^[:space:]]+([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+sample([[:space:]]|\"|$) ]]; then
+  # Same rules as the Python check below, in POSIX ERE (no python3 / jq needed).
+  # shortcut: the command is cut out of the JSON by hand (only \" is unescaped);
+  # the tail after it is harmless because every pattern needs a command start.
+  cmd="${INPUT#*\"command\"}"
+  cmd="${cmd#*:}"
+  cmd="${cmd#*\"}"
+  cmd="${cmd//\\\"/\"}"
+  sp='[[:space:]]'
+  opts="($sp+-[^[:space:]]+($sp+[^-[:space:]][^[:space:]]*)?)*"
+  shell_c="((ba|z)?sh$sp+(-[[:alnum:]_]+$sp+)*-[[:alnum:]_]*c|eval)$sp+[\"']?"
+  start='(^|[;&|(`]|\$\(|'"$shell_c)$sp*([[:alnum:]_]+=[^[:space:]]*$sp+)*((uv|poetry|pipx)$sp+run$opts$sp+|uvx$sp+)?"
+  end="($sp|\"|'|\$)"
+  det_re="${start}([^[:space:]]*/)?det$opts$sp+sample$end"
+  py_re="${start}([^[:space:]]*/)?python[0-9.]*$sp+-m$sp+det(\.cli)?$opts$sp+sample$end"
+  kw_re="sample_(raw|bronze)[^[:alnum:]_].*redact$sp*=$sp*False"
+  if [[ "$cmd" =~ $det_re || "$cmd" =~ $py_re || "$cmd" =~ $kw_re ]]; then
     echo '{"permission": "deny", "user_message": "Blocked: det sample is operator-only (unmasked data).", "agent_message": "det sample is operator-only. Use MCP sample_raw / sample_bronze or ask the user."}'
   else
     echo '{"permission": "allow"}'

@@ -326,6 +326,26 @@ def test_query_analytics_unclassified_or_restricted_shapes_its_models(
     }
 
 
+def test_query_analytics_gold_meta_names_are_not_trusted(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("DET_ANALYTICS_DUCKDB", raising=False)
+    _set_tier(_tagged_pipeline(tmp_path), None)
+    path = _analytics_db(tmp_path)
+    con = duckdb.connect(str(path))
+    con.execute("create schema silver_example_api")
+    con.execute(
+        "create table silver_example_api.silver_example_api__events as "
+        "select 1 as id, 'x' as __filename"
+    )
+    con.execute("create table gold.gold_people as select 'Alice Smith' as __filename")
+    con.close()
+    gold = query_analytics("select * from gold.gold_people", root=tmp_path)
+    assert gold["rows"][0]["data"] == {"__filename": "[shape:aaaaa aaaaa]"}
+    silver = query_analytics(
+        "select __filename from silver_example_api.silver_example_api__events", root=tmp_path
+    )
+    assert silver["rows"][0]["data"] == {"__filename": "x"}  # DET model: meta trusted
+
+
 def test_query_analytics_public_tier_scans_values(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("DET_ANALYTICS_DUCKDB", raising=False)
     pipe = _tagged_pipeline(tmp_path)

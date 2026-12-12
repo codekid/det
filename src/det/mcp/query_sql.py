@@ -196,9 +196,14 @@ def query_analytics(
         }
 
     pii_cols: dict[str, str] = {}
+    trust_meta = True
     if warehouse == "analytics":
         try:
-            pii_cols = query_pii_columns(_extract_tables(body), analytics_pii_columns(base))
+            policy = analytics_pii_columns(base)
+            tables = _extract_tables(body)
+            pii_cols = query_pii_columns(tables, policy)
+            # Hand-written gold may store anything under DET meta names.
+            trust_meta = bool(tables) and tables <= set(policy)
         except Exception as exc:  # noqa: BLE001 - unreadable PII policy must not unmask
             return {
                 **out,
@@ -247,7 +252,10 @@ def query_analytics(
             "rows": [],
         }
     truncated = len(fetched) > capped
-    cats = {c: column_category(src, pii_cols) for c, src in zip(cols, source_cols, strict=True)}
+    cats = {
+        c: column_category(src, pii_cols, trust_meta=trust_meta)
+        for c, src in zip(cols, source_cols, strict=True)
+    }
     masked = sorted(c for c, cat in cats.items() if cat and cat != SUSPECTED)
     rows = [
         {

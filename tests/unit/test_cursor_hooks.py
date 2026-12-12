@@ -50,9 +50,9 @@ def _permission(command: str, env: dict[str, str] | None = None) -> str:
 def test_hook_falls_back_to_bash_without_python3(tmp_path: Path):
     (tmp_path / "cat").symlink_to(shutil.which("cat") or "/bin/cat")
     env = {"PATH": str(tmp_path)}
-    for command in DENY[:4]:
+    for command in DENY:
         assert _permission(command, env) == "deny", command
-    for command in ("det check", "det sample-foo", "pytest -k sample"):
+    for command in ALLOW:
         assert _permission(command, env) == "allow", command
 
 

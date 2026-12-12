@@ -439,11 +439,16 @@ def query_pii_columns(tables: set[str], policy: dict[str, dict[str, str]]) -> di
     return cols
 
 
-def column_category(col: str, cols: dict[str, str]) -> str | None:
-    """Category for result column *col* (its original, un-deduplicated name)."""
+def column_category(
+    col: str, cols: dict[str, str], *, trust_meta: bool = True
+) -> str | None:
+    """Category for result column *col* (its original, un-deduplicated name).
+
+    *trust_meta*: the query reads only DET models, so DET meta names hold DET values.
+    """
     if col in cols:
         return cols[col]
-    if col in TRUSTED_COLUMNS:
+    if trust_meta and col in TRUSTED_COLUMNS:
         return None
     for key, cat in cols.items():
         if key.endswith("__*") and col.startswith(key[:-1]):
