@@ -117,6 +117,8 @@ destination:
   type: iceberg          # default lake; filesystem = JSONL; duckdb / postgres = SQL
   partition: extract_run # Iceberg only; omit = extract_run; small tables: none
 wire_version: 1          # lake id is always {name}_vN (including _v1)
+classification:
+  tier: public           # public | internal | confidential | restricted (omit = MCP shows shapes only)
 ```
 
 Schema defaults to `schemas/<provider>/<source>/<source>.schema.yaml`.

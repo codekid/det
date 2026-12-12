@@ -20,8 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from det.runtime.coerce import CoerceError
-from det.runtime.config import load_pipeline_config, resolve_path
-from det.runtime.config.pipeline import ClassificationConfig
+from det.runtime.config import ClassificationConfig, load_pipeline_config, resolve_path
 from det.runtime.ids import dbt_model_slug
 from det.runtime.pipelines import discover_pipeline_files
 from det.scaffold.flatten import iter_relation_paths, path_parts_to_column
@@ -270,9 +269,10 @@ def touches_pii(paths: dict[FieldPath, str], path: Iterable[Any]) -> str | None:
     """Category if an error at *path* could quote a tagged value (at, under, or above it)."""
     parts = tuple(str(p) for p in path if not isinstance(p, int))
     cat = _tagged(paths, parts) if parts else paths.get(())
-    if cat:
+    if cat and cat not in _SOFT:
         return cat
-    return "pii" if _has_tagged_below(paths, parts) else None
+    # A tagged child beats a table-wide category (the pattern scan would miss names).
+    return "pii" if _has_tagged_below(paths, parts) else cat
 
 
 def redact_schema_error(

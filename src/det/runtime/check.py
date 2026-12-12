@@ -18,8 +18,12 @@ from typing import Any, Literal
 from det.destinations.models import bronze_dataset_dir, raw_dataset_dir
 from det.plugins import load_plugins
 from det.runtime.approval import require_approvals_enabled
-from det.runtime.config import load_pipeline, load_pipeline_config, resolve_path
-from det.runtime.config.pipeline import ClassificationConfig
+from det.runtime.config import (
+    ClassificationConfig,
+    load_pipeline,
+    load_pipeline_config,
+    resolve_path,
+)
 from det.runtime.discovery import PluginLoadError
 from det.runtime.dlt_hygiene import dlt_hygiene_message, lake_dlt_path_hits
 from det.runtime.full_validate import ENV_ALLOW_FULL_VALIDATE, full_validate_allowed

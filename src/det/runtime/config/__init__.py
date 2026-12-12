@@ -35,7 +35,7 @@ from det.runtime.config.load import (
     load_pipeline_config,
     resolve_path,
 )
-from det.runtime.config.pipeline import PipelineConfig
+from det.runtime.config.pipeline import ClassificationConfig, PipelineConfig
 from det.runtime.config.source import IngestionConfig, SourceConfig, ValidationConfig
 
 __all__ = [
@@ -44,6 +44,7 @@ __all__ = [
     "BigQueryDestinationPartitionConfig",
     "BigQueryPartitionConfig",
     "BigQuerySilverConfig",
+    "ClassificationConfig",
     "DbtConfig",
     "DbtDocsConfig",
     "DbtSilverConfig",

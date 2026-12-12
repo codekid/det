@@ -9,8 +9,7 @@ import yaml
 from det.errors import DetContractError
 from det.mcp.generate import schema_from_sample_dry_run
 from det.runtime.check import _pii_findings
-from det.runtime.config import load_pipeline_config
-from det.runtime.config.pipeline import ClassificationConfig
+from det.runtime.config import ClassificationConfig, load_pipeline_config
 from det.scaffold.dbt import scaffold_dbt
 from det.validation.pii import (
     pii_paths,
@@ -112,6 +111,10 @@ def test_classification_is_a_closed_set():
         ClassificationConfig(tier="secret")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         ClassificationConfig(tier="public", regimes=["hipaa"])  # type: ignore[list-item]
+    with pytest.raises(ValueError, match="duplicates"):
+        ClassificationConfig(tier="confidential", regimes=["gdpr", "gdpr"])
+    with pytest.raises(ValueError, match="imply personal data"):
+        ClassificationConfig(tier="public", regimes=["gdpr"])
 
 
 def test_tags_masking_cannot_follow_are_check_errors():

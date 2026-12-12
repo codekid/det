@@ -39,6 +39,17 @@ class ClassificationConfig(BaseModel):
     tier: Literal["public", "internal", "confidential", "restricted"]
     regimes: list[Literal["gdpr"]] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def regimes_fit_tier(self) -> ClassificationConfig:
+        if len(set(self.regimes)) != len(self.regimes):
+            raise ValueError("classification.regimes has duplicates")
+        if self.regimes and self.tier in ("public", "internal"):
+            raise ValueError(
+                f"classification.regimes {self.regimes} imply personal data; "
+                f"tier {self.tier} cannot have them (use confidential or restricted)"
+            )
+        return self
+
 
 class PipelineConfig(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")

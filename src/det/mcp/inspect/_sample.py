@@ -29,8 +29,7 @@ from det.mcp.pii import (
 from det.optional_deps import require_duckdb, require_psycopg
 from det.plugins import load_plugins
 from det.runtime.coerce import CoerceError, coerce_record
-from det.runtime.config import PipelineConfig, resolve_path
-from det.runtime.config.pipeline import ClassificationConfig
+from det.runtime.config import ClassificationConfig, PipelineConfig, resolve_path
 from det.runtime.ids import sql_names_for_config
 from det.runtime.lake import LakeRef
 from det.runtime.manifest import is_committed_raw_dir

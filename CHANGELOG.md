@@ -16,7 +16,8 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   property (validation still ignores `x-*`). `data_subject: true` marks the field
   identifying the person a row is about (for GDPR access / erasure requests).
 - Pipeline YAML `classification: {tier, regimes?}` (closed sets). `tier` is
-  `public | internal | confidential | restricted`; `regimes` is `[gdpr]` for now.
+  `public | internal | confidential | restricted`; `regimes` is `[gdpr]` for now
+  (rejected on `public` / `internal`, which cannot hold personal data).
 - MCP masking. `sample_raw` (rows/named/coerced), `sample_bronze`, `validate_sample`
   / `diagnose_pipeline` messages, and `query_analytics` mask tagged fields as
   `[redacted:<category>]` (nested objects, arrays, JSON-string columns, flattened
@@ -45,7 +46,8 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   **shapes** (`aaaaa@aaa.aa`, `9999`) instead of values. `confidential` shows
   declared untagged values. `public` / `internal` show all values, but any matching
   an email / phone / card / IPv4 pattern is `[redacted:suspected]` (listed in
-  `pii_suspected`). DET meta columns stay readable in bronze samples.
+  `pii_suspected`). DET meta columns stay readable in bronze samples. MCP payloads
+  include `pii_redacted` only when some field is tagged (it was `[]` before).
 - MCP `sample_raw` `stage=wire` always returns `pii_wire_blocked` (raw bytes cannot
   be masked); use `rows|named|coerced`, or have the operator run the CLI.
 - MCP samples show every key as the source sends it. In `confidential` pipelines,

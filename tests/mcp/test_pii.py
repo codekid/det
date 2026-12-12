@@ -19,7 +19,7 @@ from det.mcp.pii import (
     touches_pii,
 )
 from det.runtime.coerce import CoerceError, coerce_record, coerce_value
-from det.runtime.config.pipeline import ClassificationConfig
+from det.runtime.config import ClassificationConfig
 from det.runtime.naming import to_snake_case
 
 SCHEMA = {
@@ -313,3 +313,31 @@ def test_mask_policy_follows_classification_tier():
     assert "redacted" in redact_schema_error(err, pub, "type", instance="a@b.co")["message"]
     ok = {"path": ["id"], "message": "'abc' is not of type 'integer'"}
     assert redact_schema_error(ok, pub, "type", instance="abc") == ok
+
+
+def test_low_tier_parent_errors_mask_tagged_children():
+    schema = {
+        "type": "object",
+        "properties": {
+            "customer": {
+                "type": "object",
+                "properties": {"full_name": {"type": "string", "x-det-pii": "direct"}},
+            }
+        },
+    }
+    pub = mask_policy(schema, _tier("public"))
+    instance = {"full_name": "Alice Smith"}
+    err = {"path": ["customer"], "message": f"{instance!r} is not of type 'array'"}
+    masked = redact_schema_error(err, pub, "type", instance=instance)
+    assert "Alice" not in masked["message"]
+
+    exc = CoerceError("customer: cannot coerce {'full_name': 'Alice Smith'}")
+    exc.path = ["customer"]
+    assert "Alice" not in redact_coerce_error(exc, pub)
+
+    plain = CoerceError("count: cannot coerce 'abc' to integer")
+    plain.path = ["count"]
+    assert redact_coerce_error(plain, pub) == str(plain)  # no pattern hit: shown
+    hit = CoerceError("count: cannot coerce 'a@b.co' to integer")
+    hit.path = ["count"]
+    assert "a@b.co" not in redact_coerce_error(hit, pub)

@@ -21,6 +21,7 @@ from det.mcp.inspect import (
     MAX_SAMPLE_LIMIT,
     _sample_wire,
     clamp_sample_limit,
+    collect_validation_errors,
     diagnose_pipeline,
     diff_partitions,
     list_bronze_runs,
@@ -30,7 +31,7 @@ from det.mcp.inspect import (
 )
 from det.mcp.inspect._common import _root
 from det.mcp.server import create_server
-from det.runtime.config import load_pipeline_config
+from det.runtime.config import ClassificationConfig, load_pipeline_config
 from det.runtime.manifest import write_manifest
 from det.runtime.meta import to_partition_value
 from det.runtime.registry import get_source
@@ -821,3 +822,52 @@ def test_unreviewed_schema_shows_shapes_not_values(
     data = sample_bronze("example_api.events", root=tmp_path)["rows"][0]["data"]
     assert data["event_name"] == "[shape:aaaaa aaaaa]"
     assert data["__extract_run_datetime"] == "2026-08-06T10:00:00"  # DET meta stays readable
+
+
+def _bronze_row(root: Path, row: dict, *, start: str, end: str, run: str) -> None:
+    bronze = root / "lake" / "bronze" / "example_api" / "events_v1"
+    b_run = _mk_hive_run(bronze, start=start, end=end, run=run)
+    (b_run / "data.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    write_manifest(
+        b_run, {"interval_start": start, "interval_end": end, "extract_run_datetime": run}
+    )
+
+
+@pytest.mark.parametrize("tier", ["public", "restricted"])
+def test_samples_follow_classification_tier(tmp_path: Path, tier: str):
+    _write_pipeline(tmp_path, tier=tier)
+    start, end, run = (
+        "2026-08-06T00:00:00+00:00",
+        "2026-08-07T00:00:00+00:00",
+        "2026-08-06T10:00:00+00:00",
+    )
+    run_dir = _write_example_raw(
+        tmp_path, start=start, end=end, run=run, events=[{"id": 1, "eventName": "a@b.co"}]
+    )
+    rel = str(run_dir.relative_to(tmp_path))
+    _bronze_row(
+        tmp_path,
+        {"id": 1, "event_name": "a@b.co", "__extract_run_datetime": "2026-08-06T10:00:00"},
+        start=start,
+        end=end,
+        run=run,
+    )
+    raw = sample_raw("example_api.events", stage="named", run_path=rel, root=tmp_path)
+    bronze = sample_bronze("example_api.events", root=tmp_path)
+    for out in (raw, bronze):
+        data = out["rows"][0]["data"]
+        if tier == "public":
+            assert data["id"] == 1 and data["event_name"] == "[redacted:suspected]"
+            assert out["pii_suspected"] == ["event_name"]
+        else:
+            assert data["id"] == "[shape:9]" and data["event_name"] == "[shape:a@a.aa]"
+            assert "operator" in out["pii_review"]
+
+
+def test_collect_validation_errors_uses_classification():
+    schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
+    records = [{"n": "a@b.co"}, {"n": "abc"}]
+    public = ClassificationConfig(tier="public")
+    hit, plain = collect_validation_errors(records, schema, classification=public)
+    assert "a@b.co" not in hit["message"] and "'abc'" in plain["message"]
+    assert all("abc" not in e["message"] for e in collect_validation_errors(records, schema))
