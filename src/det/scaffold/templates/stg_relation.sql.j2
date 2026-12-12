@@ -20,9 +20,9 @@ with exploded as (
     from {{ '{{' }} det_bronze_from("{{ sql_table }}", "{{ sql_schema }}") {{ '}}' }} as _parent
 {%- for step in path_chain %}
 {%- if loop.first %}
-    cross join unnest(cast(_parent.{{ step }} as JSON[])) with ordinality as t{{ loop.index0 }}(_rel, __rel_index)
+    cross join {{ '{{' }} det_relation_unnest('_parent.{{ step }}', 't{{ loop.index0 }}') {{ '}}' }}
 {%- else %}
-    cross join unnest(cast(json_extract(t{{ loop.index0 - 1 }}._rel, '$.{{ step }}') as JSON[])) with ordinality as t{{ loop.index0 }}(_rel, __rel_index)
+    cross join {{ '{{' }} det_relation_unnest('t{{ loop.index0 - 1 }}._rel', 't{{ loop.index0 }}', '$.{{ step }}') {{ '}}' }}
 {%- endif %}
 {%- endfor %}
     where _parent.{{ path_chain[0] }} is not null

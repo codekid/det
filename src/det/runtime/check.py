@@ -18,7 +18,12 @@ from typing import Any, Literal
 from det.destinations.models import bronze_dataset_dir, raw_dataset_dir
 from det.plugins import load_plugins
 from det.runtime.approval import require_approvals_enabled
-from det.runtime.config import load_pipeline, load_pipeline_config, resolve_path
+from det.runtime.config import (
+    ClassificationConfig,
+    load_pipeline,
+    load_pipeline_config,
+    resolve_path,
+)
 from det.runtime.discovery import PluginLoadError
 from det.runtime.dlt_hygiene import dlt_hygiene_message, lake_dlt_path_hits
 from det.runtime.full_validate import ENV_ALLOW_FULL_VALIDATE, full_validate_allowed
@@ -46,6 +51,7 @@ from det.runtime.secrets import looks_like_passwordful_uri, uri_has_userinfo
 from det.runtime.settings import DetSettings
 from det.runtime.slo import SLO_SEED_RELPATH, slo_seed_is_stale
 from det.validation.jsonschema_validator import load_json_schema
+from det.validation.pii import data_subject_paths, pii_paths, suggested_paths, unenforced_pii
 
 Severity = Literal["error", "warning"]
 
@@ -149,6 +155,11 @@ def check_pipeline_config(
                         detail="schema properties must be a mapping when present",
                     )
                 )
+            findings.extend(
+                _pii_findings(
+                    schema, config.classification, pipeline_id, _rel(schema_path, root)
+                )
+            )
 
     load_plugins()
     sources = set(list_sources(project_root=root))
@@ -210,6 +221,97 @@ def check_pipeline_config(
                 )
             )
 
+    return findings
+
+
+def _pii_findings(
+    schema: dict[str, Any],
+    classification: ClassificationConfig | None,
+    pipeline_id: str,
+    rel: str,
+) -> list[Finding]:
+    unenforced = unenforced_pii(schema)
+    if unenforced:
+        return [
+            Finding(
+                severity="error",
+                code="pii_unenforced",
+                pipeline=pipeline_id,
+                path=rel,
+                detail=(
+                    "x-det-pii tags in places masking does not follow ($defs/$ref, map "
+                    "values, patternProperties); move them onto inline properties: "
+                    + ", ".join(unenforced)
+                ),
+            )
+        ]
+    unconfirmed = suggested_paths(schema)
+    if unconfirmed:
+        return [
+            Finding(
+                severity="error",
+                code="pii_unconfirmed",
+                pipeline=pipeline_id,
+                path=rel,
+                detail=(
+                    "x-det-pii tags still marked suggested (confirm by removing `suggested`, "
+                    f"or delete the tag): {', '.join(unconfirmed)}"
+                ),
+            )
+        ]
+    if classification is None:
+        legacy = " (x-det-pii-reviewed is no longer read)" if "x-det-pii-reviewed" in schema else ""
+        return [
+            Finding(
+                severity="warning",
+                code="pii_unclassified",
+                pipeline=pipeline_id,
+                path=rel,
+                detail=(
+                    "pipeline has no classification.tier: tag personal-data fields with "
+                    "x-det-pii, then set classification.tier in the pipeline YAML (MCP shows "
+                    f"value shapes only until then){legacy}"
+                ),
+            )
+        ]
+    tagged = sorted(".".join(p) for p in pii_paths(schema))
+    findings: list[Finding] = []
+    if tagged and classification.tier in ("public", "internal"):
+        findings.append(
+            Finding(
+                severity="error",
+                code="pii_tier_conflict",
+                pipeline=pipeline_id,
+                path=rel,
+                detail=(
+                    f"classification.tier {classification.tier} but the schema tags personal "
+                    f"data: {', '.join(tagged)}. Use confidential or restricted."
+                ),
+            )
+        )
+    if not tagged and classification.tier == "restricted":
+        findings.append(
+            Finding(
+                severity="warning",
+                code="pii_restricted_untagged",
+                pipeline=pipeline_id,
+                path=rel,
+                detail="restricted pipeline with no x-det-pii tags; tag its personal-data fields",
+            )
+        )
+    if "gdpr" in classification.regimes and not data_subject_paths(schema):
+        findings.append(
+            Finding(
+                severity="error",
+                code="pii_no_data_subject",
+                pipeline=pipeline_id,
+                path=rel,
+                detail=(
+                    "gdpr pipeline needs the field identifying the person each row is about "
+                    "tagged x-det-pii: {category: direct, data_subject: true}"
+                ),
+            )
+        )
     return findings
 
 

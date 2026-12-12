@@ -5,6 +5,7 @@ description: >
   names and typed values. DET coerces source strings to these types before validation.
   Field meanings from NCEI Storm-Data-Bulk-csv-Format.pdf.
 type: object
+# PII-reviewed: lat/lon locate storm events, not people.
 required: [begin_day, begin_time, event_id]
 properties:
   begin_yearmonth:

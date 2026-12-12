@@ -6,8 +6,11 @@ import types
 from pathlib import Path
 
 import pytest
+import typer
 import yaml
 
+import det.cli.inspect_cmd as inspect_cmd
+from det.cli.inspect_cmd import sample_cmd
 from det.destinations.models import bronze_dataset_dir, lake_root
 from det.ingestion.duckdb_writer import write_duckdb_table
 from det.ingestion.iceberg_writer import write_iceberg_table
@@ -18,6 +21,7 @@ from det.mcp.inspect import (
     MAX_SAMPLE_LIMIT,
     _sample_wire,
     clamp_sample_limit,
+    collect_validation_errors,
     diagnose_pipeline,
     diff_partitions,
     list_bronze_runs,
@@ -27,7 +31,7 @@ from det.mcp.inspect import (
 )
 from det.mcp.inspect._common import _root
 from det.mcp.server import create_server
-from det.runtime.config import load_pipeline_config
+from det.runtime.config import ClassificationConfig, load_pipeline_config
 from det.runtime.manifest import write_manifest
 from det.runtime.meta import to_partition_value
 from det.runtime.registry import get_source
@@ -40,6 +44,7 @@ def _write_pipeline(
     *,
     destination: dict | None = None,
     schema_props: dict | None = None,
+    tier: str | None = "confidential",
 ) -> Path:
     provider, source = canonical.split(".", 1)
     pipe_dir = root / "configs" / "pipelines" / provider
@@ -74,6 +79,7 @@ def _write_pipeline(
                 "ingestion": {"library": "thin"},
                 "destination": dest,
                 "medallion": {"bronze_prefix": "bronze", "raw_prefix": "raw"},
+                **({"classification": {"tier": tier}} if tier else {}),
             }
         ),
         encoding="utf-8",
@@ -211,13 +217,11 @@ def test_sample_raw_and_validate(tmp_path: Path):
             {"id": 3, "eventName": "gamma"},
         ],
     )
-    wire = sample_raw(
-        "example_api.events",
-        stage="wire",
-        limit=2,
-        run_path=str(run_dir.relative_to(tmp_path)),
-        root=tmp_path,
-    )
+    wire_kw = {"stage": "wire", "limit": 2, "run_path": str(run_dir.relative_to(tmp_path))}
+    blocked = sample_raw("example_api.events", root=tmp_path, **wire_kw)
+    assert blocked["rows"] == []
+    assert blocked["errors"][0]["error"] == "pii_wire_blocked"
+    wire = sample_raw("example_api.events", root=tmp_path, redact=False, **wire_kw)
     assert wire["limit"] == 2
     assert wire["rows"]
 
@@ -663,3 +667,207 @@ def test_create_server_registers_inspect_tools():
         "diagnose_pipeline",
     ):
         assert expected in names
+
+
+_PII_PROPS = {
+    "id": {"type": "integer"},
+    "event_name": {"type": "string", "maxLength": 20, "x-det-pii": {"category": "direct"}},
+    "customer": {
+        "type": "object",
+        "properties": {
+            "email": {"type": "string", "x-det-pii": {"category": "online_id"}},
+            "tier": {"type": "string"},
+        },
+    },
+}
+
+
+def test_sample_tools_redact_pii_tagged_fields(tmp_path: Path):
+    _write_pipeline(tmp_path, schema_props=_PII_PROPS)
+    start, end = "2026-08-06T00:00:00+00:00", "2026-08-07T00:00:00+00:00"
+    secret = "alice@example.com"
+    run_dir = _write_example_raw(
+        tmp_path,
+        start=start,
+        end=end,
+        run="2026-08-06T10:00:00+00:00",
+        events=[
+            {"id": 1, "eventName": "Alice A", "customer": {"email": secret, "tier": "gold"}},
+            {"id": 2, "eventName": "x" * 40, "customer": {"email": secret, "tier": "gold"}},
+        ],
+    )
+    rel = str(run_dir.relative_to(tmp_path))
+
+    wire = sample_raw("example_api.events", stage="wire", run_path=rel, root=tmp_path)
+    assert wire["rows"] == [] and wire["errors"][0]["error"] == "pii_wire_blocked"
+
+    for stage in ("rows", "named", "coerced"):
+        out = sample_raw("example_api.events", stage=stage, run_path=rel, root=tmp_path)
+        assert secret not in json.dumps(out) and "Alice A" not in json.dumps(out), stage
+        assert out["pii_redacted"] == ["customer.email", "event_name"]
+    named = sample_raw("example_api.events", stage="named", run_path=rel, root=tmp_path)
+    data = named["rows"][0]["data"]
+    assert data["id"] == 1 and data["customer"]["tier"] == "gold"
+    assert data["event_name"] == "[redacted:direct]"
+
+    checked = validate_sample("example_api.events", run_path=rel, root=tmp_path)
+    assert checked["ok"] is False
+    assert checked["schema_errors"][0]["path"] == ["event_name"]
+    assert "x" * 40 not in json.dumps(checked)
+
+    bronze = tmp_path / "lake" / "bronze" / "example_api" / "events_v1"
+    b_run = _mk_hive_run(bronze, start=start, end=end, run="2026-08-06T10:00:00+00:00")
+    row = {"id": 1, "event_name": "Alice A", "customer": {"email": secret, "tier": "gold"}}
+    (b_run / "data.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    write_manifest(
+        b_run,
+        {
+            "interval_start": start,
+            "interval_end": end,
+            "extract_run_datetime": "2026-08-06T10:00:00+00:00",
+        },
+    )
+    sampled = sample_bronze("example_api.events", root=tmp_path)
+    assert sampled["rows"][0]["data"]["customer"] == {
+        "email": "[redacted:online_id]",
+        "tier": "gold",
+    }
+    assert secret not in json.dumps(sampled)
+
+
+def test_reviewed_untagged_pipeline_samples_unchanged(tmp_path: Path):
+    _write_pipeline(tmp_path)
+    run_dir = _write_example_raw(
+        tmp_path,
+        start="2026-08-06T00:00:00+00:00",
+        end="2026-08-07T00:00:00+00:00",
+        run="2026-08-06T10:00:00+00:00",
+        events=[{"id": 1, "eventName": "alpha"}],
+    )
+    rel = str(run_dir.relative_to(tmp_path))
+    named = sample_raw("example_api.events", stage="named", run_path=rel, root=tmp_path)
+    assert named["rows"][0]["data"]["event_name"] == "alpha"
+    assert "pii_redacted" not in named
+
+
+def test_unreviewed_schema_shows_shapes_not_values(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+):
+    _write_pipeline(tmp_path, tier=None)
+    start, end = "2026-08-06T00:00:00+00:00", "2026-08-07T00:00:00+00:00"
+    run_dir = _write_example_raw(
+        tmp_path,
+        start=start,
+        end=end,
+        run="2026-08-06T10:00:00+00:00",
+        events=[
+            {"id": 1, "eventName": "Alice Smith"},
+            {"id": 2, "eventName": "x" * 99, "__filename": "Bob Jones"},
+        ],
+    )
+    rel = str(run_dir.relative_to(tmp_path))
+    wire = sample_raw("example_api.events", stage="wire", run_path=rel, root=tmp_path)
+    assert wire["errors"][0]["error"] == "pii_wire_blocked"
+
+    for stage in ("rows", "named"):
+        raw = sample_raw("example_api.events", stage=stage, run_path=rel, root=tmp_path)
+        blob = json.dumps(raw)
+        assert "Alice" not in blob and "Bob" not in blob  # source "__filename" is not DET meta
+    named = sample_raw("example_api.events", stage="named", run_path=rel, root=tmp_path)
+    assert named["rows"][0]["data"] == {"id": "[shape:9]", "event_name": "[shape:aaaaa aaaaa]"}
+    assert "classification.tier" in named["pii_review"]
+
+    checked = validate_sample("example_api.events", run_path=rel, root=tmp_path)
+    assert checked["rows_checked"] == 2
+
+    bronze = tmp_path / "lake" / "bronze" / "example_api" / "events_v1"
+    b_run = _mk_hive_run(bronze, start=start, end=end, run="2026-08-06T10:00:00+00:00")
+    row = {"id": 1, "event_name": "Alice Smith", "__extract_run_datetime": "2026-08-06T10:00:00"}
+    (b_run / "data.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    write_manifest(
+        b_run,
+        {
+            "interval_start": start,
+            "interval_end": end,
+            "extract_run_datetime": "2026-08-06T10:00:00+00:00",
+        },
+    )
+    # Operator CLI is unmasked (MCP never exposes it) and needs a TTY + typed id.
+    cli_args = {
+        "pipeline": "example_api.events",
+        "layer": "raw",
+        "stage": "named",
+        "limit": 20,
+        "run_path": rel,
+        "start": None,
+        "end": None,
+        "project_root": tmp_path,
+    }
+    with pytest.raises(typer.BadParameter):
+        sample_cmd(**{**cli_args, "layer": "bronze"})  # --stage is raw-only
+    with pytest.raises(typer.Exit) as no_tty:
+        sample_cmd(**cli_args)
+    assert no_tty.value.exit_code == 2
+    monkeypatch.setattr(inspect_cmd, "_interactive", lambda: True)
+    monkeypatch.setattr(inspect_cmd.typer, "prompt", lambda *_a, **_k: "nope")
+    with pytest.raises(typer.Exit) as wrong:
+        sample_cmd(**cli_args)
+    assert wrong.value.exit_code == 1
+    assert "Alice" not in capsys.readouterr().out
+    monkeypatch.setattr(inspect_cmd.typer, "prompt", lambda *_a, **_k: "example_api.events")
+    sample_cmd(**cli_args)
+    printed = capsys.readouterr().out
+    assert "Alice Smith" in printed and "Bob Jones" in printed
+
+    data = sample_bronze("example_api.events", root=tmp_path)["rows"][0]["data"]
+    assert data["event_name"] == "[shape:aaaaa aaaaa]"
+    assert data["__extract_run_datetime"] == "2026-08-06T10:00:00"  # DET meta stays readable
+
+
+def _bronze_row(root: Path, row: dict, *, start: str, end: str, run: str) -> None:
+    bronze = root / "lake" / "bronze" / "example_api" / "events_v1"
+    b_run = _mk_hive_run(bronze, start=start, end=end, run=run)
+    (b_run / "data.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    write_manifest(
+        b_run, {"interval_start": start, "interval_end": end, "extract_run_datetime": run}
+    )
+
+
+@pytest.mark.parametrize("tier", ["public", "restricted"])
+def test_samples_follow_classification_tier(tmp_path: Path, tier: str):
+    _write_pipeline(tmp_path, tier=tier)
+    start, end, run = (
+        "2026-08-06T00:00:00+00:00",
+        "2026-08-07T00:00:00+00:00",
+        "2026-08-06T10:00:00+00:00",
+    )
+    run_dir = _write_example_raw(
+        tmp_path, start=start, end=end, run=run, events=[{"id": 1, "eventName": "a@b.co"}]
+    )
+    rel = str(run_dir.relative_to(tmp_path))
+    _bronze_row(
+        tmp_path,
+        {"id": 1, "event_name": "a@b.co", "__extract_run_datetime": "2026-08-06T10:00:00"},
+        start=start,
+        end=end,
+        run=run,
+    )
+    raw = sample_raw("example_api.events", stage="named", run_path=rel, root=tmp_path)
+    bronze = sample_bronze("example_api.events", root=tmp_path)
+    for out in (raw, bronze):
+        data = out["rows"][0]["data"]
+        if tier == "public":
+            assert data["id"] == 1 and data["event_name"] == "[redacted:suspected]"
+            assert out["pii_suspected"] == ["event_name"]
+        else:
+            assert data["id"] == "[shape:9]" and data["event_name"] == "[shape:a@a.aa]"
+            assert "operator" in out["pii_review"]
+
+
+def test_collect_validation_errors_uses_classification():
+    schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
+    records = [{"n": "a@b.co"}, {"n": "abc"}]
+    public = ClassificationConfig(tier="public")
+    hit, plain = collect_validation_errors(records, schema, classification=public)
+    assert "a@b.co" not in hit["message"] and "'abc'" in plain["message"]
+    assert all("abc" not in e["message"] for e in collect_validation_errors(records, schema))

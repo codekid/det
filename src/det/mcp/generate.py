@@ -10,11 +10,12 @@ import yaml
 
 from det.mcp.context import project_root, resolve_under_root
 from det.mcp.inspect import MAX_SAMPLE_LIMIT, clamp_sample_limit, sample_raw
-from det.runtime.config import load_pipeline_config
+from det.runtime.config import load_pipeline_config, resolve_path
 from det.runtime.ids import default_schema_path
 from det.runtime.naming import to_snake_case
 from det.runtime.pipelines import resolve_pipeline_ref
 from det.validation.jsonschema_validator import load_json_schema
+from det.validation.pii import suggest_pii
 
 _JSON_TYPE_ORDER = ("null", "boolean", "integer", "number", "string", "object", "array")
 _SCALAR_TYPES = frozenset({"null", "boolean", "integer", "number", "string"})
@@ -332,6 +333,7 @@ def schema_from_sample_dry_run(
     capped = clamp_sample_limit(limit if limit is not None else MAX_SAMPLE_LIMIT)
     title: str | None = None
     would_write: str
+    live_schema: str | None = None
 
     if records is not None:
         sampled = [dict(r) for r in records[:capped] if isinstance(r, dict)]
@@ -340,6 +342,7 @@ def schema_from_sample_dry_run(
             config = load_pipeline_config(resolved.path)
             title = config.canonical_id.replace(".", "_")
             would_write = schema_out or default_schema_path(config.canonical_id)
+            live_schema = config.schema_path
         else:
             would_write = schema_out or "schemas/inferred.schema.yaml"
     else:
@@ -354,6 +357,7 @@ def schema_from_sample_dry_run(
             interval_end=interval_end,
             extract_run_datetime=extract_run_datetime,
             root=base,
+            redact=False,  # types need real values; the draft never echoes them
         )
         sampled = [
             row["data"]
@@ -364,6 +368,7 @@ def schema_from_sample_dry_run(
         config = load_pipeline_config(resolved.path)
         title = config.canonical_id.replace(".", "_")
         would_write = schema_out or default_schema_path(config.canonical_id)
+        live_schema = config.schema_path
 
     if not sampled:
         raise ValueError("no sample rows available to infer schema")
@@ -375,15 +380,37 @@ def schema_from_sample_dry_run(
     inferred = infer_schema_from_records(sampled, title=title)
     schema = inferred.schema
     warnings = list(inferred.warnings)
-    yaml_text = schema_to_yaml(schema)
     out_path = Path(would_write)
+    existing_path = base / out_path
+    # Carry tags from the pipeline's live schema, not the (possibly different) draft path.
+    tags_from = resolve_path(base, live_schema) if live_schema else existing_path
+    existing = None
+    if tags_from.is_file():
+        try:
+            existing = load_json_schema(tags_from)
+        except Exception as exc:  # noqa: BLE001 - a broken old schema must not block a redraft
+            mark = getattr(exc, "problem_mark", None)
+            where = f" at line {mark.line + 1}" if mark is not None else ""
+            # Type + line only: YAML error text quotes source lines (possible PII).
+            warnings.append(
+                f"existing schema unreadable ({type(exc).__name__}{where}); "
+                "x-det-pii tags not carried"
+            )
+    pii_suggestions = suggest_pii(schema, sampled, existing=existing)
+    yaml_text = schema_to_yaml(schema)
     note = (
         "Dry-run only — no file written. Review YAML, then write manually or via "
         f"a confirmed edit to {would_write}."
-        + (" Path already exists." if (base / out_path).is_file() else "")
+        + (" Path already exists." if existing_path.is_file() else "")
     )
     if warnings:
         note += " Review warnings (mechanical type widenings) before accepting the draft."
+    note += (
+        " PII: confirm or remove each x-det-pii tag (drop `suggested: true`), tag anything "
+        "missed, then set classification.tier in the pipeline YAML (public | internal | "
+        "confidential | restricted). Until then MCP shows value shapes only and "
+        "scaffold-dbt refuses unconfirmed suggestions."
+    )
     return {
         "dry_run": True,
         "pipeline": pipeline,
@@ -393,6 +420,7 @@ def schema_from_sample_dry_run(
         "rows_sampled": len(sampled),
         "limit": capped,
         "warnings": warnings,
+        "pii_suggestions": pii_suggestions,
         "note": note,
     }
 

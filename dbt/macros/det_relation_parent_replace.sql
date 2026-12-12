@@ -10,26 +10,8 @@
   {% if target.name == 'bigquery' -%}
   (
     {{ col }} is null
-    or json_type(
-      safe.parse_json(
-        if(
-          typeof({{ col }}) = 'JSON',
-          to_json_string({{ col }}),
-          cast({{ col }} as string)
-        )
-      )
-    ) = 'null'
-    or array_length(
-      json_query_array(
-        safe.parse_json(
-          if(
-            typeof({{ col }}) = 'JSON',
-            to_json_string({{ col }}),
-            cast({{ col }} as string)
-          )
-        )
-      )
-    ) = 0
+    {#- json_query_array is NULL for JSON null / non-arrays, for JSON or STRING input. #}
+    or coalesce(array_length(json_query_array({{ col }})), 0) = 0
   )
   {%- else -%}
   (
@@ -59,6 +41,15 @@
       from {{ this }}
   )
   {% endif %}
+{%- endmacro %}
+
+
+{% macro _det_relation_level_key_cols(level_k) -%}
+  {%- set key_cols = [config.get('det_parent_key')] -%}
+  {%- for sp in config.get('det_relation_spine') or [] if sp['level_idx'] < level_k -%}
+    {%- do key_cols.append(sp['name']) -%}
+  {%- endfor -%}
+  {{ return(key_cols) }}
 {%- endmacro %}
 
 
@@ -99,44 +90,10 @@
         from {{ det_bronze_from(sql_table, sql_schema) }} as _parent
 {%- for step_i in range(level_k) %}
 {%- set step = path_chain[step_i] %}
-{%- if target.name == 'bigquery' %}
-{#- Subquery keeps tN._rel / tN.__rel_index like DuckDB WITH ORDINALITY aliases. -#}
 {%- if step_i == 0 %}
-        cross join (
-          select __el as _rel, __off as __rel_index
-          from unnest(
-            json_query_array(
-              safe.parse_json(
-                if(
-                  typeof(_parent.{{ step }}) = 'JSON',
-                  to_json_string(_parent.{{ step }}),
-                  cast(_parent.{{ step }} as string)
-                )
-              )
-            )
-          ) as __el with offset as __off
-        ) as t{{ step_i }}
+        cross join {{ det_relation_unnest('_parent.' ~ step, 't' ~ step_i) }}
 {%- else %}
-        cross join (
-          select __el as _rel, __off as __rel_index
-          from unnest(
-            json_query_array(
-              safe.parse_json(
-                if(
-                  typeof(t{{ step_i - 1 }}._rel) = 'JSON',
-                  to_json_string(t{{ step_i - 1 }}._rel),
-                  cast(t{{ step_i - 1 }}._rel as string)
-                )
-              ),
-              '$.{{ step }}'
-            )
-          ) as __el with offset as __off
-        ) as t{{ step_i }}
-{%- endif %}
-{%- elif step_i == 0 %}
-        cross join unnest(cast(_parent.{{ step }} as JSON[])) with ordinality as t{{ step_i }}(_rel, __rel_index)
-{%- else %}
-        cross join unnest(cast(json_extract(t{{ step_i - 1 }}._rel, '$.{{ step }}') as JSON[])) with ordinality as t{{ step_i }}(_rel, __rel_index)
+        cross join {{ det_relation_unnest('t' ~ (step_i - 1) ~ '._rel', 't' ~ step_i, '$.' ~ step) }}
 {%- endif %}
 {%- endfor %}
         where
@@ -150,25 +107,19 @@
 
 
 {% macro det_relation_clear_empty_arrays() %}
-  {%- if not is_incremental() or not config.get('det_parent_replace') -%}
+  {#- BigQuery folds these deletes into det_bq_parent_replace_sql (one transaction). -#}
+  {%- if not is_incremental() or not config.get('det_parent_replace') or target.name == 'bigquery' -%}
     select 1 as __det_noop where false
   {%- else -%}
   {%- set path_chain = config.get('det_relation_path_chain') -%}
   {%- set parent_key = config.get('det_parent_key') -%}
-  {%- set spine = config.get('det_relation_spine') or [] -%}
   {%- if not path_chain or not parent_key -%}
     select 1 as __det_noop where false
   {%- else -%}
 delete from {{ this }} as __det_dest
 where
   {%- for level_k in range(path_chain | length) %}
-  {%- set key_cols = [parent_key] -%}
-  {%- for sp in spine -%}
-    {%- if sp['level_idx'] < level_k -%}
-      {%- do key_cols.append(sp['name']) -%}
-    {%- endif -%}
-  {%- endfor -%}
-  {%- set key_csv = key_cols | join(', ') -%}
+  {%- set key_csv = _det_relation_level_key_cols(level_k) | join(', ') -%}
   {%- if not loop.first %}
   or {% endif -%}
   ({{ key_csv }}) in (

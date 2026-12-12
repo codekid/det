@@ -11,6 +11,13 @@ from typing import Any, Literal
 from det.mcp.context import project_root
 from det.mcp.errors import sanitize_detail
 from det.mcp.inspect import clamp_sample_limit
+from det.mcp.pii import (
+    SUSPECTED,
+    analytics_pii_columns,
+    column_category,
+    mask,
+    query_pii_columns,
+)
 from det.optional_deps import require_duckdb
 from det.runtime.lake import relpath as lake_relpath
 from det.runtime.warehouse_paths import analytics_duckdb_path, ops_duckdb_path
@@ -78,6 +85,15 @@ def _schema_allowed(schema: str, warehouse: Warehouse) -> bool:
     if warehouse == "ops":
         return schema == "ops"
     return schema == "gold" or schema.startswith("silver_")
+
+
+def _extract_tables(sql: str) -> set[str]:
+    """``schema.table`` references, lowercased (DuckDB matches identifiers case-insensitively)."""
+    out: set[str] = set()
+    for m in _QUALIFIED.finditer(sql):
+        schema, table = m.group(0).split(".", 1)
+        out.add(f"{_strip_ident(schema)}.{_strip_ident(table)}".lower())
+    return out
 
 
 def _extract_schemas(sql: str) -> set[str]:
@@ -182,6 +198,24 @@ def query_analytics(
             "rows": [],
         }
 
+    pii_cols: dict[str, str] = {}
+    trust_meta = True
+    if warehouse == "analytics":
+        try:
+            policy = analytics_pii_columns(base)
+            tables = _extract_tables(body)
+            pii_cols = query_pii_columns(tables, policy)
+            # Hand-written gold may store anything under DET meta names.
+            trust_meta = bool(tables) and tables <= set(policy)
+        except Exception as exc:  # noqa: BLE001 - unreadable PII policy must not unmask
+            return {
+                **out,
+                "ok": False,
+                "error": "pii_policy_unavailable",
+                "detail": f"could not load x-det-pii tags from pipelines: {sanitize_detail(exc)}",
+                "rows": [],
+            }
+
     wrapped = f"select * from ({body}) as _det_q limit {capped + 1}"
     duckdb = require_duckdb()
     con = duckdb.connect(str(db_path), read_only=True)
@@ -196,6 +230,11 @@ def query_analytics(
         result = con.execute(wrapped)
         cols = [d[0] for d in result.description]
         fetched = result.fetchall()
+        # The wrapper dedups duplicate names (email, email_1); classify by the
+        # query's own column names, matched by position.
+        source_cols = (
+            [r[0] for r in con.execute(f"describe {body}").fetchall()] if pii_cols else cols
+        )
     except Exception as exc:
         return {
             **out,
@@ -207,16 +246,32 @@ def query_analytics(
     finally:
         con.close()
 
+    if len(source_cols) != len(cols):
+        return {
+            **out,
+            "ok": False,
+            "error": "pii_policy_unavailable",
+            "detail": "could not map result columns to source names for PII masking",
+            "rows": [],
+        }
     truncated = len(fetched) > capped
+    cats = {
+        c: column_category(src, pii_cols, trust_meta=trust_meta)
+        for c, src in zip(cols, source_cols, strict=True)
+    }
+    masked = sorted(c for c, cat in cats.items() if cat and cat != SUSPECTED)
     rows = [
         {
             "index": i,
             "data": {
-                col: _jsonable(val) for col, val in zip(cols, row, strict=True)
+                col: mask(_jsonable(val), cat) if (cat := cats[col]) else _jsonable(val)
+                for col, val in zip(cols, row, strict=True)
             },
         }
         for i, row in enumerate(fetched[:capped])
     ]
+    hit = f"[redacted:{SUSPECTED}]"
+    suspected = sorted({c for r in rows for c, v in r["data"].items() if v == hit})
     return {
         **out,
         "ok": True,
@@ -224,4 +279,6 @@ def query_analytics(
         "truncated": truncated,
         "rows": rows,
         "errors": [],
+        **({"pii_redacted": masked} if masked else {}),
+        **({"pii_suspected": suspected} if suspected else {}),
     }

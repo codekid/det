@@ -100,7 +100,14 @@ destination:
   type: iceberg                # or filesystem for JSONL smoke
   # path: ./data/lake          # ignored (layout 2 only); use DET_LAKE_PATH
 wire_version: 1
+classification:
+  tier: confidential           # public | internal | confidential | restricted
+  regimes: [gdpr]              # optional; needs an x-det-pii `data_subject: true` field
 ```
+
+`classification` sets what MCP tools show agents (see the
+[operator runbook](operator-runbook.md#pii-masked-agents-unmasked-operators)).
+Omit it and agents see value shapes only.
 
 Schema is a JSON Schema file on disk (v1). Lake location is process-wide via
 `DET_LAKE_PATH` / `DetSettings.lake_path` (layout 2 default) or explicit

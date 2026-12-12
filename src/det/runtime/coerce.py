@@ -6,7 +6,17 @@ from det.errors import DetContractError
 
 
 class CoerceError(DetContractError, ValueError):
-    """Raised when a value cannot be coerced to the schema type."""
+    """Raised when a value cannot be coerced to the schema type.
+
+    ``path`` holds the structured field path (keys and list indexes) from the
+    outermost ``coerce_record``; ``value`` is the offending value (the message
+    quotes it for display only).
+    """
+
+    def __init__(self, *args: object, value: Any = None) -> None:
+        super().__init__(*args)
+        self.path: list[str | int] = []
+        self.value = value
 
 
 def _allowed_types(prop: dict[str, Any]) -> set[str]:
@@ -47,9 +57,7 @@ def coerce_value(value: Any, prop: dict[str, Any], *, field: str) -> Any:
 
     allowed = _allowed_types(prop)
 
-    if isinstance(value, dict) and (
-        not allowed or "object" in allowed or "properties" in prop
-    ):
+    if isinstance(value, dict) and (not allowed or "object" in allowed or "properties" in prop):
         if "properties" in prop or "object" in allowed or not allowed:
             return coerce_record(value, _schema_fragment_from_prop(prop), path=field)
 
@@ -60,18 +68,18 @@ def coerce_value(value: Any, prop: dict[str, Any], *, field: str) -> Any:
             for i, item in enumerate(value):
                 item_field = f"{field}[{i}]"
                 item_allowed = _allowed_types(items)
-                if isinstance(item, dict) and (
-                    "properties" in items
-                    or "object" in item_allowed
-                    or not item_allowed
-                ):
-                    out.append(
-                        coerce_record(
-                            item, _schema_fragment_from_prop(items), path=item_field
+                try:
+                    if isinstance(item, dict) and (
+                        "properties" in items or "object" in item_allowed or not item_allowed
+                    ):
+                        out.append(
+                            coerce_record(item, _schema_fragment_from_prop(items), path=item_field)
                         )
-                    )
-                else:
-                    out.append(coerce_value(item, items, field=item_field))
+                    else:
+                        out.append(coerce_value(item, items, field=item_field))
+                except CoerceError as exc:
+                    exc.path.insert(0, i)
+                    raise
             return out
         return list(value)
 
@@ -102,10 +110,12 @@ def coerce_value(value: Any, prop: dict[str, Any], *, field: str) -> Any:
             try:
                 as_float = float(text)
             except ValueError as exc:
-                raise CoerceError(f"{field}: cannot coerce {value!r} to integer") from exc
+                raise CoerceError(
+                    f"{field}: cannot coerce {value!r} to integer", value=value
+                ) from exc
             if as_float.is_integer():
                 return int(as_float)
-            raise CoerceError(f"{field}: cannot coerce {value!r} to integer")
+            raise CoerceError(f"{field}: cannot coerce {value!r} to integer", value=value)
 
     if "number" in allowed:
         if isinstance(value, bool):
@@ -117,7 +127,9 @@ def coerce_value(value: Any, prop: dict[str, Any], *, field: str) -> Any:
             try:
                 return float(text)
             except ValueError as exc:
-                raise CoerceError(f"{field}: cannot coerce {value!r} to number") from exc
+                raise CoerceError(
+                    f"{field}: cannot coerce {value!r} to number", value=value
+                ) from exc
 
     if "boolean" in allowed:
         if isinstance(value, bool):
@@ -128,7 +140,7 @@ def coerce_value(value: Any, prop: dict[str, Any], *, field: str) -> Any:
                 return True
             if lowered in {"false", "0", "no"}:
                 return False
-        raise CoerceError(f"{field}: cannot coerce {value!r} to boolean")
+        raise CoerceError(f"{field}: cannot coerce {value!r} to boolean", value=value)
 
     if "string" in allowed:
         if isinstance(value, str):
@@ -141,9 +153,7 @@ def coerce_value(value: Any, prop: dict[str, Any], *, field: str) -> Any:
     return value
 
 
-def coerce_record(
-    row: dict[str, Any], schema: dict[str, Any], *, path: str = ""
-) -> dict[str, Any]:
+def coerce_record(row: dict[str, Any], schema: dict[str, Any], *, path: str = "") -> dict[str, Any]:
     """Apply schema property types to a named row (before JSON Schema validate)."""
     props = schema.get("properties") or {}
     if not isinstance(props, dict):
@@ -155,9 +165,7 @@ def coerce_record(
         if not isinstance(prop, dict):
             # Unknown key: pass through; still walk nested structure without schema.
             if isinstance(value, dict):
-                out[key] = coerce_record(
-                    value, {"type": "object", "properties": {}}, path=field
-                )
+                out[key] = coerce_record(value, {"type": "object", "properties": {}}, path=field)
             elif isinstance(value, list):
                 out[key] = [
                     coerce_record(
@@ -172,11 +180,13 @@ def coerce_record(
             else:
                 out[key] = value
             continue
-        out[key] = coerce_value(value, prop, field=field)
+        try:
+            out[key] = coerce_value(value, prop, field=field)
+        except CoerceError as exc:
+            exc.path.insert(0, str(key))
+            raise
     return out
 
 
-def coerce_records(
-    rows: list[dict[str, Any]], schema: dict[str, Any]
-) -> list[dict[str, Any]]:
+def coerce_records(rows: list[dict[str, Any]], schema: dict[str, Any]) -> list[dict[str, Any]]:
     return [coerce_record(row, schema) for row in rows]

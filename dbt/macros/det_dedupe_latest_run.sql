@@ -15,7 +15,8 @@ from (
     select
         *,
         row_number() over (
-            partition by {{ partition_by | join(", ") }}
+            {#- BigQuery cannot partition by FLOAT64 / JSON / STRUCT keys; their JSON text can. #}
+            partition by {% if target.name == 'bigquery' %}{% for key in partition_by %}to_json_string({{ key }}){{ ", " if not loop.last }}{% endfor %}{% else %}{{ partition_by | join(", ") }}{% endif %}
             order by {{ order_by | join(", ") }}
         ) as __rn
     from {{ relation }}

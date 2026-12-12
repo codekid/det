@@ -73,6 +73,23 @@ Config holds names, the environment holds values.
      mechanical type widenings are warned — dates stay strings unless you
      hand-edit `format` / stg)
    - Write schema only after confirm; keep `additionalProperties: false`
+   - **PII review (with the user — never decide alone):** walk `pii_suggestions`.
+     For each `x-det-pii` tag the user confirms, drop `suggested: true`; delete the
+     rest; ask about fields the detector cannot see (free-text notes, names in
+     IDs, health/religion/union data). Then ask the user for the pipeline YAML
+     `classification.tier`: `public` / `internal` (no personal data; values shown,
+     pattern hits `[redacted:suspected]`), `confidential` (tagged fields masked,
+     undeclared values shaped), or `restricted` (shapes only). Add `regimes: [gdpr]`
+     if the user says GDPR applies, and tag the person-id field
+     `data_subject: true`. Until classified, MCP samples show value *shapes* only.
+     While any tag still has `suggested: true`, `det check` fails with error
+     `pii_unconfirmed` and scaffold-dbt refuses to run. Never pick or lower a tier
+     yourself just to see values.
+   - MCP samples always show keys as sent, so check with the user whether the source
+     uses personal data as map keys (names, emails, user IDs as object keys). DET
+     cannot detect that; it is the user's call. To see real values, ask the
+     **user** to run `det sample -p … --stage named` (unmasked, operator-only).
+     Never run it yourself.
 5. `scaffold_dbt_dry_run` → then `det scaffold-dbt -p …` if needed.
    Use `dbt.stg` for coalesce/sentinels/maps (see det-dbt); keep bronze wire-faithful.
 6. Smoke: `det run -p … -s …` (or extract/load), then `diagnose_pipeline` /

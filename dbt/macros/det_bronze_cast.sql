@@ -4,7 +4,8 @@
 #}
 
 {% macro det_bq_col(col) -%}
-`{{ col }}`
+{#- Qualified refs stay bare: BigQuery reads `t0._rel` as one unknown name. -#}
+{%- if '.' in col -%}{{ col }}{%- else -%}`{{ col }}`{%- endif -%}
 {%- endmacro %}
 
 {% macro det_json_scalar_text(col) -%}

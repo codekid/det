@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import typer
@@ -49,6 +50,58 @@ def check_cmd(
         raise typer.Exit(code=1)
     if strict and has_warnings(findings):
         raise typer.Exit(code=1)
+
+
+def _interactive() -> bool:
+    # stdout may be piped or redirected (| jq, > rows.json); a person must still type.
+    return sys.stdin.isatty() and sys.stderr.isatty()
+
+
+@app.command("sample")
+def sample_cmd(
+    pipeline: str = typer.Option(..., "--pipeline", "-p", help="Pipeline id (provider.source)"),
+    layer: str = typer.Option("raw", "--layer", help="raw | bronze"),
+    stage: str | None = typer.Option(
+        None, "--stage", help="raw only: wire | rows | named | coerced (default named)"
+    ),
+    limit: int = typer.Option(20, "--limit", "-n"),
+    run_path: str | None = typer.Option(None, "--run-path", help="Lake-relative run dir"),
+    start: str | None = typer.Option(None, "--start", "-s", help="Interval start (inclusive)"),
+    end: str | None = typer.Option(None, "--end", "-e", help="Interval end (exclusive)"),
+    project_root: Path | None = typer.Option(None, "--project-root", help=_PROJECT_ROOT_HELP),
+) -> None:
+    """Print raw or bronze sample rows UNMASKED (operator only; MCP samples are masked).
+
+    Needs an interactive terminal and the pipeline id typed back: friction against
+    agents running it by accident, not a security boundary (see operator runbook).
+    """
+    from det.mcp.inspect import sample_bronze, sample_raw  # noqa: PLC0415
+
+    if layer not in ("raw", "bronze"):
+        raise typer.BadParameter("--layer must be raw or bronze")
+    if layer == "bronze" and stage is not None:
+        raise typer.BadParameter("--stage applies to --layer raw only")
+    if not _interactive():
+        typer.echo(
+            "det sample prints UNMASKED data and needs an interactive terminal (operator "
+            "only). Agents: use MCP sample_raw / sample_bronze, or ask the user to run it.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    typed = typer.prompt(
+        f"Prints UNMASKED rows. Type the pipeline id ({pipeline}) to continue", err=True
+    )
+    if typed.strip() != pipeline:
+        typer.echo("pipeline id did not match; aborted", err=True)
+        raise typer.Exit(code=1)
+
+    root = _project_root(project_root)
+    common = {"limit": limit, "run_path": run_path, "interval_start": start, "interval_end": end}
+    if layer == "raw":
+        out = sample_raw(pipeline, stage=stage or "named", root=root, redact=False, **common)  # type: ignore[arg-type]
+    else:
+        out = sample_bronze(pipeline, root=root, redact=False, **common)
+    typer.echo(json.dumps(out, indent=2, default=str))
 
 
 @app.command("list-pipelines")

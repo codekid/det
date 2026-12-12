@@ -8,7 +8,79 @@ breaks — not a full commit log.
 
 Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/releases).
 
-## [0.12.0] - Unreleased
+## [0.13.0] - Unreleased
+
+### Added
+
+- PII tags in JSON Schema: `x-det-pii: {category, treatment?, data_subject?}` on any
+  property (validation still ignores `x-*`). `data_subject: true` marks the field
+  identifying the person a row is about (for GDPR access / erasure requests).
+- Pipeline YAML `classification: {tier, regimes?}` (closed sets). `tier` is
+  `public | internal | confidential | restricted`; `regimes` is `[gdpr]` for now
+  (rejected on `public` / `internal`, which cannot hold personal data).
+- MCP masking. `sample_raw` (rows/named/coerced), `sample_bronze`, `validate_sample`
+  / `diagnose_pipeline` messages, and `query_analytics` mask tagged fields as
+  `[redacted:<category>]` (nested objects, arrays, JSON-string columns, flattened
+  `a__b` silver columns). Payloads list masked field names in `pii_redacted`. An
+  accidental-exposure guard, not access control (SQL aliases are not traced).
+- `schema_from_sample_dry_run` returns `pii_suggestions` and writes
+  `x-det-pii: {category, suggested: true, reason}` into the draft (name hints plus
+  email / phone / IPv4 / Luhn card value patterns; values are never echoed).
+  Redrafts carry tags over from the existing schema file.
+- `det check`: `pii_unconfirmed` (error) while any tag is still `suggested`;
+  `pii_unenforced` (error) for tags masking cannot follow (`$defs` / `$ref`
+  targets, map values, `patternProperties`); `pii_unclassified` (warning) without
+  `classification`; `pii_tier_conflict` (error) for tags on a `public` / `internal`
+  pipeline; `pii_restricted_untagged` (warning); `pii_no_data_subject` (error) for
+  `gdpr` without a `data_subject` field.
+- `det sample -p <pipeline> [--layer raw|bronze] [--stage …]`: operator-only CLI that
+  prints sample rows **unmasked** (MCP samples stay masked; not exposed via MCP).
+  Requires an interactive terminal and the pipeline id typed back; a project Cursor
+  `beforeShellExecution` hook denies agent runs. Friction, not a boundary; see the
+  operator runbook for separating lake credentials.
+
+### Changed (breaking)
+
+- MCP visibility follows `classification.tier`. Unclassified and `restricted`
+  pipelines are default-deny: sample tools and `query_analytics` show value
+  **shapes** (`aaaaa@aaa.aa`, `9999`) instead of values. `confidential` shows
+  declared untagged values. `public` / `internal` show all values, but any matching
+  an email / phone / card / IPv4 pattern is `[redacted:suspected]` (listed in
+  `pii_suspected`). DET meta columns stay readable in bronze samples. MCP payloads
+  include `pii_redacted` only when some field is tagged (it was `[]` before).
+- MCP `sample_raw` `stage=wire` always returns `pii_wire_blocked` (raw bytes cannot
+  be masked); use `rows|named|coerced`, or have the operator run the CLI.
+- MCP samples show every key as the source sends it. In `confidential` pipelines,
+  values at paths the schema does not declare (drift fields, free-form objects) are
+  shapes, listed in `pii_undeclared`. Declared map values (`additionalProperties` /
+  `patternProperties` schemas) are shown. Drift field names stay visible in samples
+  and `additionalProperties` errors. A name or email used as a map key is shown;
+  vetting the source for that is the operator's responsibility. `query_analytics`
+  on gold / non-DET tables applies the strictest policy of any pipeline (lineage
+  unknown): one unclassified or restricted pipeline shapes every gold column.
+  **Upgrade:** tag personal-data fields and set `classification.tier` in each
+  pipeline YAML.
+- `query_analytics` fails closed with `pii_policy_unavailable` if any pipeline YAML
+  or schema cannot be loaded.
+- `scaffold-dbt` (CLI, init, MCP dry-run) raises `DetContractError` while a schema
+  has unconfirmed `suggested` tags.
+- Bundled pipelines are classified: NOAA and openlibrary `public`,
+  `example_api.events` `internal`, `example_api.orders` `confidential` + `gdpr`
+  (tags `email`, `customer.id` as `data_subject`, `customer.default_address`,
+  `shipping_address.geo`).
+
+### Fixed
+
+- BigQuery: scaffolded stg/silver SQL now type-checks. JSON paths read JSON or STRING
+  bronze without a JSON→STRING cast, relations unnest via ARRAY-of-STRUCT with a
+  1-based index, and dedupe partitions on `to_json_string` (FLOAT64 grain keys).
+- BigQuery `load: parent_replace` silver snapshots the batch into a temp table, then
+  deletes and inserts inside one transaction, comparing keys as
+  `to_json_string(struct(...))`. The previous delete-then-insert failed for nested
+  relations (multi-column `IN` subquery) and was not atomic. Empty-array clears fold
+  into the same delete.
+
+## [0.12.0] - 2026-12-09
 
 ### Added
 

@@ -1,6 +1,6 @@
 [project]
 name = "det-elt"
-version = "0.12.0"
+version = "0.13.0"
 description = "DET — Data Extract Tool: config-driven extraction runtime with pluggable ingestion"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
@@ -118,6 +118,7 @@ markers = [
     "polaris: live Polaris REST + MinIO (skipped unless DET_ICEBERG_REST_URI is set)",
     "gcs: live GCS emulator (skipped unless STORAGE_EMULATOR_HOST is set)",
     "lakehouse: live GCP Lakehouse REST + gs:// (skipped unless DET_ICEBERG_REST_WAREHOUSE bl:// is set)",
+    "bigquery: live BigQuery dry-run of scaffolded SQL (skipped unless DET_BQ_DRYRUN_PROJECT is set)",
 ]
 
 [tool.ruff]

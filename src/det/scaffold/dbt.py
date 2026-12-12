@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from det.errors import DetContractError
 from det.logging import get_logger
 from det.runtime.config import (
     DbtDocsConfig,
@@ -84,6 +85,7 @@ from det.scaffold.relation_load import (
 )
 from det.scaffold.view_warn import emit_view_size_warnings
 from det.validation.jsonschema_validator import load_json_schema
+from det.validation.pii import suggested_paths
 
 logger = get_logger(__name__)
 
@@ -225,6 +227,12 @@ def scaffold_dbt(
     stg_cfg: DbtStgConfig = config.dbt.stg
     docs_cfg: DbtDocsConfig = config.dbt.docs
     schema = load_json_schema(resolve_path(root, config.schema_path))
+    unconfirmed = suggested_paths(schema)
+    if unconfirmed:
+        raise DetContractError(
+            f"{config.schema_path}: confirm or remove suggested x-det-pii tags before "
+            f"scaffolding silver: {', '.join(unconfirmed)}"
+        )
     required = [c for c in (schema.get("required") or []) if isinstance(c, str)]
     schema_descs = schema_column_descriptions(schema)
     root_desc = schema_root_description(schema)

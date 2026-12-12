@@ -18,16 +18,24 @@ from det.destinations.models import (
 )
 from det.ingestion.iceberg_catalog_factory import lake_ref_uri
 from det.mcp.errors import sanitize_detail
+from det.mcp.pii import (
+    field_paths,
+    mask_policy,
+    pii_meta,
+    redact_coerce_error,
+    redact_rows,
+    redact_schema_error,
+)
 from det.optional_deps import require_duckdb, require_psycopg
 from det.plugins import load_plugins
 from det.runtime.coerce import CoerceError, coerce_record
-from det.runtime.config import PipelineConfig, resolve_path
+from det.runtime.config import ClassificationConfig, PipelineConfig, resolve_path
 from det.runtime.ids import sql_names_for_config
 from det.runtime.lake import LakeRef
 from det.runtime.manifest import is_committed_raw_dir
 from det.runtime.manifest import read_manifest as read_raw_manifest
 from det.runtime.meta import identity_iso, resolve_interval
-from det.runtime.naming import apply_naming
+from det.runtime.naming import apply_naming, to_snake_case
 from det.runtime.object_store import configure_duckdb_s3
 from det.runtime.registry import get_source
 from det.runtime.secrets import SecretError
@@ -71,6 +79,7 @@ def _iter_load_rows(
     source = get_source(config.source.type, project_root=root)
     effective = merge_source_config(source.defaults(), config.source.overrides)
     schema = load_json_schema(resolve_path(root, config.schema_path))
+    pii = mask_policy(schema, config.classification)
 
     rows: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
@@ -110,7 +119,9 @@ def _iter_load_rows(
         try:
             typed = coerce_record(named, schema)
         except CoerceError as exc:
-            errors.append({"index": idx, "phase": "coerce", "message": str(exc)})
+            errors.append(
+                {"index": idx, "phase": "coerce", "message": redact_coerce_error(exc, pii)}
+            )
             continue
         rows.append(
             {
@@ -163,7 +174,9 @@ def sample_raw(
     interval_end: str | None = None,
     extract_run_datetime: str | None = None,
     root: Path | None = None,
+    redact: bool = True,
 ) -> dict[str, Any]:
+    """Sample raw rows. *redact* is internal (schema inference); MCP never passes it."""
     if stage not in {"wire", "rows", "named", "coerced"}:
         raise ValueError(f"stage must be one of wire|rows|named|coerced, got {stage!r}")
     base = _root(root)
@@ -178,7 +191,30 @@ def sample_raw(
         extract_run_datetime=extract_run_datetime,
     )
     run_dir = _raw_run_dir(run, base)
+    schema = load_json_schema(resolve_path(base, config.schema_path)) if redact else {}
+    pii = mask_policy(schema, config.classification) if redact else {}
 
+    if stage == "wire" and redact:
+        return {
+            "pipeline": config.name,
+            "stage": stage,
+            "limit": capped,
+            "run": run,
+            "run_path": run["path"],
+            "rows": [],
+            "errors": [
+                {
+                    "error": "pii_wire_blocked",
+                    "message": (
+                        "wire bytes cannot be masked (tagged and undeclared values). Use "
+                        "stage=rows|named|coerced (masked), or ask the user to run "
+                        "det sample --stage wire (operator-only, unmasked)."
+                    ),
+                }
+            ],
+            "truncated": False,
+            **pii_meta(pii),
+        }
     if stage == "wire":
         peeks, truncated = _sample_wire(run_dir, root=base, limit=capped)
         return {
@@ -193,15 +229,26 @@ def sample_raw(
         }
 
     rows, errors, truncated = _iter_load_rows(config, root=base, run=run, limit=capped, stage=stage)
+    snake = stage == "rows" and config.bronze.naming.style == "snake_case"
+    undeclared: set[tuple[str, ...]] = set()
+    suspected: set[tuple[str, ...]] = set()
     return {
         "pipeline": config.name,
         "stage": stage,
         "limit": capped,
         "run": run,
         "run_path": run["path"],
-        "rows": rows,
+        "rows": redact_rows(
+            rows,
+            pii,
+            known=field_paths(schema) if redact else None,
+            key_fn=to_snake_case if snake else str,
+            undeclared=undeclared,
+            suspected=suspected,
+        ),
         "errors": errors,
         "truncated": truncated,
+        **pii_meta(pii, undeclared, suspected),
     }
 
 
@@ -210,18 +257,20 @@ def collect_validation_errors(
     schema: dict[str, Any],
     *,
     max_errors: int = 20,
+    classification: ClassificationConfig | None = None,
 ) -> list[dict[str, Any]]:
-    """Non-raising JSON Schema error collection for MCP."""
+    """Non-raising JSON Schema error collection for MCP (tagged values redacted)."""
     validator = Draft202012Validator(schema)
+    pii = mask_policy(schema, classification)
+    known = field_paths(schema)
     errors: list[dict[str, Any]] = []
     for i, record in enumerate(records):
         for err in sorted(validator.iter_errors(record), key=lambda e: list(e.path)):
+            entry = {"index": i, "path": list(err.path), "message": err.message}
             errors.append(
-                {
-                    "index": i,
-                    "path": list(err.path),
-                    "message": err.message,
-                }
+                redact_schema_error(
+                    entry, pii, str(err.validator), known=known, instance=err.instance
+                )
             )
             if len(errors) >= max_errors:
                 return errors
@@ -257,6 +306,7 @@ def validate_sample(
     source = get_source(config.source.type, project_root=base)
     effective = merge_source_config(source.defaults(), config.source.overrides)
     schema = load_json_schema(resolve_path(base, config.schema_path))
+    pii = mask_policy(schema, config.classification)
 
     coerce_errors: list[dict[str, Any]] = []
     schema_errors: list[dict[str, Any]] = []
@@ -280,11 +330,15 @@ def validate_sample(
         try:
             typed = coerce_record(named, schema)
         except CoerceError as exc:
-            coerce_errors.append({"index": idx, "path": [], "message": str(exc)})
+            coerce_errors.append(
+                {"index": idx, "path": [], "message": redact_coerce_error(exc, pii)}
+            )
             if len(coerce_errors) + len(schema_errors) >= err_cap:
                 break
             continue
-        row_errs = collect_validation_errors([typed], schema, max_errors=err_cap)
+        row_errs = collect_validation_errors(
+            [typed], schema, max_errors=err_cap, classification=config.classification
+        )
         for e in row_errs:
             schema_errors.append(
                 {
@@ -847,14 +901,55 @@ def sample_bronze(
     interval_end: str | None = None,
     extract_run_datetime: str | None = None,
     root: Path | None = None,
+    redact: bool = True,
 ) -> dict[str, Any]:
     """Sample landed bronze rows. Inspection only — rebuild from raw via migrate.
 
     Iceberg uses DuckDB ``iceberg_scan`` with a default extract-run lookback
-    (local/s3); ``gs://`` uses a bounded PyIceberg read.
+    (local/s3); ``gs://`` uses a bounded PyIceberg read. ``x-det-pii`` tagged
+    fields are masked. *redact* is internal (operator CLI); MCP never passes it.
     """
     base = _root(root)
     config, _ = _load_pipeline(pipeline, base)
+    out = _sample_bronze_unmasked(
+        config,
+        base=base,
+        limit=limit,
+        run_path=run_path,
+        interval_start=interval_start,
+        interval_end=interval_end,
+        extract_run_datetime=extract_run_datetime,
+    )
+    if not redact:
+        return out
+    schema = load_json_schema(resolve_path(base, config.schema_path))
+    pii = mask_policy(schema, config.classification)
+    undeclared: set[tuple[str, ...]] = set()
+    suspected: set[tuple[str, ...]] = set()
+    return {
+        **out,
+        "rows": redact_rows(
+            out.get("rows") or [],
+            pii,
+            known=field_paths(schema),
+            meta=True,
+            undeclared=undeclared,
+            suspected=suspected,
+        ),
+        **pii_meta(pii, undeclared, suspected),
+    }
+
+
+def _sample_bronze_unmasked(
+    config: PipelineConfig,
+    *,
+    base: Path,
+    limit: int,
+    run_path: str | None,
+    interval_start: str | None,
+    interval_end: str | None,
+    extract_run_datetime: str | None,
+) -> dict[str, Any]:
     capped = clamp_sample_limit(limit)
     dest = config.destination
     if dest.type == "filesystem":

@@ -7,14 +7,14 @@ type: object
 required: [id]
 properties:
   id: { type: string }
-  email: { type: ["string", "null"] }
+  email: { type: ["string", "null"], x-det-pii: { category: direct } }
   currency: { type: ["string", "null"] }
   # Wire status code; dbt.stg.map turns "1"/"2" into labels in stg.
   status: { type: ["string", "null"] }
   customer:
     type: ["object", "null"]
     properties:
-      id: { type: ["string", "null"] }
+      id: { type: ["string", "null"], x-det-pii: { category: direct, data_subject: true } }
       loyalty:
         type: ["object", "null"]
         properties:
@@ -25,6 +25,7 @@ properties:
               name: { type: ["string", "null"] }
       default_address:
         type: ["object", "null"]
+        x-det-pii: { category: location }
         properties:
           city: { type: ["string", "null"] }
           geo:
@@ -40,8 +41,10 @@ properties:
     properties:
       city: { type: ["string", "null"] }
       country_code: { type: ["string", "null"] }
+      # City/country stay readable for reporting; precise coordinates do not.
       geo:
         type: ["object", "null"]
+        x-det-pii: { category: location }
         properties:
           coords:
             type: ["object", "null"]

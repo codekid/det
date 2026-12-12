@@ -6,6 +6,14 @@
         "command": ".cursor/hooks/det-structure-check.sh",
         "timeout": 60
       }
+    ],
+    "beforeShellExecution": [
+      {
+        "command": ".cursor/hooks/det-block-unmasked-sample.sh",
+        "matcher": "sample",
+        "timeout": 10,
+        "failClosed": true
+      }
     ]
   }
 }

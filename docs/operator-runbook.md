@@ -29,6 +29,46 @@ Agent policy: MCP dry-run only; mutating CLI only after explicit user confirm, t
 
 ---
 
+## PII: masked agents, unmasked operators
+
+MCP samples, validation messages, and `query_analytics` mask `x-det-pii` tagged
+values, and keys are shown as sent. The rest follows the pipeline YAML
+`classification.tier`:
+
+| Tier | Agents see |
+| --- | --- |
+| unset / `restricted` | Shapes only (`aaaaa@aaa.aa`, `9999`) |
+| `confidential` | Declared untagged values; undeclared (drift) values as shapes |
+| `public` / `internal` | All values, except email / phone / card / IPv4 pattern hits (`[redacted:suspected]`) |
+
+Choosing the tier is a human decision; changes to `configs/pipelines/` deserve code
+review (e.g. `CODEOWNERS`). `regimes: [gdpr]` makes `det check` require a
+`data_subject: true` field so a person's rows can be located later.
+
+`det sample -p … [--layer bronze]` prints rows **unmasked** for a
+person. It needs an interactive terminal and the pipeline id typed back, and the
+project's Cursor hook (`.cursor/hooks/det-block-unmasked-sample.sh`) denies agent
+runs of it. The hook only reads the command text, so a command that merely mentions
+the call (a commit message with it in backticks, a heredoc that writes it) is also
+denied; edit those files with the editor instead. Without `python3` the hook uses a
+coarser bash match that denies any mention of the CLI command.
+
+That is friction against **accidental** exposure, not a boundary. An agent shell
+running as your OS user with your lake credentials can still read `raw/…/data/`
+directly. To remove that direct path, split who can read the lake:
+
+| Lake | Setup |
+| --- | --- |
+| `gs://` / `s3://` | MCP server runs with a service account that can read the lake; developer (and agent) shells have no lake credentials. Operators use their own credentials for `det sample`. |
+| Local path | MCP server runs as a separate OS user (container or service) that owns the lake directory; your login user has no read access. |
+
+Then MCP is the only data path an agent has. Masking is still an accidental-exposure
+guard, not access control: `query_analytics` masks by result column name, so an
+alias or expression over a tagged column (`select email as x …`) returns the value.
+Treat MCP access to analytics as access to the data.
+
+---
+
 ## Profiles
 
 Both profiles use **lake layout 2** only.
