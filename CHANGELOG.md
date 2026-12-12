@@ -8,7 +8,7 @@ breaks — not a full commit log.
 
 Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/releases).
 
-## [0.13.0] - Unreleased
+## [0.13.0] - 2026-12-11
 
 ### Added
 
