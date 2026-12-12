@@ -49,6 +49,9 @@ META_COLUMNS = frozenset(
         "__data_interval_date",
     }
 )
+# DET-written analytics columns (bronze meta + scaffolded silver audit columns);
+# any other ``__*`` column (e.g. hand-written gold) follows the table policy.
+TRUSTED_COLUMNS = META_COLUMNS | {"__silver_updated_at", "__silver_processed_at"}
 _SHAPE_MAX = 32
 
 
@@ -58,9 +61,19 @@ def mask_policy(schema: dict[str, Any]) -> dict[FieldPath, str]:
     return paths if is_reviewed(schema) else {(): UNREVIEWED, **paths}
 
 
-def field_paths(schema: dict[str, Any]) -> frozenset[FieldPath]:
-    """Every declared property path in *schema* (values elsewhere are unreviewed)."""
-    return frozenset(path for path, _ in iter_props(schema))
+def field_paths(schema: dict[str, Any]) -> dict[FieldPath, bool]:
+    """Every declared property path in *schema* → whether it is an object/array.
+
+    Values at other paths are unreviewed. Containers may arrive as JSON text (DuckDB
+    bronze), so they are decoded to check what is inside.
+    """
+    out: dict[FieldPath, bool] = {}
+    for path, prop in iter_props(schema):
+        types = prop.get("type")
+        types = {types} if isinstance(types, str) else set(types or [])
+        container = bool(types & {"object", "array"}) or "properties" in prop or "items" in prop
+        out[path] = out.get(path, False) or container
+    return out
 
 
 def _is_meta(path: FieldPath) -> bool:
@@ -118,7 +131,7 @@ def redact(
     value: Any,
     paths: dict[FieldPath, str],
     *,
-    known: frozenset[FieldPath] | None = None,
+    known: dict[FieldPath, bool] | None = None,
     key_fn: Callable[[str], str] = str,
     path: FieldPath = (),
     meta: bool = False,
@@ -143,12 +156,15 @@ def redact(
         return {k: redact(v, paths, **kw, path=(*path, key_fn(str(k)))) for k, v in value.items()}
     if isinstance(value, list):
         return [redact(v, paths, **kw, path=path) for v in value]
-    if isinstance(value, str) and path and (cat or _has_tagged_below(paths, path)):
-        # JSON-encoded nested column (DuckDB / Postgres bronze).
-        parsed = _json_container(value)
-        if parsed is not None:
-            return json.dumps(redact(parsed, paths, **kw, path=path))
-        return mask(value, cat or "pii")
+    if isinstance(value, str) and path:
+        sensitive = bool(cat) or _has_tagged_below(paths, path)
+        if sensitive or (known is not None and known.get(path)):
+            # JSON-encoded nested column (DuckDB / Postgres bronze).
+            parsed = _json_container(value)
+            if parsed is not None:
+                return json.dumps(redact(parsed, paths, **kw, path=path))
+            if sensitive:
+                return mask(value, cat or "pii")
     return mask(value, cat) if cat else value
 
 
@@ -293,14 +309,14 @@ _DUP_SUFFIX = re.compile(r"^(?P<base>.+)_\d+$")
 def column_category(col: str, cols: dict[str, str], output_cols: Iterable[str] = ()) -> str | None:
     """Category for result column *col*. DuckDB renames duplicate ``select *`` outputs
     (``email``, ``email_1``), so a suffixed copy of another output column inherits it."""
+    if col in cols:
+        return cols[col]
     m = _DUP_SUFFIX.match(col)
     if m and m.group("base") in set(output_cols):
         base = column_category(m.group("base"), cols)
         if base:
             return base
-    if col in cols:
-        return cols[col]
-    if col.startswith("__"):
+    if col in TRUSTED_COLUMNS:
         return None
     for key, cat in cols.items():
         if key.endswith("__*") and col.startswith(key[:-1]):

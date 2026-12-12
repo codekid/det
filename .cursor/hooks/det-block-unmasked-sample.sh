@@ -12,9 +12,14 @@ except json.JSONDecodeError:
     command = ""
 
 opts = r"(\s+-\S+(\s+[^-\s]\S*)?)*"
-# Where a command starts (not prose in a commit message): line start, after ; & | (
-# $( ` or a quote (bash -c "…"), after env assignments and `uv run` / `uvx`.
-start = r"(^|[;&|(`\"']|\$\()\s*(\w+=\S*\s+)*((uv|poetry|pipx)\s+run" + opts + r"\s+|uvx\s+)?"
+# Where a command starts (not prose in a commit message or a search pattern): line
+# start, after ; & | ( $( `, inside `sh|bash|zsh -c "…"` / `eval "…"`, after env
+# assignments and `uv run` / `uvx`.
+shell_c = r"\b((ba|z)?sh\s+(-\w+\s+)*-\w*c|eval)\s+[\"']?"
+start = (
+    r"(^|[;&|(`]|\$\(|" + shell_c + r")\s*(\w+=\S*\s+)*((uv|poetry|pipx)\s+run"
+    + opts + r"\s+|uvx\s+)?"
+)
 patterns = [
     # det [global opts] sample …  (also .venv/bin/det)
     start + r"(\S*/)?det" + opts + r"\s+sample(\s|$)",

@@ -217,3 +217,27 @@ def test_duplicate_output_column_inherits_category():
     cols = {"email": "direct"}
     assert column_category("email_1", cols, ["email", "email_1"]) == "direct"
     assert column_category("email_1", cols, ["email_1"]) is None
+
+
+def test_declared_container_json_text_is_decoded():
+    schema = {
+        "type": "object",
+        "properties": {"prefs": {"type": "object"}, "note": {"type": "string"}},
+    }
+    known = field_paths(schema)
+    row = {"prefs": json.dumps({"extra": "alice@example.com"}), "note": '{"a": "b"}'}
+    out = redact(row, {}, known=known)
+    assert json.loads(out["prefs"]) == {"extra": "[shape:aaaaa@aaaaaaa.aaa]"}
+    assert out["note"] == '{"a": "b"}'  # declared string: content is the reviewed value
+    assert redact({"prefs": "not json"}, {}, known=known) == {"prefs": "not json"}
+
+
+def test_query_columns_trust_only_det_meta_and_prefer_explicit_tags():
+    shaped = {"*": "unreviewed"}
+    assert column_category("__email", shaped) == "unreviewed"  # hand-written gold
+    assert column_category("__extract_run_datetime", shaped) is None
+    assert column_category("__silver_updated_at", shaped) is None
+
+    cols = {"*": "unreviewed", "contact_1": "direct"}
+    assert column_category("contact_1", cols, ["contact", "contact_1"]) == "direct"
+    assert column_category("email_1", {"email": "direct"}, ["email", "email_1"]) == "direct"

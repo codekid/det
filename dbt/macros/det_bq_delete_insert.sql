@@ -75,6 +75,7 @@
 create temp table __det_batch as select * from {{ source }};
 {%- endif %}
 begin transaction;
+{%- if unique_key %}
 
 delete from {{ target }} as DBT_INTERNAL_DEST
 where (
@@ -94,6 +95,7 @@ where (
 {%- for predicate in incremental_predicates or [] %}
   and {{ predicate }}
 {%- endfor %};
+{%- endif %}
 
 insert into {{ target }} ({{ dest_cols_csv }})
 select {{ dest_cols_csv }} from {{ batch }};

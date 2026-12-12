@@ -18,6 +18,8 @@ DENY = [
     f"cd x && {CMD}",
     f"DET_PROJECT_ROOT=. {CMD} -p x",
     f'bash -c "{CMD} -p x"',
+    f"sh -lc '{CMD} -p x'",
+    f'eval "{CMD} -p x"',
     "python -c \"from det.mcp.inspect import sample_raw; sample_raw('a', redact=False)\"",
 ]
 ALLOW = [
@@ -25,6 +27,8 @@ ALLOW = [
     f'git commit -m "feat: gate {CMD} behind a TTY"',
     "rg det sample.txt",
     f"rg -n '{CMD}' docs",
+    f"rg -n '{CMD} -p' docs",
+    f'grep -r "{CMD} -p x" .',
     "ls tests/samples",
     "det sample-foo",
     "pytest -k sample",
