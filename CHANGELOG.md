@@ -8,6 +8,14 @@ breaks — not a full commit log.
 
 Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/releases).
 
+## [Unreleased]
+
+### Changed
+
+- `[iceberg]` extra requires `pyiceberg>=0.12` (was `>=0.8`). 0.12 checks concurrent
+  commits during deletes. DET's `hadoop` catalog implements the new `load_view` /
+  `register_view` catalog methods (views stay unsupported).
+
 ## [0.13.0] - 2026-12-11
 
 ### Added
