@@ -43,7 +43,9 @@ values, and keys are shown as sent. The rest follows the pipeline YAML
 
 Choosing the tier is a human decision; changes to `configs/pipelines/` deserve code
 review (e.g. `CODEOWNERS`). `regimes: [gdpr]` makes `det check` require a
-`data_subject: true` field so a person's rows can be located later.
+`data_subject: true` field so a person's rows can be located later. Raw retention
+and erasure for GDPR pipelines are proposed in
+[gdpr-retention-erasure.md](gdpr-retention-erasure.md) (not implemented).
 
 `det sample -p … [--layer bronze]` prints rows **unmasked** for a
 person. It needs an interactive terminal and the pipeline id typed back, and the
