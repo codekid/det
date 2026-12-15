@@ -112,19 +112,39 @@ removal (checked 0.11.1 and 0.12.0). DET deletes the files itself, targeted:
 
 1. `table.delete(<subject filter>)`. pyiceberg always does copy-on-write
    (merge-on-read falls back with a warning), so the commit rewrites affected
-   files and lists the replaced ones.
-2. Record the replaced data files from that snapshot's manifest entries.
-3. `expire_snapshots().older_than(<delete snapshot ts>)`.
-4. Delete exactly: the replaced data files, and manifests / manifest lists /
-   previous `metadata.json` files referenced only by expired snapshots.
+   files. Replaced files = data files of the last pre-delete snapshot minus those
+   of the post-delete snapshot.
+2. Commit an empty append. Current manifests still carry `DELETED` entries (with
+   stats) for the replaced files; the next commit drops them.
+3. `expire_snapshots().older_than(<empty-append snapshot ts>)`.
+4. Delete exactly: the replaced data files, plus manifests and manifest lists
+   referenced only by expired snapshots (never a path any remaining snapshot
+   references).
 
 No table-wide orphan scan (the risky part: in-flight commits). Works on the
-`hadoop` catalog, where the Spark maintain path is not actionable.
+`hadoop` catalog, where the Spark maintain path is not actionable. Previous
+`metadata.json` files hold paths only, no values; they can stay (dangling
+time-travel pointers) or go via `write.metadata.delete-after-commit.enabled`.
 
-**Column stats leak values.** Manifests store per-file min/max per column, and the
-delete's own manifest keeps entries for removed files. DET sets
-`write.metadata.metrics.column.<col>=none` for every tagged column at table
-create. Existing tables need the property set plus a rewrite.
+**Column stats leak values.** Manifests store per-column min/max per file. The
+default `truncate(16)` keeps the first 16 characters of strings, which for an
+email is the identity. DET sets `write.metadata.metrics.column.<col>=none` for
+every tagged column at table create. Existing tables need no rewrite: step 2 plus
+expiry removes the stats of replaced files.
+
+**Validated** (pyiceberg 0.12.0, DET `LakeHadoopCatalog`, local files, Parquet and
+Avro uncompressed so a byte search finds the value):
+
+| Scenario | Erased value left on disk |
+| --- | --- |
+| Before cleanup (after delete + expire) | Old Parquet files and manifests (expire is metadata-only) |
+| Stats on, steps 1, 3, 4 (no empty append) | 2 current manifests (`DELETED` entry stats) |
+| Stats on, steps 1–4 | None |
+| Stats off for the column, steps 1, 3, 4 | None |
+
+In every scenario the table stayed readable with all other rows intact.
+Not covered: REST catalogs, object storage, compressed files (only changes
+detection, not behavior), concurrent writers during an erase.
 
 ### BigQuery
 
