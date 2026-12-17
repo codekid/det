@@ -103,6 +103,8 @@ wire_version: 1
 classification:
   tier: confidential           # public | internal | confidential | restricted
   regimes: [gdpr]              # optional; needs an x-det-pii `data_subject: true` field
+retention:
+  raw: 14d                     # required with gdpr; Nh / Nd (expiry not enforced yet)
 ```
 
 `classification` sets what MCP tools show agents (see the

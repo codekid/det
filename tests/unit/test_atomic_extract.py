@@ -90,7 +90,7 @@ def test_load_skips_newer_incomplete_sibling(project_root: Path, tmp_path: Path)
     pipe = _example_pipe(tmp_path, project_root)
     runner = PipelineRunner(tmp_path)
     extracted = runner.extract(pipe, interval_start="2026-08-06", interval_end="2026-08-07")
-    incomplete = extracted.raw_dir.parent / "__extract_run_datetime=20990101T000000Z"
+    incomplete = extracted.raw_dir.parent / "__extract_run_datetime=2099-01-01T00:00:00Z"
     (incomplete / "data").mkdir(parents=True)
     (incomplete / "data" / "orphan.bin").write_bytes(b"x")
 

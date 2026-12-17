@@ -142,6 +142,8 @@ def test_argv_mismatch(tmp_path: Path):
             now=NOW,
         )
     assert exc.value.code == "approval_argv_mismatch"
+    needed = json.dumps(prune_write_argv("example_api.events", "2026-08-02"))
+    assert f"this command needs {needed}" in str(exc.value)
 
 
 def test_command_mismatch(tmp_path: Path):

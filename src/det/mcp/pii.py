@@ -23,17 +23,22 @@ from det.runtime.coerce import CoerceError
 from det.runtime.config import ClassificationConfig, load_pipeline_config, resolve_path
 from det.runtime.ids import dbt_model_slug, parse_canonical_id
 from det.runtime.pipelines import discover_pipeline_files
-from det.scaffold.flatten import iter_relation_paths, path_parts_to_column
+from det.scaffold.pii_columns import META_COLUMNS, model_pii_columns
 from det.validation.jsonschema_validator import load_json_schema
-from det.validation.pii import FieldPath, iter_props, pii_paths, value_pattern
+from det.validation.pii import (
+    RESTRICTED,
+    SHAPE_ONLY,
+    SUSPECTED,
+    UNREVIEWED,
+    FieldPath,
+    iter_props,
+    pii_paths,
+    rank,
+    value_pattern,
+)
 
-UNREVIEWED = "unreviewed"
-RESTRICTED = "restricted"
-SUSPECTED = "suspected"
-SHAPE_ONLY = frozenset({UNREVIEWED, RESTRICTED})
 # Table-wide categories that still look at each value (vs a field tag: mask outright).
 _SOFT = SHAPE_ONLY | {SUSPECTED}
-ALL_COLUMNS = "*"
 MAP_KEY = "\x00map"  # field_paths marker: any key under the map path is declared
 
 # jsonschema validators whose messages name keys, never instance values. Keys are
@@ -47,20 +52,6 @@ _KEY_ONLY_VALIDATORS = frozenset(
         "propertyNames",
     }
 )
-META_COLUMNS = frozenset(
-    {
-        "__row_hash",
-        "__filename",
-        "__extract_run_datetime",
-        "__bronze_loaded_at",
-        "__interval_start_datetime",
-        "__interval_end_datetime",
-        "__data_interval_date",
-    }
-)
-# DET-written analytics columns (bronze meta + scaffolded silver audit columns);
-# any other ``__*`` column (e.g. hand-written gold) follows the table policy.
-TRUSTED_COLUMNS = META_COLUMNS | {"__silver_updated_at", "__silver_processed_at"}
 _SHAPE_MAX = 32
 
 
@@ -79,15 +70,6 @@ def mask_policy(
     if tier in ("public", "internal"):
         return {(): SUSPECTED, **paths}
     return {(): RESTRICTED if tier == "restricted" else UNREVIEWED, **paths}
-
-
-def _rank(cat: str | None) -> int:
-    """Strictness when policies merge: field tag > shapes > pattern scan > none."""
-    if cat is None:
-        return 0
-    if cat == SUSPECTED:
-        return 1
-    return 2 if cat in SHAPE_ONLY else 3
 
 
 def field_paths(schema: dict[str, Any]) -> dict[FieldPath, bool]:
@@ -361,47 +343,6 @@ def pii_meta(
     return out
 
 
-def relation_columns(
-    paths: dict[FieldPath, str],
-    chain: FieldPath,
-    name_parts: FieldPath | None = None,
-) -> dict[str, str]:
-    """Tagged dbt column names for the model at relation *chain* (``()`` = parent).
-
-    *name_parts* are the relation YAML names (spine columns use them, not schema paths).
-    """
-    names = name_parts if name_parts is not None else chain
-    cols: dict[str, str] = {}
-
-    def set_all(cat: str) -> None:
-        if _rank(cat) > _rank(cols.get(ALL_COLUMNS)):
-            cols[ALL_COLUMNS] = cat
-
-    for p, cat in paths.items():
-        if not p:
-            set_all(cat)
-            continue
-        if chain and chain[: len(p)] == p:  # tag on this relation or an ancestor array
-            set_all(cat)
-        # Ancestor grain copies: ``{relation names}__{field}``.
-        for i in range(len(chain)):
-            level = chain[: i + 1]
-            if len(p) > len(level) and p[: len(level)] == level:
-                cols.setdefault(path_parts_to_column((*names[: i + 1], *p[len(level) :])), cat)
-        # Ancestor grain / flattened leaf, every container column embedding it, and
-        # (``name__*``) every column flattened out from under it.
-        for i in range(1, len(p) + 1):
-            cols.setdefault(path_parts_to_column(p[:i]), cat)
-        cols.setdefault(path_parts_to_column(p) + "__*", cat)
-        if chain and p[: len(chain)] == chain:
-            rel = p[len(chain) :]
-            for i in range(1, len(rel) + 1):
-                cols.setdefault(path_parts_to_column(rel[:i]), cat)
-            if rel:
-                cols.setdefault(path_parts_to_column(rel) + "__*", cat)
-    return cols
-
-
 def analytics_pii_columns(root: Path) -> dict[str, dict[str, str]]:
     """``silver_<provider>.stg_/silver_<slug>`` → tagged column names, for every pipeline.
 
@@ -416,14 +357,8 @@ def analytics_pii_columns(root: Path) -> dict[str, dict[str, str]]:
         paths = mask_policy(schema, config.classification)
         slug = dbt_model_slug(config.name)
         schema_name = f"silver_{parse_canonical_id(config.name)[0]}"
-        models: list[tuple[str, FieldPath]] = [(slug, ())]
-        names_by_slug: dict[str, FieldPath] = {}
-        for name_parts, chain, _rel in iter_relation_paths(config.dbt.stg.relations):
-            rel_slug = f"{slug}__{'__'.join(name_parts)}"
-            models.append((rel_slug, tuple(chain)))
-            names_by_slug[rel_slug] = tuple(name_parts)
-        for model_slug, chain in models:
-            cols = relation_columns(paths, chain, names_by_slug.get(model_slug))
+        for name_parts, cols in model_pii_columns(paths, config.dbt.stg).items():
+            model_slug = "__".join((slug, *name_parts))
             for prefix in ("stg_", "silver_"):
                 out[f"{schema_name}.{prefix}{model_slug}".lower()] = cols
     return out
@@ -437,23 +372,6 @@ def query_pii_columns(tables: set[str], policy: dict[str, dict[str, str]]) -> di
     cols: dict[str, str] = {}
     for t in sorted(tables):
         for name, cat in policy[t].items():
-            if _rank(cat) > _rank(cols.get(name)):
+            if rank(cat) > rank(cols.get(name)):
                 cols[name] = cat
     return cols
-
-
-def column_category(
-    col: str, cols: dict[str, str], *, trust_meta: bool = True
-) -> str | None:
-    """Category for result column *col* (its original, un-deduplicated name).
-
-    *trust_meta*: the query reads only DET models, so DET meta names hold DET values.
-    """
-    if col in cols:
-        return cols[col]
-    if trust_meta and col in TRUSTED_COLUMNS:
-        return None
-    for key, cat in cols.items():
-        if key.endswith("__*") and col.startswith(key[:-1]):
-            return cat
-    return cols.get(ALL_COLUMNS)

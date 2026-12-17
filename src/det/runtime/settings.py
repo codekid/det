@@ -37,6 +37,7 @@ from det.runtime.lease import (
     resolve_lock_ttl_sec,
 )
 from det.runtime.lease.resolve import parse_lock_backend, parse_lock_mode
+from det.runtime.meta import DEFAULT_HIVE_TIME_FORMAT, parse_hive_time_format
 from det.runtime.pipelines import resolve_project_root
 from det.runtime.secrets import (
     DEFAULT_CACHE_TTL_SEC,
@@ -175,6 +176,8 @@ class DetSettings:
     bq_project: str | None = None
     # Optional prefix for derived datasets ({prefix}_{provider}); unset → "bronze".
     bq_dataset_prefix: str | None = None
+    # Hive partition value encoding for new folders: iso | compact (Windows-safe).
+    hive_time_format: str = DEFAULT_HIVE_TIME_FORMAT
     _secret_cache: _SecretCache = field(default_factory=_SecretCache, compare=False, repr=False)
 
     @classmethod
@@ -264,6 +267,7 @@ class DetSettings:
             lake_override_ops=None,
             bq_project=bq_project,
             bq_dataset_prefix=bq_dataset_prefix,
+            hive_time_format=parse_hive_time_format(environ.get("DET_HIVE_TIME_FORMAT")),
             _secret_cache=cache,
         )
 
@@ -297,6 +301,7 @@ class DetSettings:
         resolve_secret: Any = _MISSING,
         bq_project: Any = _MISSING,
         bq_dataset_prefix: Any = _MISSING,
+        hive_time_format: Any = _MISSING,
     ) -> DetSettings:
         """Return a copy with CLI/embedder flag overrides applied."""
         kwargs: dict[str, Any] = {}
@@ -400,6 +405,10 @@ class DetSettings:
                 None
                 if bq_dataset_prefix is None or not str(bq_dataset_prefix).strip()
                 else str(bq_dataset_prefix).strip()
+            )
+        if hive_time_format is not _MISSING:
+            kwargs["hive_time_format"] = parse_hive_time_format(
+                None if hive_time_format is None else str(hive_time_format)
             )
         return replace(self, **kwargs)
 

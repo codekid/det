@@ -75,17 +75,39 @@ Changing **`wire_version`** in pipeline YAML creates a **new sibling dataset**
 Three partition levels, then payload + manifest:
 
 ```text
-__interval_start_datetime=<UTC compact Z>/
-  __interval_end_datetime=<UTC compact Z>/
-    __extract_run_datetime=<UTC compact Z>/
+__interval_start_datetime=<UTC ISO Z>/
+  __interval_end_datetime=<UTC ISO Z>/
+    __extract_run_datetime=<UTC ISO Z>/
       data/                    # source bytes (files or pages)
       meta/manifest.json       # extract metadata (+ validation after load)
 ```
 
-- Partition values: compact UTC, no `/` or `:` in path segments
-  (e.g. `20260801T000000Z`).
+- Partition values: extended ISO 8601 in UTC with a `Z` suffix
+  (e.g. `2026-08-01T00:00:00Z`), so DuckDB (`read_json` / `read_parquet` with hive
+  partitioning) types the keys as `TIMESTAMP` with no options. A non-zero sub-second
+  part is kept as six fraction digits, so extract-run folders name the exact
+  instant on their rows (`2026-12-17T04:33:16.127293Z`). Intervals are whole
+  seconds and omit the fraction.
+- The `:` in these names rules out Windows lake roots (local or SMB). Object
+  stores and macOS/Linux filesystems accept it. Hadoop-path readers (Spark, Hive)
+  escape `:` as `%3A` in partitions they write and may reject a literal `:` in a
+  path segment; point them at Iceberg bronze or the manifest rather than the raw
+  hive tree.
+- `DET_HIVE_TIME_FORMAT=compact` (default `iso`) writes the basic form instead:
+  `20260801T000000Z`, `20261217T043316.127293Z`. Use it for Windows lake roots.
+  DuckDB then reads the keys as `VARCHAR`; parse with
+  `strptime(k, ['%Y%m%dT%H%M%SZ', '%Y%m%dT%H%M%S.%fZ'])`. DET readers accept both
+  forms, so switching modes does not orphan existing folders, but a re-run in the
+  other mode lands under a second interval folder. Pick one per lake. Lock and
+  receipt file names always use the compact form.
+- JSONL bronze rows carry the same `__*` columns as the hive keys. Hand-written
+  DuckDB queries should pass `hive_partitioning=false` so the typed row values,
+  not the folder values, are read (scaffolded dbt sources already do).
+- Raw↔bronze and bronze↔silver match extract runs on the exact instant. Latest-run
+  picks order by instant, not by name (`…14.5Z` sorts before `…14Z` as text).
 - Re-runs append a **sibling** `__extract_run_datetime=…` folder; they do not
-  overwrite prior runs.
+  overwrite prior runs. Two runs of one interval in the same second get distinct
+  folders.
 - Interval is half-open `[start, end)` in manifest and receipts.
 
 ### Bronze (destination chooses format)
@@ -154,7 +176,6 @@ do **not** require a layout bump.
   manual wipe of the table location.
 - New optional manifest/receipt fields.
 - Bumping **`receipt_version`** only affects `{ops}/runs/` JSON consumers.
-
 ---
 
 ## What **would** bump to layout 3
@@ -170,6 +191,14 @@ Requires a new **`LAKE_LAYOUT`**, changelog entry, and an explicit migration or
 ---
 
 ## Changelog
+
+### ISO hive values with sub-second extract runs — unreleased
+
+- Hive values change from `20260801T000000Z` to `2026-08-01T00:00:00Z`, and
+  `__extract_run_datetime` keeps microseconds (`2026-12-17T04:33:16.127293Z`).
+  Layout stays **2** because no lake predates it in use; re-extract any older dev
+  lake. The basic form stays available as `DET_HIVE_TIME_FORMAT=compact` (Windows)
+  and is accepted as caller input (e.g. MCP arguments).
 
 ### Layout 2 only — published 2026-09-08 (package 0.9.0)
 

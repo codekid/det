@@ -26,7 +26,7 @@ IcebergPartition = RunGrainPartition
 _BQ_COL_OR_META = re.compile(r"^(?:[a-z][a-z0-9_]*|__[a-z][a-z0-9_]*)$")
 
 # Maintain duration fields: Nh / Nd (same family as catch-up lookback).
-_ICEBERG_DURATION = re.compile(r"^(\d+)([HhDd])$")
+_DURATION = re.compile(r"^(\d+)([HhDd])$")
 
 
 def _require_bq_col_or_meta(name: str, *, where: str) -> str:
@@ -38,13 +38,13 @@ def _require_bq_col_or_meta(name: str, *, where: str) -> str:
     return text
 
 
-def _require_iceberg_duration(value: str | None, *, where: str) -> str | None:
+def require_duration(value: str | None, *, where: str) -> str | None:
     if value is None:
         return None
     text = str(value).strip()
     if not text:
         return None
-    match = _ICEBERG_DURATION.fullmatch(text)
+    match = _DURATION.fullmatch(text)
     if not match:
         raise ValueError(f"{where} must look like '48h' or '7d', got {value!r}")
     if int(match.group(1)) < 1:
@@ -73,7 +73,7 @@ class IcebergMaintainConfig(BaseModel):
             return None
         if isinstance(v, str) and not v.strip():
             return None
-        return _require_iceberg_duration(
+        return require_duration(
             v, where=f"destination.iceberg.maintain.{info.field_name}"
         )
 

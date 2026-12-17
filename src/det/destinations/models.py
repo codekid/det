@@ -227,9 +227,9 @@ def hive_partition_dir(
     """
     Hive-style partition path for one landed run:
 
-        __interval_start_datetime=20260801T000000Z/
-          __interval_end_datetime=20260802T000000Z/
-            __extract_run_datetime=20260806T231344Z/
+        __interval_start_datetime=2026-08-01T00:00:00Z/
+          __interval_end_datetime=2026-08-02T00:00:00Z/
+            __extract_run_datetime=2026-08-06T23:13:44.200000Z/
               data.jsonl
     """
     return (

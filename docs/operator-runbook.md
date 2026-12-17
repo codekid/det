@@ -43,9 +43,20 @@ values, and keys are shown as sent. The rest follows the pipeline YAML
 
 Choosing the tier is a human decision; changes to `configs/pipelines/` deserve code
 review (e.g. `CODEOWNERS`). `regimes: [gdpr]` makes `det check` require a
-`data_subject: true` field so a person's rows can be located later. Raw retention
-and erasure for GDPR pipelines are proposed in
+`data_subject: true` field so a person's rows can be located later, and
+`retention.raw` (`Nh` / `Nd`, warned at 30d or more): how long raw files are kept
+after the extract run is in bronze. DET does not expire raw yet; the setting is
+declared now so raw expiry can rely on it. Raw expiry and erasure are proposed in
 [gdpr-retention-erasure.md](gdpr-retention-erasure.md) (not implemented).
+
+`det scaffold-dbt` copies both into `_silver__models.yml` for dbt and catalog
+tooling: model `config.meta.det_classification` (`tier`, `regimes`) and, on every
+tagged output column (flattened, coalesced, renamed, relation children),
+`config.meta.det_pii` (`category`, plus `data_subject: true` where tagged). The
+bronze table in `sources.yml` gets the same: a column holding tagged nested fields
+(`customer.id`) lists them under `det_pii.fields`. Existing entries only pick it up
+with `--force`. MCP `query_analytics` uses the same
+column mapping, so stg `rename` / `coalesce` outputs of a tagged field are masked too.
 
 `det sample -p … [--layer bronze]` prints rows **unmasked** for a
 person. It needs an interactive terminal and the pipeline id typed back, and the

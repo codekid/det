@@ -78,6 +78,7 @@ from det.scaffold.dbt_yaml import (  # noqa: F401
     _yaml_block,
 )
 from det.scaffold.flatten import iter_relation_paths
+from det.scaffold.pii_columns import bronze_pii_meta, model_pii_columns, pii_column_meta
 from det.scaffold.relation_load import (
     relation_dedupe_key,
     relation_delete_key,
@@ -85,7 +86,7 @@ from det.scaffold.relation_load import (
 )
 from det.scaffold.view_warn import emit_view_size_warnings
 from det.validation.jsonschema_validator import load_json_schema
-from det.validation.pii import suggested_paths
+from det.validation.pii import data_subject_fields, pii_paths, suggested_paths
 
 logger = get_logger(__name__)
 
@@ -239,6 +240,16 @@ def scaffold_dbt(
     silver_descs = post_stg_description_map(schema_descs, stg_cfg)
     props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
     columns = stg_columns_from_schema(schema, stg_cfg, unique_key=silver.unique_key)
+    parent_keys = {
+        tuple(parts): default_parent_key(schema, silver, rel.parent_key)
+        for parts, _chain, rel in iter_relation_paths(stg_cfg.relations)
+    }
+    pii_tags = model_pii_columns(pii_paths(schema), stg_cfg, parent_keys=parent_keys)
+    pii_subjects = model_pii_columns(
+        dict.fromkeys(data_subject_fields(schema), "data_subject"),
+        stg_cfg,
+        parent_keys=parent_keys,
+    )
     columns_struct = format_read_json_columns(widen_read_json_columns(schema, stg_cfg))
 
     models_dir = (dbt_models_dir or (root / "dbt" / "models" / "silver")).resolve()
@@ -288,6 +299,8 @@ def scaffold_dbt(
         column_descriptions=schema_descs,
         schema_properties=props,
         bronze_source=config.destination.type,
+        classification=config.classification,
+        pii_columns=bronze_pii_meta(schema),
     )
     _merge_silver_models_yml(
         models_dir / "_silver__models.yml",
@@ -300,6 +313,10 @@ def scaffold_dbt(
         model_description=root_desc,
         column_descriptions=silver_descs,
         docs=docs_cfg,
+        classification=config.classification,
+        pii_columns=pii_column_meta(
+            (c["name"] for c in columns), pii_tags[()], pii_subjects[()]
+        ),
     )
 
     for name_parts_t, path_chain_t, rel in iter_relation_paths(stg_cfg.relations):
@@ -415,6 +432,12 @@ def scaffold_dbt(
             model_description=root_desc,
             column_descriptions=silver_descs,
             docs=docs_cfg,
+            classification=config.classification,
+            pii_columns=pii_column_meta(
+                (c["name"] for c in rel_columns),
+                pii_tags[name_parts_t],
+                pii_subjects[name_parts_t],
+            ),
         )
 
     _write_slo_seed(root, dry_run=dry_run, actions=actions)

@@ -18,7 +18,12 @@ from det.runtime.ids import sql_names_for_config
 from det.runtime.lake import LakeRef
 from det.runtime.lease import assert_lease_held, pipeline_lease, resolve_lease_options
 from det.runtime.lease.dataset_lock import assert_dataset_lock_held, dataset_shared_lock
-from det.runtime.meta import from_partition_value, identity_iso, resolve_interval
+from det.runtime.meta import (
+    from_partition_value,
+    identity_iso,
+    partition_sort_key,
+    resolve_interval,
+)
 from det.runtime.settings import DetSettings, use_settings
 
 logger = get_logger(__name__)
@@ -247,34 +252,37 @@ class BronzePruner:
         end_prefix = "__interval_end_datetime="
         run_prefix = "__extract_run_datetime="
 
-        for start_dir in sorted(p for p in root.iterdir() if p.is_dir()):
-            if not start_dir.name.startswith(start_prefix):
+        # Keyed by decoded instants: one interval may sit under both hive time formats.
+        by_interval: dict[tuple[str, str], list[LakeRef]] = {}
+        for start_dir in root.iterdir():
+            if not start_dir.is_dir() or not start_dir.name.startswith(start_prefix):
                 continue
             start_iso = from_partition_value(start_dir.name[len(start_prefix) :])
             if not (window_start <= start_iso < window_end):
                 continue
-            for end_dir in sorted(p for p in start_dir.iterdir() if p.is_dir()):
-                if not end_dir.name.startswith(end_prefix):
+            for end_dir in start_dir.iterdir():
+                if not end_dir.is_dir() or not end_dir.name.startswith(end_prefix):
                     continue
                 end_iso = from_partition_value(end_dir.name[len(end_prefix) :])
-                runs = sorted(
-                    (p for p in end_dir.iterdir() if p.is_dir() and p.name.startswith(run_prefix)),
-                    key=lambda p: p.name,
+                by_interval.setdefault((start_iso, end_iso), []).extend(
+                    p for p in end_dir.iterdir() if p.is_dir() and p.name.startswith(run_prefix)
                 )
-                refs = [
-                    BronzeRunRef(
-                        interval_start=start_iso,
-                        interval_end=end_iso,
-                        extract_run_datetime=from_partition_value(p.name[len(run_prefix) :]),
-                        path=p,
-                    )
-                    for p in runs
-                ]
-                if len(refs) <= keep:
-                    to_keep.extend(refs)
-                    continue
-                to_keep.extend(refs[-keep:])
-                to_remove.extend(refs[:-keep])
+
+        for (start_iso, end_iso), run_dirs in sorted(by_interval.items()):
+            refs = [
+                BronzeRunRef(
+                    interval_start=start_iso,
+                    interval_end=end_iso,
+                    extract_run_datetime=from_partition_value(p.name[len(run_prefix) :]),
+                    path=p,
+                )
+                for p in sorted(run_dirs, key=lambda p: partition_sort_key(p.name))
+            ]
+            if len(refs) <= keep:
+                to_keep.extend(refs)
+                continue
+            to_keep.extend(refs[-keep:])
+            to_remove.extend(refs[:-keep])
 
         return PrunePlan(keep=keep, to_remove=to_remove, to_keep=to_keep)
 

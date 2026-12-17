@@ -93,8 +93,13 @@ def default_lock_owner(env: Mapping[str, str] | None = None) -> str:
     return f"pid:{os.getpid()}"
 
 
+def _lock_key(value: str) -> str:
+    # One encoding for every process on a lake, whatever DET_HIVE_TIME_FORMAT says.
+    return to_partition_value(value, style="compact")
+
+
 def lock_id(pipeline: str, interval_start: str, interval_end: str) -> str:
-    return f"{pipeline}/{to_partition_value(interval_start)}_{to_partition_value(interval_end)}"
+    return f"{pipeline}/{_lock_key(interval_start)}_{_lock_key(interval_end)}"
 
 
 def lock_path(
@@ -103,8 +108,8 @@ def lock_path(
     interval_start: str,
     interval_end: str,
 ) -> LakeRef:
-    start_k = to_partition_value(interval_start)
-    end_k = to_partition_value(interval_end)
+    start_k = _lock_key(interval_start)
+    end_k = _lock_key(interval_end)
     return lake / "locks" / pipeline / f"{start_k}_{end_k}.json"
 
 

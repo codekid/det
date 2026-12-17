@@ -72,12 +72,12 @@ def test_incomplete_prefix_and_tmp_are_not_committed(tmp_path: Path):
 def test_committed_extract_run_dirs_skips_orphans(tmp_path: Path):
     """Latest/list committed runs ignore incomplete sibling prefixes."""
     interval_end = tmp_path / "interval_end"
-    orphan = interval_end / "__extract_run_datetime=20990101T000000Z"
+    orphan = interval_end / "__extract_run_datetime=2099-01-01T00:00:00Z"
     (orphan / "data").mkdir(parents=True)
     (orphan / "data" / "orphan.bin").write_bytes(b"x")
     assert not is_committed_raw_dir(orphan)
 
-    committed = interval_end / "__extract_run_datetime=20260806T120000Z"
+    committed = interval_end / "__extract_run_datetime=2026-08-06T12:00:00Z"
     write_manifest(
         committed,
         {"extract_run_datetime": "2026-08-06T12:00:00+00:00"},

@@ -202,6 +202,44 @@ def test_diff_partitions_duckdb(tmp_path: Path):
     assert diff["only_raw"][0]["extract_run_datetime"].startswith("2026-08-06T11:00:00")
 
 
+def test_diff_partitions_iceberg_pairs_microsecond_runs(tmp_path: Path):
+    pytest.importorskip("pyiceberg")
+    pytest.importorskip("pyarrow")
+
+    _write_pipeline(tmp_path, destination={"type": "iceberg", "path": str(tmp_path / "lake")})
+    config = load_pipeline_config(
+        tmp_path / "configs" / "pipelines" / "example_api" / "events.yaml"
+    )
+    start, end = "2026-08-06T00:00:00+00:00", "2026-08-07T00:00:00+00:00"
+    loaded = "2026-08-06T10:00:00.250487+00:00"
+    same_second = "2026-08-06T10:00:00.750000+00:00"
+    raw = tmp_path / "lake" / "raw" / "example_api" / "events_v1"
+    _mk_hive_run(raw, start=start, end=end, run=loaded)
+    _mk_hive_run(raw, start=start, end=end, run=same_second)
+    write_iceberg_table(
+        [
+            {
+                "id": 1,
+                "__row_hash": "a",
+                "__filename": "x.json",
+                "__extract_run_datetime": loaded,
+                "__bronze_loaded_at": "2026-08-06T10:00:01+00:00",
+                "__interval_start_datetime": start,
+                "__interval_end_datetime": end,
+                "__data_interval_date": "2026-08-06",
+            }
+        ],
+        lake=lake_root(config.destination, tmp_path),
+        table_location=bronze_dataset_dir(config, tmp_path),
+        namespace="bronze_example_api",
+        table="events_v1",
+        json_schema={"type": "object", "properties": {"id": {"type": "integer"}}},
+    )
+    diff = diff_partitions("example_api.events", root=tmp_path)
+    assert (diff["both_count"], diff["only_raw_count"], diff["only_bronze_count"]) == (1, 1, 0)
+    assert diff["only_raw"][0]["extract_run_datetime"] == same_second
+
+
 def test_sample_raw_and_validate(tmp_path: Path):
     _write_pipeline(tmp_path)
     start, end = "2026-08-06T00:00:00+00:00", "2026-08-07T00:00:00+00:00"

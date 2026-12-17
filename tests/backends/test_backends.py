@@ -76,8 +76,8 @@ def _records():
 
 def test_thin_and_det_write_comparable_jsonl(tmp_path: Path):
     records = _records()
-    partition_thin = tmp_path / "thin" / "__interval_start_datetime=20260806T000000Z"
-    partition_det = tmp_path / "det" / "__interval_start_datetime=20260806T000000Z"
+    partition_thin = tmp_path / "thin" / "__interval_start_datetime=2026-08-06T00:00:00Z"
+    partition_det = tmp_path / "det" / "__interval_start_datetime=2026-08-06T00:00:00Z"
 
     cfg_thin = _config(tmp_path, "thin")
     cfg_det = _config(tmp_path, "det")
@@ -123,7 +123,7 @@ def test_no_backend_lets_dlt_manage_state_or_unnest(tmp_path: Path):
         ("det", DetBackend()),
     ):
         config = _config(tmp_path, library)
-        partition = tmp_path / library / "__interval_start_datetime=20260806T000000Z"
+        partition = tmp_path / library / "__interval_start_datetime=2026-08-06T00:00:00Z"
         backend.write(
             _records(),
             config=config,
