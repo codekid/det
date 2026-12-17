@@ -20,6 +20,7 @@ from det.plugins import load_plugins
 from det.runtime.approval import require_approvals_enabled
 from det.runtime.config import (
     ClassificationConfig,
+    PipelineConfig,
     load_pipeline,
     load_pipeline_config,
     resolve_path,
@@ -56,6 +57,8 @@ from det.validation.pii import data_subject_paths, pii_paths, suggested_paths, u
 Severity = Literal["error", "warning"]
 
 # Keys whose value in YAML is a credential, not a name (auth_env stays legal).
+# GDPR erasure deadline is one month.
+_GDPR_RAW_RETENTION_MAX_HOURS = 30 * 24
 _CREDENTIAL_KEY_NAMES = frozenset(
     {"token", "password", "secret", "api_key", "apikey", "client_secret", "dsn"}
 )
@@ -108,6 +111,7 @@ def check_pipeline_config(
         return findings
 
     pipeline_id = config.name
+    findings.extend(_retention_findings(config, pipeline_id, _rel(config_path, root)))
     schema_path = resolve_path(root, config.schema_path)
     if not schema_path.is_file():
         findings.append(
@@ -222,6 +226,44 @@ def check_pipeline_config(
             )
 
     return findings
+
+
+def _retention_findings(config: PipelineConfig, pipeline_id: str, rel: str) -> list[Finding]:
+    """gdpr pipelines keep raw only until it is loaded (erasure can then skip raw)."""
+    if config.classification is None or "gdpr" not in config.classification.regimes:
+        return []
+    if config.retention is None:
+        return [
+            Finding(
+                severity="error",
+                code="retention_required",
+                pipeline=pipeline_id,
+                path=rel,
+                detail=(
+                    "gdpr pipeline needs retention.raw (e.g. retention: {raw: 14d}) so raw "
+                    "files expire after loading instead of holding personal data indefinitely"
+                ),
+            )
+        ]
+    if _duration_hours(config.retention.raw) >= _GDPR_RAW_RETENTION_MAX_HOURS:
+        return [
+            Finding(
+                severity="warning",
+                code="retention_too_long",
+                pipeline=pipeline_id,
+                path=rel,
+                detail=(
+                    f"retention.raw {config.retention.raw} is at least the one-month GDPR "
+                    "erasure deadline; keep it well under 30d"
+                ),
+            )
+        ]
+    return []
+
+
+def _duration_hours(text: str) -> int:
+    n, unit = int(text[:-1]), text[-1].lower()
+    return n * 24 if unit == "d" else n
 
 
 def _pii_findings(

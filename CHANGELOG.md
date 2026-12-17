@@ -19,6 +19,10 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   `meta.det_classification` and per-column `det_pii`; a column holding tagged nested
   fields lists them under `det_pii.fields` (relative path → tag). Existing entries
   need `--force`.
+- Pipeline YAML `retention: {raw: <Nh|Nd>}` (closed). `det check`:
+  `retention_required` (error) on `regimes: [gdpr]` pipelines without it,
+  `retention_too_long` (warning) at 30d or more. Declared only: raw expiry is not
+  enforced yet. **Existing gdpr pipelines fail `det check` until they set it.**
 
 ### Changed
 

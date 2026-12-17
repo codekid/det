@@ -8,8 +8,8 @@ import yaml
 
 from det.errors import DetContractError
 from det.mcp.generate import schema_from_sample_dry_run
-from det.runtime.check import _pii_findings
-from det.runtime.config import ClassificationConfig, load_pipeline_config
+from det.runtime.check import _pii_findings, _retention_findings
+from det.runtime.config import ClassificationConfig, RetentionConfig, load_pipeline_config
 from det.scaffold.dbt import scaffold_dbt
 from det.validation.pii import (
     pii_paths,
@@ -115,6 +115,29 @@ def test_classification_is_a_closed_set():
         ClassificationConfig(tier="confidential", regimes=["gdpr", "gdpr"])
     with pytest.raises(ValueError, match="imply personal data"):
         ClassificationConfig(tier="public", regimes=["gdpr"])
+
+
+def test_retention_config_and_gdpr_check(project_root: Path):
+    assert RetentionConfig(raw=" 14d ").raw == "14d"
+    for bad in ("", "14", "2w", "0d", "14 days"):
+        with pytest.raises(ValueError, match="retention.raw"):
+            RetentionConfig(raw=bad)
+    with pytest.raises(ValueError):
+        RetentionConfig(raw="14d", bronze="30d")  # type: ignore[call-arg]
+
+    config = load_pipeline_config(project_root / "configs/pipelines/example_api/orders.yaml")
+
+    def codes(retention: RetentionConfig | None, regimes: list[str]) -> list[str]:
+        cls = ClassificationConfig(tier="confidential", regimes=regimes)  # type: ignore[arg-type]
+        cfg = config.model_copy(update={"retention": retention, "classification": cls})
+        return [f.code for f in _retention_findings(cfg, "p", "p.yaml")]
+
+    assert codes(None, ["gdpr"]) == ["retention_required"]
+    assert codes(None, []) == []
+    assert codes(RetentionConfig(raw="14d"), ["gdpr"]) == []
+    assert codes(RetentionConfig(raw="719h"), ["gdpr"]) == []
+    assert codes(RetentionConfig(raw="30d"), ["gdpr"]) == ["retention_too_long"]
+    assert codes(RetentionConfig(raw="720h"), ["gdpr"]) == ["retention_too_long"]
 
 
 def test_tags_masking_cannot_follow_are_check_errors():

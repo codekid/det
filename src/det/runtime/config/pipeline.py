@@ -14,7 +14,7 @@ from pydantic import (
 )
 
 from det.runtime.config.dbt import DbtConfig
-from det.runtime.config.destination import DestinationConfig, MedallionConfig
+from det.runtime.config.destination import DestinationConfig, MedallionConfig, require_duration
 from det.runtime.config.lease import LeaseConfig
 from det.runtime.config.source import (
     IngestionConfig,
@@ -51,6 +51,23 @@ class ClassificationConfig(BaseModel):
         return self
 
 
+class RetentionConfig(BaseModel):
+    """How long DET keeps each layer (``Nh`` / ``Nd``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Raw data files, counted from the extract run landing in bronze.
+    raw: str
+
+    @field_validator("raw", mode="before")
+    @classmethod
+    def _duration(cls, v: Any) -> str:
+        text = require_duration(v, where="retention.raw")
+        if text is None:
+            raise ValueError("retention.raw must look like '48h' or '7d'")
+        return text
+
+
 class PipelineConfig(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
@@ -69,6 +86,8 @@ class PipelineConfig(BaseModel):
     slo: SloConfig | None = None
     # Omit → unclassified: MCP shows value shapes only (default-deny).
     classification: ClassificationConfig | None = None
+    # Omit → raw kept indefinitely. Required by ``det check`` for gdpr pipelines.
+    retention: RetentionConfig | None = None
     # Rejected if set: lake ids are always ``{name}_v{wire_version}``. Use
     # ``wire_version`` (and ``det migrate``) for cutovers.
     dataset: str | None = None
