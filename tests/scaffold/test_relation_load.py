@@ -166,6 +166,7 @@ def test_scaffold_parent_replace_and_full_refresh(tmp_path: Path, project_root: 
     assert 'det_relation_path_chain=["line_items"]' in sil_li
     # parent_replace always delete+insert (delete_key is not row-unique)
     assert "incremental_strategy='delete+insert'" in sil_li
+    assert "on_schema_change='append_new_columns'" in sil_li
     assert "'merge' if target.name == 'bigquery'" not in sil_li
     assert "partition_by=" in sil_li
     assert "line_items__sku" in sil_li

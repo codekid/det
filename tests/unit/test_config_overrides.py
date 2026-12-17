@@ -224,6 +224,7 @@ def test_in_tree_storm_events_silver_is_incremental(project_root):
     assert 'unique_key=["__row_hash"]' in silver
     assert "delete+insert" in silver
     assert "incremental_strategy=" in silver
+    assert "on_schema_change='append_new_columns'" in silver
     macro = (project_root / "dbt/macros/det_silver_incremental_filter.sql").read_text(
         encoding="utf-8"
     )

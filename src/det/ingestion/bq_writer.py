@@ -28,6 +28,7 @@ from det.runtime.ids import medallion_prefix, parse_canonical_id
 from det.runtime.lease import LeaseFencedError
 from det.runtime.schema_shapes import allowed_types, is_array_prop, is_object_prop
 from det.runtime.settings import DetSettings, get_active_settings
+from det.runtime.sql_types import incompatible_column_error
 
 logger = get_logger(__name__)
 
@@ -311,6 +312,45 @@ def bq_schema_from_json_schema(
     return fields
 
 
+# Live tables report legacy SQL type names.
+_BQ_TYPE_ALIASES = {"INTEGER": "INT64", "FLOAT": "FLOAT64", "BOOLEAN": "BOOL"}
+
+
+def _bq_type_family(name: str) -> str:
+    upper = str(name).upper()
+    return _BQ_TYPE_ALIASES.get(upper, upper)
+
+
+def _reconcile_bq_schema(client: Any, table_id: str, expected: list[Any]) -> list[Any]:
+    """
+    Add expected columns the live table lacks; refuse type changes.
+
+    Returns the live schema for the load job: a load whose schema omits a live
+    column is rejected, so extra live columns stay in it and load as NULL.
+    """
+    live = client.get_table(table_id)
+    by_name = {field.name: field for field in live.schema}
+    added: list[Any] = []
+    for field in expected:
+        current = by_name.get(field.name)
+        if current is None:
+            added.append(field)
+            continue
+        if _bq_type_family(current.field_type) != _bq_type_family(field.field_type):
+            raise incompatible_column_error(
+                sql_schema=table_id.rsplit(".", 1)[0],
+                table=table_id.rsplit(".", 1)[1],
+                column=field.name,
+                live_type=current.field_type,
+                expected_type=field.field_type,
+                kind="bigquery",
+            )
+    if added:
+        live.schema = [*live.schema, *added]
+        live = client.update_table(live, ["schema"])
+    return list(live.schema)
+
+
 def _jsonable_cell(value: Any) -> Any:
     if isinstance(value, (dict, list)):
         return value
@@ -451,13 +491,14 @@ def write_to_bigquery(
             ensure_held()
 
     _fence()
+    load_schema = _reconcile_bq_schema(client, table_id, schema_fields)
     client.query(delete_sql, job_config=job_config).result()
 
     total = 0
     nested_fields = _nested_json_fields(json_schema)
     load_config = bigquery.LoadJobConfig(
         source_format=bigquery.SourceFormat.NEWLINE_DELIMITED_JSON,
-        schema=schema_fields,
+        schema=load_schema,
         write_disposition=bigquery.WriteDisposition.WRITE_APPEND,
         ignore_unknown_values=False,
     )

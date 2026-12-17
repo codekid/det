@@ -221,6 +221,12 @@ def incompatible_column_error(
             f"{live_type}, expected {expected_type}. Drop the bronze Iceberg table "
             f"(not raw) and reload."
         )
+    if kind == "bigquery":
+        return ValueError(
+            f"bronze BigQuery table {sql_schema}.{table} column {column} has type "
+            f"{live_type}, expected {expected_type}. Drop the bronze BigQuery table "
+            f"(not raw) and reload."
+        )
     return ValueError(
         f"bronze SQL table {sql_schema}.{table} column {column} has type "
         f"{live_type}, expected {expected_type}. Drop the bronze SQL table "

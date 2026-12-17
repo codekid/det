@@ -5,6 +5,7 @@
 {%- if silver.materialized == "incremental" %}
         unique_key={{ silver.unique_key | tojson }},
         incremental_strategy='merge' if target.name == 'bigquery' else '{{ silver.incremental_strategy }}',
+        on_schema_change='append_new_columns',
         tags=["det_catchup"],
 {%- endif %}
 {%- if silver.bigquery and silver.bigquery.has_layout() %}

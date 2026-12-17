@@ -26,6 +26,15 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ### Changed
 
+- Scaffolded incremental silver models (parent and relation) set
+  `on_schema_change='append_new_columns'`: a column added to the model is added to
+  the silver table on the next incremental run, and a column dropped from the model
+  stays in the table with its history (NULL on new rows) instead of failing the run.
+  Drop it deliberately with `--full-refresh` or `ALTER TABLE`. Re-scaffold with
+  `--force` to pick it up.
+- BigQuery bronze loads reconcile with the live table like SQL and Iceberg bronze:
+  missing columns are added, a type change is refused, and live columns the schema
+  no longer has stay (loaded as NULL).
 - Requires `dbt-core>=1.10` (was `>=1.9`): scaffolded YAML puts column meta under
   `config:`, which dbt 1.9 does not accept.
 - `[iceberg]` extra requires `pyiceberg>=0.12` (was `>=0.8`). 0.12 checks concurrent
