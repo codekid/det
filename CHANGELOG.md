@@ -20,6 +20,11 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   fields lists them under `det_pii.fields` (relative path → tag). Existing entries
   need `--force`.
 
+### Changed
+
+- Requires `dbt-core>=1.10` (was `>=1.9`): scaffolded YAML puts column meta under
+  `config:`, which dbt 1.9 does not accept.
+
 ### Fixed
 
 - MCP `query_analytics` masked tagged fields under their flatten names only; a
