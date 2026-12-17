@@ -59,8 +59,8 @@ def run_dict(
 
 
 def _sql_run_key_iso(value: object) -> str:
-    """Normalize a SQL datetime to second-precision ISO."""
-    return to_second_iso(value)
+    """Normalize a SQL datetime to ISO UTC at the row's precision (silver keeps it too)."""
+    return identity_iso(value)
 
 
 def _parse_hive_key(dirname: str, prefix: str) -> str | None:

@@ -43,6 +43,12 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   `raw_without_bronze` and `bronze_without_raw` (and suggested a re-load): raw
   hive keys were second-precision while Iceberg bronze keeps microseconds. Runs
   now pair exactly, falling back to the whole second for legacy folders.
+- Silver catch-up (`diff_bronze_silver`) reported runs that silver already covered
+  as holes whenever the extract run had sub-second precision (every real run):
+  DuckDB/Postgres bronze listings rounded run keys to whole seconds and JSONL
+  listings read second-precision folder names, while silver keeps the exact
+  instant. SQL listings now keep the row's precision; JSONL is fixed for runs
+  written with sub-second folders.
 - `approval_argv_mismatch` now prints the approved argv and the argv the command
   needs, so a hand-written `det approve --argv-json` can be corrected in one step.
 

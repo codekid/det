@@ -222,10 +222,9 @@ def test_list_bronze_runs_duckdb(tmp_path: Path) -> None:
     listed, note = list_bronze_runs(config, root=root, limit=10)
     assert note is None
     assert len(listed) == 2
-    assert listed[0]["interval_start"] == "2026-08-06T00:00:00+00:00"
-    assert listed[0]["interval_end"] == "2026-08-07T00:00:00+00:00"
-    assert listed[0]["extract_run_datetime"] == "2026-08-06T12:00:00+00:00"
-    assert "." not in listed[0]["extract_run_datetime"].split("+")[0]
+    assert listed[0]["interval_start"] == "2026-08-06T00:00:00.123456+00:00"
+    assert listed[0]["interval_end"] == "2026-08-07T00:00:00.999000+00:00"
+    assert listed[0]["extract_run_datetime"] == "2026-08-06T12:00:00.654321+00:00"
     windowed, _ = list_bronze_runs(
         config,
         root=root,
