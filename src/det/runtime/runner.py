@@ -36,7 +36,6 @@ from det.runtime.manifest import (
 )
 from det.runtime.manifest_types import ManifestPayload
 from det.runtime.meta import (
-    data_interval_date,
     format_extract_run_datetime,
     partition_sort_key,
     partition_value_variants,
@@ -94,7 +93,6 @@ class RunResult:
     pipeline: str
     partition_dir: Path | LakeRef
     rows: int
-    data_interval_date: str
     raw_dir: LakePath | None = None
     extract_run_datetime: str | None = None
 
@@ -432,7 +430,6 @@ class PipelineRunner:
             pipeline=config.name,
             partition_dir=landed.partition_dir,
             rows=landed.rows,
-            data_interval_date=data_interval_date(start_iso),
             raw_dir=raw_dir,
             extract_run_datetime=extract_ts,
         )

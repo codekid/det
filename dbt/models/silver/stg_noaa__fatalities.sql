@@ -20,7 +20,6 @@ select
 {{ det_as_string('fatality_type') }} as fatality_type,
 __row_hash,
 __bronze_loaded_at,
-__data_interval_date,
 __extract_run_datetime,
 __filename,
 __interval_end_datetime,

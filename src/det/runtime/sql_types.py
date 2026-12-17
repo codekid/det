@@ -14,7 +14,6 @@ _META_ORDER = (
     "__bronze_loaded_at",
     "__interval_start_datetime",
     "__interval_end_datetime",
-    "__data_interval_date",
 )
 
 META_SQL_TYPES: dict[Dialect, dict[str, str]] = {
@@ -25,7 +24,6 @@ META_SQL_TYPES: dict[Dialect, dict[str, str]] = {
         "__bronze_loaded_at": "TIMESTAMP",
         "__interval_start_datetime": "TIMESTAMP",
         "__interval_end_datetime": "TIMESTAMP",
-        "__data_interval_date": "DATE",
     },
     "postgres": {
         "__row_hash": "TEXT",
@@ -34,7 +32,6 @@ META_SQL_TYPES: dict[Dialect, dict[str, str]] = {
         "__bronze_loaded_at": "TIMESTAMPTZ",
         "__interval_start_datetime": "TIMESTAMPTZ",
         "__interval_end_datetime": "TIMESTAMPTZ",
-        "__data_interval_date": "DATE",
     },
 }
 
@@ -50,7 +47,6 @@ ICEBERG_META_TYPES: dict[str, str] = {
     "__bronze_loaded_at": "TIMESTAMPTZ",
     "__interval_start_datetime": "TIMESTAMPTZ",
     "__interval_end_datetime": "TIMESTAMPTZ",
-    "__data_interval_date": "DATE",
 }
 
 _TYPE_ALIASES = {

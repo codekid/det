@@ -45,8 +45,6 @@ sources:
           - not_null
         - name: __bronze_loaded_at
           description: When the row was written to bronze (UTC).
-        - name: __data_interval_date
-          description: Calendar date of the interval start.
         - name: __extract_run_datetime
           description: Extract run timestamp (UTC).
         - name: __filename
@@ -100,8 +98,6 @@ sources:
           - not_null
         - name: __bronze_loaded_at
           description: When the row was written to bronze (UTC).
-        - name: __data_interval_date
-          description: Calendar date of the interval start.
         - name: __extract_run_datetime
           description: Extract run timestamp (UTC).
         - name: __filename
@@ -242,8 +238,6 @@ sources:
           - not_null
         - name: __bronze_loaded_at
           description: When the row was written to bronze (UTC).
-        - name: __data_interval_date
-          description: Calendar date of the interval start.
         - name: __extract_run_datetime
           description: Extract run timestamp (UTC).
         - name: __filename
@@ -290,8 +284,6 @@ sources:
           - not_null
         - name: __bronze_loaded_at
           description: When the row was written to bronze (UTC).
-        - name: __data_interval_date
-          description: Calendar date of the interval start.
         - name: __extract_run_datetime
           description: Extract run timestamp (UTC).
         - name: __filename
@@ -340,8 +332,6 @@ sources:
           - not_null
         - name: __bronze_loaded_at
           description: When the row was written to bronze (UTC).
-        - name: __data_interval_date
-          description: Calendar date of the interval start.
         - name: __extract_run_datetime
           description: Extract run timestamp (UTC).
         - name: __filename
@@ -365,7 +355,7 @@ sources:
         description: DET bronze openlibrary.subjects_v1
         meta:
           formatter: "{% if target.name != 'bigquery' %}template{% endif %}"
-          external_location: "{% if target.name != 'bigquery' %}read_json('{{ env_var('DET_LAKE_PATH_BRONZE', env_var('DET_LAKE_PATH', '../data/lake') ~ '/bronze') }}/openlibrary/subjects_v1/**/data.jsonl', columns={'key': 'VARCHAR', 'subject_key': 'VARCHAR', 'title': 'VARCHAR', 'edition_count': 'BIGINT', 'cover_id': 'BIGINT', 'cover_edition_key': 'VARCHAR', 'first_publish_year': 'BIGINT', 'has_fulltext': 'BOOLEAN', 'public_scan': 'BOOLEAN', 'printdisabled': 'BOOLEAN', 'ia': 'VARCHAR', 'lending_edition': 'VARCHAR', 'lending_identifier': 'VARCHAR', 'authors': 'JSON', 'subject': 'JSON', 'ia_collection': 'JSON', 'availability': 'JSON', '__row_hash': 'VARCHAR', '__filename': 'VARCHAR', '__extract_run_datetime': 'TIMESTAMP', '__bronze_loaded_at': 'TIMESTAMP', '__interval_start_datetime': 'TIMESTAMP', '__interval_end_datetime': 'TIMESTAMP', '__data_interval_date': 'DATE'}, union_by_name=true, hive_partitioning=false){% endif %}"
+          external_location: "{% if target.name != 'bigquery' %}read_json('{{ env_var('DET_LAKE_PATH_BRONZE', env_var('DET_LAKE_PATH', '../data/lake') ~ '/bronze') }}/openlibrary/subjects_v1/**/data.jsonl', columns={'key': 'VARCHAR', 'subject_key': 'VARCHAR', 'title': 'VARCHAR', 'edition_count': 'BIGINT', 'cover_id': 'BIGINT', 'cover_edition_key': 'VARCHAR', 'first_publish_year': 'BIGINT', 'has_fulltext': 'BOOLEAN', 'public_scan': 'BOOLEAN', 'printdisabled': 'BOOLEAN', 'ia': 'VARCHAR', 'lending_edition': 'VARCHAR', 'lending_identifier': 'VARCHAR', 'authors': 'JSON', 'subject': 'JSON', 'ia_collection': 'JSON', 'availability': 'JSON', '__row_hash': 'VARCHAR', '__filename': 'VARCHAR', '__extract_run_datetime': 'TIMESTAMP', '__bronze_loaded_at': 'TIMESTAMP', '__interval_start_datetime': 'TIMESTAMP', '__interval_end_datetime': 'TIMESTAMP'}, union_by_name=true, hive_partitioning=false){% endif %}"
           det_classification:
             tier: public
         columns:
@@ -396,8 +386,6 @@ sources:
           - not_null
         - name: __bronze_loaded_at
           description: When the row was written to bronze (UTC).
-        - name: __data_interval_date
-          description: Calendar date of the interval start.
         - name: __extract_run_datetime
           description: Extract run timestamp (UTC).
         - name: __filename

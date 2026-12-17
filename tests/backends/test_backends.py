@@ -69,7 +69,6 @@ def _records():
             "__extract_run_datetime": "2026-08-06T15:04:05.123456+00:00",
             "__interval_start_datetime": "2026-08-06T00:00:00+00:00",
             "__interval_end_datetime": "2026-08-07T00:00:00+00:00",
-            "__data_interval_date": "2026-08-06",
         }
     ]
 
@@ -107,7 +106,6 @@ def test_thin_and_det_write_comparable_jsonl(tmp_path: Path):
     ]
     assert len(thin_rows) == len(det_rows) == 1
     assert thin_rows[0]["event_id"] == det_rows[0]["event_id"]
-    assert thin_rows[0]["__data_interval_date"] == "2026-08-06"
     # Every backend lands the contract byte-for-byte.
     assert thin_rows[0] == det_rows[0] == records[0]
 
@@ -482,7 +480,6 @@ def _meta(**overrides):
         "__extract_run_datetime": "2026-08-06T15:04:05.123456+00:00",
         "__interval_start_datetime": "2026-08-06T00:00:00+00:00",
         "__interval_end_datetime": "2026-08-07T00:00:00+00:00",
-        "__data_interval_date": "2026-08-06",
         **overrides,
     }
     return row

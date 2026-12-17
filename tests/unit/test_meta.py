@@ -11,7 +11,6 @@ from det.runtime.manifest import committed_extract_run_dirs
 from det.runtime.meta import (
     HIVE_TIME_FORMATS,
     attach_meta,
-    data_interval_date,
     format_extract_run_datetime,
     from_partition_value,
     parse_hive_time_format,
@@ -50,10 +49,6 @@ def test_partition_value_orders_by_instant():
     assert sorted(names, key=partition_sort_key) == [names[2], names[1], names[0]]
 
 
-def test_data_interval_date():
-    assert data_interval_date("2026-08-06T00:00:00+00:00") == "2026-08-06"
-
-
 def test_attach_meta_adds_prefixed_fields():
     canonical = {"event_id": "1", "begin_day": "1", "begin_time": "0"}
     out = attach_meta(
@@ -69,7 +64,7 @@ def test_attach_meta_adds_prefixed_fields():
     assert out["event_id"] == "1"
     assert "__raw" not in out
     assert out["__filename"] == "file.csv"
-    assert out["__data_interval_date"] == "2026-08-06"
+    assert "__data_interval_date" not in out
     assert out["__row_hash"] == row_hash(canonical)
     # Bare dates are normalized to ISO 8601 UTC on the landed row.
     assert out["__interval_start_datetime"] == "2026-08-06T00:00:00+00:00"
@@ -202,4 +197,3 @@ def test_partition_dir_nests_interval_keys_without_day():
         "__interval_end_datetime=2026-08-02T00:00:00Z",
         "__extract_run_datetime=2026-08-06T23:13:44.200000Z",
     )
-    assert not any(p.startswith("__data_interval_date=") for p in path.parts)

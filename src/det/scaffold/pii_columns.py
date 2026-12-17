@@ -25,7 +25,6 @@ META_COLUMNS = frozenset(
         "__bronze_loaded_at",
         "__interval_start_datetime",
         "__interval_end_datetime",
-        "__data_interval_date",
     }
 )
 # DET-written analytics columns (bronze meta + scaffolded silver audit columns);

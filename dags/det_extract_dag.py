@@ -102,7 +102,6 @@ def det_extract_bronze():
             "pipeline": result.pipeline,
             "rows": result.rows,
             "partition": str(result.partition_dir),
-            "data_interval_date": result.data_interval_date,
             "raw_dir": str(result.raw_dir) if result.raw_dir else None,
             "interval_start": extract_info["interval_start"],
             "interval_end": extract_info["interval_end"],

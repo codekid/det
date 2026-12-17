@@ -145,14 +145,6 @@ def format_extract_run_datetime(when: datetime | DateTime | None = None) -> str:
     return pendulum.instance(when).in_timezone("UTC").isoformat()
 
 
-def data_interval_date(interval_start: datetime | DateTime | str) -> str:
-    if isinstance(interval_start, str):
-        return interval_start[:10]
-    if isinstance(interval_start, DateTime):
-        return interval_start.in_timezone("UTC").to_date_string()
-    return interval_start.date().isoformat()
-
-
 def row_hash(canonical: dict[str, Any]) -> str:
     """Stable hash of canonical (non-meta) fields."""
     payload = json.dumps(canonical, sort_keys=True, default=str)
@@ -177,5 +169,4 @@ def attach_meta(
     out["__bronze_loaded_at"] = bronze_loaded_at
     out["__interval_start_datetime"] = start_iso
     out["__interval_end_datetime"] = end_iso
-    out["__data_interval_date"] = data_interval_date(start_iso)
     return out

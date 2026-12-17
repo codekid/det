@@ -49,7 +49,6 @@ BQ_META_TYPES: dict[str, str] = {
     "__bronze_loaded_at": "TIMESTAMP",
     "__interval_start_datetime": "TIMESTAMP",
     "__interval_end_datetime": "TIMESTAMP",
-    "__data_interval_date": "DATE",
 }
 
 __all__ = [

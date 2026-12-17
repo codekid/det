@@ -226,7 +226,6 @@ def test_diff_partitions_iceberg_pairs_microsecond_runs(tmp_path: Path):
                 "__bronze_loaded_at": "2026-08-06T10:00:01+00:00",
                 "__interval_start_datetime": start,
                 "__interval_end_datetime": end,
-                "__data_interval_date": "2026-08-06",
             }
         ],
         lake=lake_root(config.destination, tmp_path),
@@ -616,7 +615,6 @@ def test_sample_bronze_iceberg(tmp_path: Path):
                 "__bronze_loaded_at": "2026-08-06T10:00:01+00:00",
                 "__interval_start_datetime": start,
                 "__interval_end_datetime": end,
-                "__data_interval_date": "2026-08-06",
             },
             {
                 "id": 2,
@@ -627,7 +625,6 @@ def test_sample_bronze_iceberg(tmp_path: Path):
                 "__bronze_loaded_at": "2026-08-06T10:00:01+00:00",
                 "__interval_start_datetime": start,
                 "__interval_end_datetime": end,
-                "__data_interval_date": "2026-08-06",
             },
         ],
         lake=lake_root(config.destination, tmp_path),
