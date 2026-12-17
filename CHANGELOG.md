@@ -24,6 +24,9 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 - Requires `dbt-core>=1.10` (was `>=1.9`): scaffolded YAML puts column meta under
   `config:`, which dbt 1.9 does not accept.
+- `[iceberg]` extra requires `pyiceberg>=0.12` (was `>=0.8`). 0.12 checks concurrent
+  commits during deletes. DET's `hadoop` catalog implements the new `load_view` /
+  `register_view` catalog methods (views stay unsupported).
 
 ### Fixed
 

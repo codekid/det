@@ -42,6 +42,7 @@ from pyiceberg.typedef import (
 
 if TYPE_CHECKING:
     import pyarrow as pa
+    from pyiceberg.view import View
 
 _HINT = "metadata/version-hint.text"
 _META_SUFFIX = ".metadata.json"
@@ -276,3 +277,9 @@ class LakeHadoopCatalog(MetastoreCatalog):
     def view_exists(self, identifier: str | Identifier) -> bool:
         _ = identifier
         return False
+
+    def load_view(self, identifier: str | Identifier) -> View:
+        raise NoSuchViewError(f"View does not exist: {identifier}")
+
+    def register_view(self, identifier: str | Identifier, metadata_location: str) -> View:
+        raise NotImplementedError("Hadoop Iceberg catalog does not support views")
