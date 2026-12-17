@@ -9,7 +9,12 @@ from typing import Any, cast
 
 from det.runtime.lake import LakeRef
 from det.runtime.manifest_types import ManifestPayload, ManifestValidation
-from det.runtime.meta import from_partition_value, to_interval_datetime
+from det.runtime.meta import (
+    from_partition_value,
+    partition_sort_key,
+    to_interval_datetime,
+    to_second_iso,
+)
 
 META_DIR = "meta"
 MANIFEST_NAME = "manifest.json"
@@ -86,7 +91,7 @@ def committed_extract_run_dirs(interval_end_dir: LakePath) -> list[LakePath]:
     """
     Committed ``__extract_run_datetime=…`` leaves under one interval end dir.
 
-    Sorted by hive name (same order as load's latest-pick: ``runs[-1]``).
+    Sorted by instant (load's latest-pick is ``runs[-1]``).
     """
     if not interval_end_dir.exists():
         return []
@@ -98,8 +103,32 @@ def committed_extract_run_dirs(interval_end_dir: LakePath) -> list[LakePath]:
             and p.name.startswith("__extract_run_datetime=")
             and is_committed_raw_dir(p)
         ),
-        key=lambda p: p.name,
+        key=lambda p: partition_sort_key(p.name),
     )
+
+
+def find_committed_extract_run_dir(
+    interval_end_dir: LakePath, extract_run_datetime: str
+) -> LakePath | None:
+    """The committed run leaf for one instant, tolerating legacy second-precision names.
+
+    A value with sub-seconds also matches a legacy ``…T034614Z`` leaf, and a
+    whole-second value matches a single sub-second leaf in that second; more
+    than one candidate is ambiguous and returns ``None``.
+    """
+    want = to_interval_datetime(extract_run_datetime)
+    runs = committed_extract_run_dirs(interval_end_dir)
+    values = {p: from_partition_value(p.name.split("=", 1)[1]) for p in runs}
+    exact = [p for p, v in values.items() if v == want]
+    if exact:
+        return exact[0]
+    want_sec = to_second_iso(want)
+    same_second = [
+        p
+        for p, v in values.items()
+        if to_second_iso(v) == want_sec and want_sec in (v, want)
+    ]
+    return same_second[0] if len(same_second) == 1 else None
 
 
 def extract_run_datetime_from_raw(

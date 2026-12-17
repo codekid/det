@@ -30,6 +30,7 @@ from det.runtime.lease.dataset_lock import dataset_shared_lock
 from det.runtime.manifest import (
     LakePath,
     committed_extract_run_dirs,
+    find_committed_extract_run_dir,
     is_committed_raw_dir,
     read_manifest,
     write_manifest,
@@ -466,12 +467,15 @@ class PipelineRunner:
         )
         if extract_run_datetime:
             target = base / f"__extract_run_datetime={to_partition_value(extract_run_datetime)}"
-            if not is_committed_raw_dir(target):
+            if is_committed_raw_dir(target):
+                return target
+            found = find_committed_extract_run_dir(base, extract_run_datetime)
+            if found is None:
                 raise DetNotFoundError(
                     f"No committed raw extract at {target} "
                     "(incomplete extract has no meta/manifest.json)"
                 )
-            return target
+            return found
         if not base.exists():
             raise DetNotFoundError(f"No raw partitions under {base}")
 

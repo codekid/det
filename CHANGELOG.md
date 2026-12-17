@@ -27,6 +27,12 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 - `[iceberg]` extra requires `pyiceberg>=0.12` (was `>=0.8`). 0.12 checks concurrent
   commits during deletes. DET's `hadoop` catalog implements the new `load_view` /
   `register_view` catalog methods (views stay unsupported).
+- Raw and filesystem-bronze `__extract_run_datetime=` folders keep the run's
+  microseconds (`20261217T034614.250487Z`), so two runs of one interval in the same
+  second no longer collide and folder names match the row value. Layout stays 2 and
+  second-precision folders still read; **older DET releases cannot parse the new
+  folders**, so upgrade every reader of a lake (CLI, Airflow image) before writing.
+  Latest-run picks (load, migrate, prune) order by instant instead of folder name.
 
 ### Fixed
 
@@ -35,8 +41,8 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   `contact_email`) is now masked too.
 - `diff_partitions` / `diagnose_pipeline` reported every Iceberg run as both
   `raw_without_bronze` and `bronze_without_raw` (and suggested a re-load): raw
-  hive keys are second-precision while Iceberg bronze keeps microseconds. Runs
-  now pair at second precision.
+  hive keys were second-precision while Iceberg bronze keeps microseconds. Runs
+  now pair exactly, falling back to the whole second for legacy folders.
 - `approval_argv_mismatch` now prints the approved argv and the argv the command
   needs, so a hand-written `det approve --argv-json` can be corrected in one step.
 

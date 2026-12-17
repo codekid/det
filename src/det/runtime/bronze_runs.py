@@ -26,8 +26,9 @@ from det.runtime.manifest import is_committed_raw_dir
 from det.runtime.meta import (
     from_partition_value,
     identity_iso,
+    partition_sort_key,
     resolve_interval,
-    to_partition_value,
+    to_second_iso,
 )
 from det.runtime.secrets import SecretError
 
@@ -58,8 +59,8 @@ def run_dict(
 
 
 def _sql_run_key_iso(value: object) -> str:
-    """Normalize a SQL datetime to second-precision ISO (matches hive partition keys)."""
-    return from_partition_value(to_partition_value(identity_iso(value)))
+    """Normalize a SQL datetime to second-precision ISO."""
+    return to_second_iso(value)
 
 
 def _parse_hive_key(dirname: str, prefix: str) -> str | None:
@@ -98,9 +99,7 @@ def walk_hive_runs(
         window = resolve_interval(interval_start, interval_end)
     since = identity_iso(extract_run_since) if extract_run_since else None
     want_run = identity_iso(extract_run_datetime) if extract_run_datetime else None
-    want_run_sec = (
-        from_partition_value(to_partition_value(want_run)) if want_run else None
-    )
+    want_run_sec = to_second_iso(want_run) if want_run else None
 
     for start_dir in sorted(dataset_dir.iterdir()):
         if not start_dir.is_dir():
@@ -119,7 +118,7 @@ def walk_hive_runs(
             if end_raw is None:
                 continue
             end_val = from_partition_value(end_raw) if normalize_iso else end_raw
-            for run_dir in sorted(end_dir.iterdir()):
+            for run_dir in sorted(end_dir.iterdir(), key=lambda p: partition_sort_key(p.name)):
                 if not run_dir.is_dir():
                     continue
                 run_raw = _parse_hive_key(run_dir.name, "__extract_run_datetime=")

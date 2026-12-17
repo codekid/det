@@ -6,14 +6,18 @@ from pathlib import Path
 import pytest
 
 from det.destinations.models import hive_partition_dir
+from det.runtime.manifest import committed_extract_run_dirs, find_committed_extract_run_dir
 from det.runtime.meta import (
     attach_meta,
     data_interval_date,
     format_extract_run_datetime,
+    from_partition_value,
+    partition_sort_key,
     resolve_interval,
     row_hash,
     to_interval_datetime,
     to_partition_value,
+    to_second_iso,
 )
 
 
@@ -25,7 +29,20 @@ def test_format_extract_run_datetime_is_iso_utc():
 def test_extract_run_partition_matches_column_instant():
     """Path and column are two encodings of the same run-start instant."""
     stamp = "2026-08-06T15:04:05.123456+00:00"
-    assert to_partition_value(stamp) == "20260806T150405Z"
+    assert to_partition_value(stamp) == "20260806T150405.123456Z"
+    assert from_partition_value(to_partition_value(stamp)) == stamp
+
+
+def test_partition_value_reads_legacy_and_orders_by_instant():
+    assert from_partition_value("20260806T150405Z") == "2026-08-06T15:04:05+00:00"
+    assert from_partition_value("20260806T150405.5Z") == "2026-08-06T15:04:05.500000+00:00"
+    names = [
+        "__extract_run_datetime=20260806T150405.000002Z",
+        "__extract_run_datetime=20260806T150405Z",
+        "__extract_run_datetime=20260806T150404.999999Z",
+    ]
+    assert sorted(names, key=partition_sort_key) == [names[2], names[1], names[0]]
+    assert to_second_iso("2026-08-06T15:04:05.999999+00:00") == "2026-08-06T15:04:05+00:00"
 
 
 def test_data_interval_date():
@@ -76,12 +93,30 @@ def test_partition_value_is_path_safe():
     for raw, expected in (
         ("2026-08-01T00:00:00+00:00", "20260801T000000Z"),
         ("2026-08-06T19:30:00-05:00", "20260807T003000Z"),
-        ("2026-08-06T23:13:44.200000+00:00", "20260806T231344Z"),
+        ("2026-08-06T23:13:44.200000+00:00", "20260806T231344.200000Z"),
         ("2026/08/06 23:13:44.2", "20260806T231344"),  # legacy extract-run format
     ):
         value = to_partition_value(raw)
         assert value == expected
         assert "/" not in value and ":" not in value
+
+
+def test_same_second_runs_get_distinct_ordered_folders(tmp_path: Path):
+    def commit(run: str) -> Path:
+        leaf = tmp_path / f"__extract_run_datetime={to_partition_value(run)}"
+        (leaf / "meta").mkdir(parents=True)
+        (leaf / "meta" / "manifest.json").write_text("{}", encoding="utf-8")
+        return leaf
+
+    legacy = commit("2026-08-06T15:04:04+00:00")
+    first = commit("2026-08-06T15:04:05.900000+00:00")
+    second = commit("2026-08-06T15:04:05.000001+00:00")
+    assert committed_extract_run_dirs(tmp_path) == [legacy, second, first]
+    assert find_committed_extract_run_dir(tmp_path, "2026-08-06T15:04:05.9+00:00") == first
+    # Row instant against a legacy whole-second folder.
+    assert find_committed_extract_run_dir(tmp_path, "2026-08-06T15:04:04.25+00:00") == legacy
+    # A whole-second value is ambiguous when two runs share that second.
+    assert find_committed_extract_run_dir(tmp_path, "2026-08-06T15:04:05+00:00") is None
 
 
 def test_partition_dir_nests_interval_keys_without_day():
@@ -94,6 +129,6 @@ def test_partition_dir_nests_interval_keys_without_day():
     assert path.parts[-3:] == (
         "__interval_start_datetime=20260801T000000Z",
         "__interval_end_datetime=20260802T000000Z",
-        "__extract_run_datetime=20260806T231344Z",
+        "__extract_run_datetime=20260806T231344.200000Z",
     )
     assert not any(p.startswith("__data_interval_date=") for p in path.parts)

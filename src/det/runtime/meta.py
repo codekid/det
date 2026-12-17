@@ -67,7 +67,9 @@ def to_partition_value(value: str) -> str:
 
     A directory name cannot carry the '/' and ':' that ISO datetimes use, so the
     partition holds the basic ISO 8601 form of the same UTC instant:
-    2026-08-01T00:00:00+00:00 -> 20260801T000000Z. Legacy
+    2026-08-01T00:00:00+00:00 -> 20260801T000000Z. A non-zero sub-second part is
+    kept as six fraction digits (20261217T034614.250487Z) so an extract-run
+    folder names the exact instant its rows carry. Legacy
     `yyyy/mm/dd HH:mm:ss.S` extract-run values are still accepted and treated as
     naive local wall-clock for path encoding only.
     """
@@ -77,22 +79,43 @@ def to_partition_value(value: str) -> str:
     parsed = pendulum.parse(value)
     if not isinstance(parsed, DateTime):
         raise ValueError(f"Not a partition datetime: {value!r}")
-    return parsed.in_timezone("UTC").format("YYYYMMDDTHHmmss") + "Z"
+    utc = parsed.in_timezone("UTC")
+    fraction = f".{utc.microsecond:06d}" if utc.microsecond else ""
+    return utc.format("YYYYMMDDTHHmmss") + fraction + "Z"
 
 
 def from_partition_value(value: str) -> str:
     """
     Expand a compact hive partition value back to ISO 8601 UTC.
 
-    Second precision only (matches to_partition_value). Legacy extract-run
-    folders without a trailing Z are treated as UTC for path decoding.
+    Accepts second-precision (layout 2 before sub-second runs) and fractional
+    values. Legacy extract-run folders without a trailing Z are treated as UTC.
     """
-    compact = value.strip()
-    if compact.endswith("Z"):
-        parsed = pendulum.from_format(compact[:-1], "YYYYMMDDTHHmmss", tz="UTC")
-    else:
-        parsed = pendulum.from_format(compact, "YYYYMMDDTHHmmss", tz="UTC")
+    compact = value.strip().removesuffix("Z")
+    whole, _, fraction = compact.partition(".")
+    parsed = pendulum.from_format(whole, "YYYYMMDDTHHmmss", tz="UTC")
+    if fraction:
+        if not fraction.isdigit() or len(fraction) > 6:
+            raise ValueError(f"Not a partition datetime: {value!r}")
+        parsed = parsed.set(microsecond=int(fraction.ljust(6, "0")))
     return parsed.isoformat()
+
+
+def to_second_iso(value: object) -> str:
+    """ISO UTC truncated to whole seconds (pairs legacy second-precision folders)."""
+    parsed = pendulum.parse(identity_iso(value))
+    if not isinstance(parsed, DateTime):
+        raise ValueError(f"Not a datetime: {value!r}")
+    return parsed.set(microsecond=0).isoformat()
+
+
+def partition_sort_key(dirname: str) -> str:
+    """Order hive leaves by instant: name order puts `…14.5Z` before `…14Z`."""
+    value = dirname.split("=", 1)[1] if "=" in dirname else dirname
+    try:
+        return to_interval_datetime(from_partition_value(value))
+    except ValueError:
+        return value
 
 
 def format_extract_run_datetime(when: datetime | DateTime | None = None) -> str:

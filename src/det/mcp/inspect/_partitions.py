@@ -16,7 +16,7 @@ from det.runtime.meta import (
     from_partition_value,
     identity_iso,
     to_interval_datetime,
-    to_partition_value,
+    to_second_iso,
 )
 
 from ._common import (
@@ -35,8 +35,8 @@ from ._common import (
 def to_interval_or_partition(value: str) -> str:
     """Normalize a caller interval/run value to ISO UTC."""
     compact = value.strip()
-    # Hive compact form: 20260801T000000Z
-    if len(compact) == 16 and compact.endswith("Z") and ":" not in compact:
+    # Hive compact form: 20260801T000000Z or 20261217T034614.250487Z
+    if compact.endswith("Z") and ":" not in compact and "-" not in compact:
         try:
             return from_partition_value(compact)
         except Exception:  # noqa: S110  # fall through to to_interval_datetime
@@ -45,9 +45,27 @@ def to_interval_or_partition(value: str) -> str:
 
 
 def _pair_key(run: dict[str, Any]) -> tuple[str, str, str]:
-    """Raw hive keys are second-precision; Iceberg bronze keeps the row's microseconds."""
     start, end, extract_run = _run_key(run)
-    return start, end, from_partition_value(to_partition_value(identity_iso(extract_run)))
+    return start, end, identity_iso(extract_run)
+
+
+def _rekey_legacy_raw(
+    raw_by_key: dict[tuple[str, str, str], Any],
+    bronze_keys: set[tuple[str, str, str]],
+) -> None:
+    """Pair leftovers within one second when either side is a whole-second value.
+
+    Legacy raw folders and older SQL listings are second-precision while rows
+    carry microseconds. A unique same-second partner adopts the bronze key.
+    """
+    by_second: dict[tuple[str, str, str], list[tuple[str, str, str]]] = {}
+    for key in bronze_keys - set(raw_by_key):
+        by_second.setdefault((key[0], key[1], to_second_iso(key[2])), []).append(key)
+    for key in sorted(set(raw_by_key) - bronze_keys):
+        sec = (key[0], key[1], to_second_iso(key[2]))
+        candidates = [b for b in by_second.get(sec, []) if sec[2] in (key[2], b[2])]
+        if len(candidates) == 1 and candidates[0] not in raw_by_key:
+            raw_by_key[candidates[0]] = raw_by_key.pop(key)
 
 
 def _raw_run_dir(run: dict[str, Any], root: Path) -> Path | LakeRef:
@@ -91,8 +109,9 @@ def diff_partitions(
 
     raw_by_key = {_pair_key(r): r for r in raw_runs}
     bronze_by_key = {_pair_key(r): r for r in bronze_runs}
-    raw_keys = set(raw_by_key)
     bronze_keys = set(bronze_by_key)
+    _rekey_legacy_raw(raw_by_key, bronze_keys)
+    raw_keys = set(raw_by_key)
 
     only_raw_keys = sorted(raw_keys - bronze_keys)
     only_bronze_keys = sorted(bronze_keys - raw_keys)

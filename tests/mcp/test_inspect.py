@@ -210,31 +210,35 @@ def test_diff_partitions_iceberg_pairs_microsecond_runs(tmp_path: Path):
     config = load_pipeline_config(
         tmp_path / "configs" / "pipelines" / "example_api" / "events.yaml"
     )
-    start, end = "2026-08-06T00:00:00+00:00", "2026-08-07T00:00:00+00:00"
+    legacy = ("2026-08-06T00:00:00+00:00", "2026-08-07T00:00:00+00:00")
+    current = ("2026-08-07T00:00:00+00:00", "2026-08-08T00:00:00+00:00")
     run = "2026-08-06T10:00:00.250487+00:00"
     raw = tmp_path / "lake" / "raw" / "example_api" / "events_v1"
-    _mk_hive_run(raw, start=start, end=end, run=run)
-    write_iceberg_table(
-        [
-            {
-                "id": 1,
-                "__row_hash": "a",
-                "__filename": "x.json",
-                "__extract_run_datetime": run,
-                "__bronze_loaded_at": "2026-08-06T10:00:01+00:00",
-                "__interval_start_datetime": start,
-                "__interval_end_datetime": end,
-                "__data_interval_date": "2026-08-06",
-            }
-        ],
-        lake=lake_root(config.destination, tmp_path),
-        table_location=bronze_dataset_dir(config, tmp_path),
-        namespace="bronze_example_api",
-        table="events_v1",
-        json_schema={"type": "object", "properties": {"id": {"type": "integer"}}},
-    )
+    # Second-precision folder from before sub-second run keys.
+    _mk_hive_run(raw, start=legacy[0], end=legacy[1], run="2026-08-06T10:00:00+00:00")
+    _mk_hive_run(raw, start=current[0], end=current[1], run=run)
+    for i, (start, end) in enumerate((legacy, current)):
+        write_iceberg_table(
+            [
+                {
+                    "id": i,
+                    "__row_hash": str(i),
+                    "__filename": "x.json",
+                    "__extract_run_datetime": run,
+                    "__bronze_loaded_at": "2026-08-06T10:00:01+00:00",
+                    "__interval_start_datetime": start,
+                    "__interval_end_datetime": end,
+                    "__data_interval_date": start[:10],
+                }
+            ],
+            lake=lake_root(config.destination, tmp_path),
+            table_location=bronze_dataset_dir(config, tmp_path),
+            namespace="bronze_example_api",
+            table="events_v1",
+            json_schema={"type": "object", "properties": {"id": {"type": "integer"}}},
+        )
     diff = diff_partitions("example_api.events", root=tmp_path)
-    assert (diff["both_count"], diff["only_raw_count"], diff["only_bronze_count"]) == (1, 0, 0)
+    assert (diff["both_count"], diff["only_raw_count"], diff["only_bronze_count"]) == (2, 0, 0)
 
 
 def test_sample_raw_and_validate(tmp_path: Path):

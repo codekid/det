@@ -83,9 +83,16 @@ __interval_start_datetime=<UTC compact Z>/
 ```
 
 - Partition values: compact UTC, no `/` or `:` in path segments
-  (e.g. `20260801T000000Z`).
+  (e.g. `20260801T000000Z`). A non-zero sub-second part is kept as six fraction
+  digits, so extract-run folders name the exact instant on their rows
+  (`20261217T034614.250487Z`). Intervals are whole seconds and keep the short form.
+- Folders written before sub-second run keys are second-precision. Readers accept
+  both; latest-run picks order by instant, not by name (`…14.5Z` sorts before
+  `…14Z` as text), and raw↔bronze pairing falls back to the whole second only when
+  one side is a legacy value.
 - Re-runs append a **sibling** `__extract_run_datetime=…` folder; they do not
-  overwrite prior runs.
+  overwrite prior runs. Two runs of one interval in the same second get distinct
+  folders.
 - Interval is half-open `[start, end)` in manifest and receipts.
 
 ### Bronze (destination chooses format)
@@ -154,6 +161,9 @@ do **not** require a layout bump.
   manual wipe of the table location.
 - New optional manifest/receipt fields.
 - Bumping **`receipt_version`** only affects `{ops}/runs/` JSON consumers.
+- Sub-second `__extract_run_datetime` values. Additive: existing second-precision
+  folders still parse and pair. Every reader of the lake (CLI, Airflow image,
+  embedders that parse paths) must run a DET release that reads the fraction.
 
 ---
 
@@ -163,13 +173,18 @@ Requires a new **`LAKE_LAYOUT`**, changelog entry, and an explicit migration or
 “wipe lake and re-extract” policy:
 
 - Renaming hive keys (e.g. `__interval_start_datetime` → something else).
-- Changing partition value encoding.
+- Changing partition value encoding so existing values no longer parse.
 - Changing `{medallion}_{provider}` / dbt slug rules.
 - Moving `runs/` or `locks/` path schemes.
 
 ---
 
 ## Changelog
+
+### Sub-second extract-run folders — unreleased
+
+- New extract runs write `__extract_run_datetime=YYYYMMDDTHHMMSS.ffffffZ`; layout
+  stays **2**. Older DET releases cannot parse these folders.
 
 ### Layout 2 only — published 2026-09-08 (package 0.9.0)
 

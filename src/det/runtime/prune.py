@@ -18,7 +18,12 @@ from det.runtime.ids import sql_names_for_config
 from det.runtime.lake import LakeRef
 from det.runtime.lease import assert_lease_held, pipeline_lease, resolve_lease_options
 from det.runtime.lease.dataset_lock import assert_dataset_lock_held, dataset_shared_lock
-from det.runtime.meta import from_partition_value, identity_iso, resolve_interval
+from det.runtime.meta import (
+    from_partition_value,
+    identity_iso,
+    partition_sort_key,
+    resolve_interval,
+)
 from det.runtime.settings import DetSettings, use_settings
 
 logger = get_logger(__name__)
@@ -259,7 +264,7 @@ class BronzePruner:
                 end_iso = from_partition_value(end_dir.name[len(end_prefix) :])
                 runs = sorted(
                     (p for p in end_dir.iterdir() if p.is_dir() and p.name.startswith(run_prefix)),
-                    key=lambda p: p.name,
+                    key=lambda p: partition_sort_key(p.name),
                 )
                 refs = [
                     BronzeRunRef(
