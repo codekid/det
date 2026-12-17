@@ -27,12 +27,35 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 - `[iceberg]` extra requires `pyiceberg>=0.12` (was `>=0.8`). 0.12 checks concurrent
   commits during deletes. DET's `hadoop` catalog implements the new `load_view` /
   `register_view` catalog methods (views stay unsupported).
+- Hive partition values are extended ISO UTC (`2026-08-01T00:00:00Z`, was
+  `20260801T000000Z`), so DuckDB types `__interval_*` / `__extract_run_datetime`
+  folder keys as `TIMESTAMP` without `strptime`. The `:` in folder names rules out
+  Windows lake roots; set **`DET_HIVE_TIME_FORMAT=compact`** there to keep writing
+  `20260801T000000Z` (also with microseconds). Readers accept both forms, so lookups
+  find folders written in either mode. Lock and receipt file names always use the
+  compact form.
+- Raw and filesystem-bronze `__extract_run_datetime=` folders keep the run's
+  microseconds (`2026-12-17T04:33:16.127293Z`), so two runs of one interval in the same
+  second no longer collide and folder names match the row value. Runs are matched
+  on the exact instant everywhere (raw↔bronze, bronze↔silver), so lakes written by
+  earlier releases should be re-extracted. Latest-run picks (load, migrate, prune)
+  order by instant instead of folder name.
 
 ### Fixed
 
 - MCP `query_analytics` masked tagged fields under their flatten names only; a
   `dbt.stg.rename` / `coalesce` output of a tagged field (e.g. `email` →
   `contact_email`) is now masked too.
+- `diff_partitions` / `diagnose_pipeline` reported every Iceberg run as both
+  `raw_without_bronze` and `bronze_without_raw` (and suggested a re-load): raw
+  hive keys were second-precision while Iceberg bronze keeps microseconds.
+- Silver catch-up (`diff_bronze_silver`) reported runs that silver already covered
+  as holes whenever the extract run had sub-second precision (every real run):
+  DuckDB/Postgres bronze listings rounded run keys to whole seconds and JSONL
+  listings read second-precision folder names, while silver keeps the exact
+  instant. All listings now carry the exact instant.
+- `approval_argv_mismatch` now prints the approved argv and the argv the command
+  needs, so a hand-written `det approve --argv-json` can be corrected in one step.
 
 ## [0.13.0] - 2026-12-11
 

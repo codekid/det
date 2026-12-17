@@ -38,8 +38,9 @@ from det.runtime.manifest_types import ManifestPayload
 from det.runtime.meta import (
     data_interval_date,
     format_extract_run_datetime,
+    partition_sort_key,
+    partition_value_variants,
     resolve_interval,
-    to_partition_value,
 )
 from det.runtime.receipts import record_attempt, sum_artifact_bytes
 from det.runtime.registry import get_ingestion, get_source
@@ -58,6 +59,24 @@ def assert_manifest_lake_layout(manifest: ManifestPayload) -> None:
             f"manifest lake_layout={layout} newer than this DET install "
             f"(supports up to {LAKE_LAYOUT}); upgrade DET or use a matching lake"
         )
+
+
+def _raw_run_variants(
+    dataset: LakePath, interval_start: str, interval_end: str, extract_run_datetime: str
+) -> list[LakePath]:
+    """Every hive path one logical raw run can have, configured time format first."""
+    return [
+        dataset
+        / f"__interval_start_datetime={start_k}"
+        / f"__interval_end_datetime={end_k}"
+        / f"__extract_run_datetime={run_k}"
+        for start_k, end_k in zip(
+            partition_value_variants(interval_start),
+            partition_value_variants(interval_end),
+            strict=True,
+        )
+        for run_k in partition_value_variants(extract_run_datetime)
+    ]
 
 
 @dataclass
@@ -177,9 +196,22 @@ class PipelineRunner:
             destination=config.destination.type,
             lake_layout=roots.layout,
         ) as receipt:
-            if is_committed_raw_dir(raw_dir):
+            committed = next(
+                (
+                    p
+                    for p in _raw_run_variants(
+                        raw_dataset_dir(config, self.project_root, settings=self.settings),
+                        start_iso,
+                        end_iso,
+                        extract_ts,
+                    )
+                    if is_committed_raw_dir(p)
+                ),
+                None,
+            )
+            if committed is not None:
                 raise DetConflictError(
-                    f"Committed raw extract already exists at {raw_dir}; "
+                    f"Committed raw extract already exists at {committed}; "
                     "re-extract with a new __extract_run_datetime "
                     "(do not copy data to publish)"
                 )
@@ -459,23 +491,34 @@ class PipelineRunner:
         interval_end: str,
         extract_run_datetime: str | None,
     ) -> LakePath:
-        base = (
-            raw_dataset_dir(config, self.project_root)
-            / f"__interval_start_datetime={to_partition_value(interval_start)}"
-            / f"__interval_end_datetime={to_partition_value(interval_end)}"
-        )
+        dataset = raw_dataset_dir(config, self.project_root)
+        bases = [
+            dataset / f"__interval_start_datetime={start_k}" / f"__interval_end_datetime={end_k}"
+            for start_k, end_k in zip(
+                partition_value_variants(interval_start),
+                partition_value_variants(interval_end),
+                strict=True,
+            )
+        ]
         if extract_run_datetime:
-            target = base / f"__extract_run_datetime={to_partition_value(extract_run_datetime)}"
-            if not is_committed_raw_dir(target):
-                raise DetNotFoundError(
-                    f"No committed raw extract at {target} "
-                    "(incomplete extract has no meta/manifest.json)"
-                )
-            return target
-        if not base.exists():
-            raise DetNotFoundError(f"No raw partitions under {base}")
+            targets = _raw_run_variants(
+                dataset, interval_start, interval_end, extract_run_datetime
+            )
+            for target in targets:
+                if is_committed_raw_dir(target):
+                    return target
+            raise DetNotFoundError(
+                f"No committed raw extract at {targets[0]} "
+                "(incomplete extract has no meta/manifest.json)"
+            )
+        existing = [base for base in bases if base.exists()]
+        if not existing:
+            raise DetNotFoundError(f"No raw partitions under {bases[0]}")
 
-        runs = committed_extract_run_dirs(base)
+        runs = sorted(
+            (run for base in existing for run in committed_extract_run_dirs(base)),
+            key=lambda p: partition_sort_key(p.name),
+        )
         if not runs:
-            raise DetNotFoundError(f"No committed extract runs under {base}")
+            raise DetNotFoundError(f"No committed extract runs under {existing[0]}")
         return runs[-1]

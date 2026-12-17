@@ -7,9 +7,6 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-import pendulum
-from pendulum import DateTime
-
 import det.ingestion.iceberg_writer as iceberg_writer
 from det.destinations.models import bronze_dataset_dir, lake_root
 from det.ingestion.sql_replace import require_bronze_run_identity
@@ -60,33 +57,10 @@ def _resolve_run_dir(run_path: str, *, project_root: Path) -> Path:
     return (project_root / candidate).resolve()
 
 
-def _second_precision_iso(value: object) -> str:
-    """Normalize to UTC ISO with microsecond=0 (hive directory precision)."""
-    text = identity_iso(value)
-    parsed = pendulum.parse(text)
-    if not isinstance(parsed, DateTime):
-        raise ValueError(f"Not an extract-run datetime: {value!r}")
-    return parsed.in_timezone("UTC").replace(microsecond=0).isoformat()
-
-
-def _has_fractional_seconds(value: object) -> bool:
-    text = identity_iso(value)
-    parsed = pendulum.parse(text)
-    if not isinstance(parsed, DateTime):
-        return False
-    return int(parsed.microsecond) != 0
-
-
 def _assert_requested_run(identity: tuple[str, str, str], want: str) -> None:
-    """Ensure a requested extract-run selects the row identity (or second-precision)."""
+    """Ensure a requested extract-run is the row identity (the hive leaf names the same instant)."""
     row_run = identity_iso(identity[2])
     if row_run == want:
-        return
-    # Second-precision request may land on microsecond row meta — keep prior behavior.
-    if (
-        not _has_fractional_seconds(want)
-        and _second_precision_iso(row_run) == _second_precision_iso(want)
-    ):
         return
     raise ValueError(
         f"--extract-run-datetime {want!r} does not match bronze row identity "
@@ -146,8 +120,6 @@ def _load_filesystem_batches(
         rows = _read_jsonl(jsonl)
         if not rows:
             continue
-        # Prefer row meta over hive keys — partition values are second-precision
-        # and can disagree with microsecond __extract_run_datetime on the rows.
         identity = require_bronze_run_identity(rows)
         if want is not None:
             _assert_requested_run(identity, want)

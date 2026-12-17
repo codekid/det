@@ -14,7 +14,7 @@ from det.runtime.limits import DEFAULT_LIST_LIMIT, clamp_list_limit
 from det.runtime.manifest import is_committed_raw_dir
 from det.runtime.meta import (
     from_partition_value,
-    to_interval_datetime,
+    identity_iso,
 )
 
 from ._common import (
@@ -31,15 +31,13 @@ from ._common import (
 
 
 def to_interval_or_partition(value: str) -> str:
-    """Normalize a caller interval/run value to ISO UTC."""
-    compact = value.strip()
-    # Hive compact form: 20260801T000000Z
-    if len(compact) == 16 and compact.endswith("Z") and ":" not in compact:
-        try:
-            return from_partition_value(compact)
-        except Exception:  # noqa: S110  # fall through to to_interval_datetime
-            pass
-    return to_interval_datetime(compact)
+    """Normalize a caller interval/run value (ISO, bare date, or basic hive form) to ISO UTC."""
+    return from_partition_value(value)
+
+
+def _pair_key(run: dict[str, Any]) -> tuple[str, str, str]:
+    start, end, extract_run = _run_key(run)
+    return start, end, identity_iso(extract_run)
 
 
 def _raw_run_dir(run: dict[str, Any], root: Path) -> Path | LakeRef:
@@ -81,8 +79,8 @@ def diff_partitions(
         interval_end=interval_end,
     )
 
-    raw_by_key = {_run_key(r): r for r in raw_runs}
-    bronze_by_key = {_run_key(r): r for r in bronze_runs}
+    raw_by_key = {_pair_key(r): r for r in raw_runs}
+    bronze_by_key = {_pair_key(r): r for r in bronze_runs}
     raw_keys = set(raw_by_key)
     bronze_keys = set(bronze_by_key)
 

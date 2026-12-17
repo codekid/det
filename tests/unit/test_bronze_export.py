@@ -62,51 +62,49 @@ def _write_run(
     (run_dir / "data.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
 
 
-def test_filesystem_fractional_extract_run_selects_second_precision_hive(
-    tmp_path: Path, project_root: Path
-) -> None:
+def test_filesystem_fractional_extract_run_is_exact(tmp_path: Path, project_root: Path) -> None:
     lake = tmp_path / "lake"
     bronze = lake / "bronze" / "noaa" / "storm_events_v1"
-    hive_run = "2026-08-06T12:00:00+00:00"
     row_run = "2026-08-06T12:00:00.123456+00:00"
     _write_run(
         bronze,
         interval_start="2026-08-06T00:00:00+00:00",
         interval_end="2026-08-07T00:00:00+00:00",
-        extract_run=hive_run,
-        row_extract_run=row_run,
+        extract_run=row_run,
     )
     settings = DetSettings.from_env(project_root=tmp_path).with_overrides(
         lake_path=str(lake)
     )
     cfg = _fs_config(project_root)
-    batches = load_bronze_export_rows(
-        cfg,
-        project_root=tmp_path,
-        interval_start="2026-08-06",
-        interval_end="2026-08-07",
-        extract_run_datetime=row_run,
-        settings=settings,
-    )
+
+    def export(run: str):
+        return load_bronze_export_rows(
+            cfg,
+            project_root=tmp_path,
+            interval_start="2026-08-06",
+            interval_end="2026-08-07",
+            extract_run_datetime=run,
+            settings=settings,
+        )
+
+    batches = export(row_run)
     assert len(batches) == 1
     identity, rows = batches[0]
     assert identity[2] == row_run
     assert len(rows) == 1
+    assert export("2026-08-06T12:00:00+00:00") == []
 
 
-def test_filesystem_fractional_mismatch_raises(
-    tmp_path: Path, project_root: Path
-) -> None:
+def test_filesystem_row_identity_mismatch_raises(tmp_path: Path, project_root: Path) -> None:
     lake = tmp_path / "lake"
     bronze = lake / "bronze" / "noaa" / "storm_events_v1"
-    hive_run = "2026-08-06T12:00:00+00:00"
-    row_run = "2026-08-06T12:00:00.123456+00:00"
+    hive_run = "2026-08-06T12:00:00.123456+00:00"
     _write_run(
         bronze,
         interval_start="2026-08-06T00:00:00+00:00",
         interval_end="2026-08-07T00:00:00+00:00",
         extract_run=hive_run,
-        row_extract_run=row_run,
+        row_extract_run="2026-08-06T12:00:00.999999+00:00",
     )
     settings = DetSettings.from_env(project_root=tmp_path).with_overrides(
         lake_path=str(lake)
@@ -118,7 +116,7 @@ def test_filesystem_fractional_mismatch_raises(
             project_root=tmp_path,
             interval_start="2026-08-06",
             interval_end="2026-08-07",
-            extract_run_datetime="2026-08-06T12:00:00.999999+00:00",
+            extract_run_datetime=hive_run,
             settings=settings,
         )
 
@@ -227,7 +225,7 @@ def test_filesystem_export_extract_run_filters_before_cap(
     interval_start = "2026-08-06T00:00:00+00:00"
     interval_end = "2026-08-07T00:00:00+00:00"
     keep = "2026-08-06T12:00:00+00:00"
-    # 201 other second-precision runs in the same window (would trip the cap alone).
+    # 201 other runs in the same window (would trip the cap alone).
     for i in range(201):
         run = f"2026-08-06T11:{i // 60:02d}:{i % 60:02d}+00:00"
         _write_run(

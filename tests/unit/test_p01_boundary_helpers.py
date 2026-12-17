@@ -92,9 +92,9 @@ def test_walk_hive_runs_and_filesystem_list_bronze(
         / "bronze"
         / "acme"
         / "widgets_v1"
-        / "__interval_start_datetime=20260806T000000Z"
-        / "__interval_end_datetime=20260807T000000Z"
-        / "__extract_run_datetime=20260806T120000Z"
+        / "__interval_start_datetime=2026-08-06T00:00:00Z"
+        / "__interval_end_datetime=2026-08-07T00:00:00Z"
+        / "__extract_run_datetime=2026-08-06T12:00:00Z"
     )
     ds.mkdir(parents=True)
     (ds / "data.jsonl").write_text("{}\n", encoding="utf-8")
@@ -155,9 +155,9 @@ def test_walk_hive_runs_and_filesystem_list_bronze(
         / "bronze"
         / "acme"
         / "widgets_v1"
-        / "__interval_start_datetime=20260807T000000Z"
-        / "__interval_end_datetime=20260808T000000Z"
-        / "__extract_run_datetime=20260807T120000Z"
+        / "__interval_start_datetime=2026-08-07T00:00:00Z"
+        / "__interval_end_datetime=2026-08-08T00:00:00Z"
+        / "__extract_run_datetime=2026-08-07T12:00:00Z"
     )
     orphan.mkdir(parents=True)
     (orphan / "data.jsonl").write_text("{}\n", encoding="utf-8")
@@ -222,10 +222,9 @@ def test_list_bronze_runs_duckdb(tmp_path: Path) -> None:
     listed, note = list_bronze_runs(config, root=root, limit=10)
     assert note is None
     assert len(listed) == 2
-    assert listed[0]["interval_start"] == "2026-08-06T00:00:00+00:00"
-    assert listed[0]["interval_end"] == "2026-08-07T00:00:00+00:00"
-    assert listed[0]["extract_run_datetime"] == "2026-08-06T12:00:00+00:00"
-    assert "." not in listed[0]["extract_run_datetime"].split("+")[0]
+    assert listed[0]["interval_start"] == "2026-08-06T00:00:00.123456+00:00"
+    assert listed[0]["interval_end"] == "2026-08-07T00:00:00.999000+00:00"
+    assert listed[0]["extract_run_datetime"] == "2026-08-06T12:00:00.654321+00:00"
     windowed, _ = list_bronze_runs(
         config,
         root=root,

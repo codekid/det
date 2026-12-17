@@ -400,6 +400,50 @@ def test_diff_same_extract_run_timestamp_distinct_intervals(catchup_root: Path, 
     assert hole["extract_run_datetime"].startswith("2026-09-02T12:00")
 
 
+def test_diff_microsecond_run_covered_in_silver_jsonl(catchup_root: Path, monkeypatch):
+    """Real extract runs carry microseconds; covered silver must not look like a hole."""
+    lake = catchup_root / "data" / "lake"
+    monkeypatch.setenv("DET_LAKE_PATH", str(lake))
+    run = "2026-09-02T12:00:00.654321+00:00"
+    start, end = "2026-09-02T00:00:00+00:00", "2026-09-03T00:00:00+00:00"
+    _write_bronze_run(lake, interval_start=start, interval_end=end, extract_run=run)
+    db = _silver_db(catchup_root, [run])
+    settings = DetSettings.from_env(project_root=catchup_root).with_overrides(
+        lake_override=str(lake)
+    )
+    with use_settings(settings):
+        out = diff_bronze_silver("example_api.events", project_root=catchup_root, analytics_db=db)
+    assert (out["catchup_count"], out["ok_count"]) == (0, 1)
+
+
+def test_diff_microsecond_run_covered_in_silver_duckdb_bronze(catchup_root: Path, monkeypatch):
+    duckdb = pytest.importorskip("duckdb")
+    lake = catchup_root / "data" / "lake"
+    monkeypatch.setenv("DET_LAKE_PATH", str(lake))
+    pipe = catchup_root / "configs" / "pipelines" / "example_api" / "events.yaml"
+    doc = yaml.safe_load(pipe.read_text(encoding="utf-8"))
+    doc["destination"] = {"type": "duckdb", "connection": "bronze.duckdb", "dataset": "bronze"}
+    pipe.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    run = "2026-09-02T12:00:00.654321+00:00"
+    start, end = "2026-09-02T00:00:00+00:00", "2026-09-03T00:00:00+00:00"
+    con = duckdb.connect(str(catchup_root / "bronze.duckdb"))
+    con.execute("create schema bronze_example_api")
+    con.execute(
+        "create table bronze_example_api.events_v1 (id integer, "
+        "__interval_start_datetime timestamptz, __interval_end_datetime timestamptz, "
+        "__extract_run_datetime timestamptz)"
+    )
+    con.execute("insert into bronze_example_api.events_v1 values (1, ?, ?, ?)", [start, end, run])
+    con.close()
+    db = _silver_db(catchup_root, [run])
+    settings = DetSettings.from_env(project_root=catchup_root).with_overrides(
+        lake_override=str(lake)
+    )
+    with use_settings(settings):
+        out = diff_bronze_silver("example_api.events", project_root=catchup_root, analytics_db=db)
+    assert (out["catchup_count"], out["ok_count"]) == (0, 1)
+
+
 def test_diff_latest_present_empty_catchup(catchup_root: Path, monkeypatch):
     lake = catchup_root / "data" / "lake"
     monkeypatch.setenv("DET_LAKE_PATH", str(lake))

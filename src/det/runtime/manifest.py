@@ -9,7 +9,7 @@ from typing import Any, cast
 
 from det.runtime.lake import LakeRef
 from det.runtime.manifest_types import ManifestPayload, ManifestValidation
-from det.runtime.meta import from_partition_value, to_interval_datetime
+from det.runtime.meta import from_partition_value, partition_sort_key, to_interval_datetime
 
 META_DIR = "meta"
 MANIFEST_NAME = "manifest.json"
@@ -86,7 +86,7 @@ def committed_extract_run_dirs(interval_end_dir: LakePath) -> list[LakePath]:
     """
     Committed ``__extract_run_datetime=…`` leaves under one interval end dir.
 
-    Sorted by hive name (same order as load's latest-pick: ``runs[-1]``).
+    Sorted by instant (load's latest-pick is ``runs[-1]``).
     """
     if not interval_end_dir.exists():
         return []
@@ -98,7 +98,7 @@ def committed_extract_run_dirs(interval_end_dir: LakePath) -> list[LakePath]:
             and p.name.startswith("__extract_run_datetime=")
             and is_committed_raw_dir(p)
         ),
-        key=lambda p: p.name,
+        key=lambda p: partition_sort_key(p.name),
     )
 
 

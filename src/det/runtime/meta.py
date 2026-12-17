@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from datetime import datetime
 from typing import Any
 
@@ -58,41 +59,75 @@ def resolve_interval(start: str, end: str | None = None) -> tuple[str, str]:
     return start_iso, end_iso
 
 
-_LEGACY_EXTRACT_RUN_FORMAT = "YYYY/MM/DD HH:mm:ss.S"
+HIVE_TIME_FORMATS = ("iso", "compact")
+DEFAULT_HIVE_TIME_FORMAT = "iso"
+_HIVE_TIME_PATTERNS = {"iso": "YYYY-MM-DDTHH:mm:ss", "compact": "YYYYMMDDTHHmmss"}
 
 
-def to_partition_value(value: str) -> str:
+def parse_hive_time_format(raw: str | None) -> str:
+    text = (raw or "").strip().lower() or DEFAULT_HIVE_TIME_FORMAT
+    if text not in HIVE_TIME_FORMATS:
+        raise ValueError(
+            f"DET_HIVE_TIME_FORMAT must be one of {', '.join(HIVE_TIME_FORMATS)}; got {raw!r}"
+        )
+    return text
+
+
+def active_hive_time_format() -> str:
+    """Bound ``DetSettings.hive_time_format``, else ``DET_HIVE_TIME_FORMAT``."""
+    # settings → lease → meta, so a top-level import would cycle.
+    from det.runtime.settings import get_active_settings  # noqa: PLC0415
+
+    settings = get_active_settings()
+    if settings is not None:
+        return settings.hive_time_format
+    return parse_hive_time_format(os.environ.get("DET_HIVE_TIME_FORMAT"))
+
+
+def to_partition_value(value: str, *, style: str | None = None) -> str:
     """
-    Compact a datetime meta value into a path-safe hive partition value.
+    Encode a datetime meta value as a hive partition value (UTC, ``Z`` suffix).
 
-    A directory name cannot carry the '/' and ':' that ISO datetimes use, so the
-    partition holds the basic ISO 8601 form of the same UTC instant:
-    2026-08-01T00:00:00+00:00 -> 20260801T000000Z. Legacy
-    `yyyy/mm/dd HH:mm:ss.S` extract-run values are still accepted and treated as
-    naive local wall-clock for path encoding only.
+    ``iso`` (default): 2026-08-01T00:00:00Z — DuckDB and other hive readers type
+    the key as TIMESTAMP; the colons rule out Windows lake roots.
+    ``compact``: 20260801T000000Z — path-safe everywhere, read back as text.
+    Both keep a non-zero sub-second part as six fraction digits
+    (…T04:33:16.127293Z) so an extract-run folder names the exact instant its rows
+    carry. ``style`` defaults to :func:`active_hive_time_format`.
     """
-    if "/" in value:
-        parsed = pendulum.from_format(value, _LEGACY_EXTRACT_RUN_FORMAT)
-        return parsed.format("YYYYMMDDTHHmmss")
     parsed = pendulum.parse(value)
     if not isinstance(parsed, DateTime):
         raise ValueError(f"Not a partition datetime: {value!r}")
-    return parsed.in_timezone("UTC").format("YYYYMMDDTHHmmss") + "Z"
+    utc = parsed.in_timezone("UTC")
+    fraction = f".{utc.microsecond:06d}" if utc.microsecond else ""
+    pattern = _HIVE_TIME_PATTERNS[parse_hive_time_format(style or active_hive_time_format())]
+    return utc.format(pattern) + fraction + "Z"
+
+
+def partition_value_variants(value: str) -> list[str]:
+    """Every encoding of *value*, configured style first (for path lookups)."""
+    first = active_hive_time_format()
+    ordered = [first, *(s for s in HIVE_TIME_FORMATS if s != first)]
+    return [to_partition_value(value, style=s) for s in ordered]
 
 
 def from_partition_value(value: str) -> str:
     """
-    Expand a compact hive partition value back to ISO 8601 UTC.
-
-    Second precision only (matches to_partition_value). Legacy extract-run
-    folders without a trailing Z are treated as UTC for path decoding.
+    Decode a hive partition value (either style) to ISO 8601 UTC.
     """
-    compact = value.strip()
-    if compact.endswith("Z"):
-        parsed = pendulum.from_format(compact[:-1], "YYYYMMDDTHHmmss", tz="UTC")
-    else:
-        parsed = pendulum.from_format(compact, "YYYYMMDDTHHmmss", tz="UTC")
-    return parsed.isoformat()
+    parsed = pendulum.parse(value.strip())
+    if not isinstance(parsed, DateTime):
+        raise ValueError(f"Not a partition datetime: {value!r}")
+    return parsed.in_timezone("UTC").isoformat()
+
+
+def partition_sort_key(dirname: str) -> str:
+    """Order hive leaves by instant: name order puts `…14.5Z` before a whole-second `…14Z`."""
+    value = dirname.split("=", 1)[1] if "=" in dirname else dirname
+    try:
+        return to_interval_datetime(from_partition_value(value))
+    except ValueError:
+        return value
 
 
 def format_extract_run_datetime(when: datetime | DateTime | None = None) -> str:
