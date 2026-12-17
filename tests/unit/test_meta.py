@@ -120,6 +120,18 @@ def test_compact_hive_time_format_is_opt_in(monkeypatch: pytest.MonkeyPatch):
     ]
 
 
+def test_from_partition_value_accepts_any_iso_form():
+    for raw in (
+        "20260806T120000Z",
+        "20260806T120000+0000",
+        "2026-08-06T12:00:00Z",
+        "2026-08-06T07:00:00-05:00",
+    ):
+        assert from_partition_value(raw) == "2026-08-06T12:00:00+00:00"
+    with pytest.raises(ValueError):
+        from_partition_value("garbage")
+
+
 def test_bound_settings_choose_hive_time_format(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DET_HIVE_TIME_FORMAT", "iso")
     settings = DetSettings.from_env().with_overrides(hive_time_format="compact")

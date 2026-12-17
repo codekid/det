@@ -6,7 +6,9 @@ from pathlib import Path
 import pytest
 import yaml
 
+from det.errors import DetConflictError
 from det.runtime.migrate import BronzeMigrator
+from det.runtime.prune import BronzePruner
 from det.runtime.runner import PipelineRunner
 
 
@@ -240,6 +242,43 @@ def test_compact_hive_mode_round_trips_with_iso_reader(
         ingestion_library="thin",
     )
     assert mig.rows == 2
+
+
+@pytest.mark.integration
+def test_mixed_hive_formats_act_as_one_interval(
+    project_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """An interval under both time formats: one run identity, one latest run, one keep count."""
+    pipe_path = _storm_pipeline(project_root, tmp_path)
+    window = {"interval_start": "2026-08-06", "interval_end": "2026-08-07"}
+    monkeypatch.setenv("DET_HIVE_TIME_FORMAT", "compact")
+    first = PipelineRunner(tmp_path).run(pipe_path, **window)
+    assert first.extract_run_datetime is not None
+
+    monkeypatch.setenv("DET_HIVE_TIME_FORMAT", "iso")
+    runner = PipelineRunner(tmp_path)
+    with pytest.raises(DetConflictError, match="20260806T000000Z"):
+        runner.extract(pipe_path, extract_run_datetime=first.extract_run_datetime, **window)
+    second = runner.run(pipe_path, **window)
+    assert second.partition_dir.parts[-3] == "__interval_start_datetime=2026-08-06T00:00:00Z"
+
+    mig = BronzeMigrator(tmp_path).migrate(
+        pipeline=pipe_path,
+        to_bronze="noaa.storm_events_rebuilt",
+        schema_path=project_root / "schemas/noaa/storm_events/storm_events.schema.yaml",
+        mapper_name="identity",
+        lake_path=str(tmp_path / "lake"),
+        ingestion_library="thin",
+        **window,
+    )
+    assert mig.rows == 2
+    rebuilt_dir = tmp_path / "lake" / "bronze" / "noaa" / "storm_events_rebuilt"
+    rebuilt = list(rebuilt_dir.rglob("data.jsonl"))
+    assert [p.parent.name for p in rebuilt] == [second.partition_dir.name]
+
+    plan = BronzePruner(tmp_path).plan(pipe_path, keep=1, **window)
+    assert [r.extract_run_datetime for r in plan.to_keep] == [second.extract_run_datetime]
+    assert [r.extract_run_datetime for r in plan.to_remove] == [first.extract_run_datetime]
 
 
 @pytest.mark.integration

@@ -115,20 +115,10 @@ def from_partition_value(value: str) -> str:
     """
     Decode a hive partition value (either style) to ISO 8601 UTC.
     """
-    text = value.strip()
-    if "-" in text or ":" in text:
-        parsed_iso = pendulum.parse(text)
-        if not isinstance(parsed_iso, DateTime):
-            raise ValueError(f"Not a partition datetime: {value!r}")
-        return parsed_iso.in_timezone("UTC").isoformat()
-    compact = text.removesuffix("Z")
-    whole, _, fraction = compact.partition(".")
-    parsed = pendulum.from_format(whole, "YYYYMMDDTHHmmss", tz="UTC")
-    if fraction:
-        if not fraction.isdigit() or len(fraction) > 6:
-            raise ValueError(f"Not a partition datetime: {value!r}")
-        parsed = parsed.set(microsecond=int(fraction.ljust(6, "0")))
-    return parsed.isoformat()
+    parsed = pendulum.parse(value.strip())
+    if not isinstance(parsed, DateTime):
+        raise ValueError(f"Not a partition datetime: {value!r}")
+    return parsed.in_timezone("UTC").isoformat()
 
 
 def partition_sort_key(dirname: str) -> str:

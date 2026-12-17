@@ -61,6 +61,24 @@ def assert_manifest_lake_layout(manifest: ManifestPayload) -> None:
         )
 
 
+def _raw_run_variants(
+    dataset: LakePath, interval_start: str, interval_end: str, extract_run_datetime: str
+) -> list[LakePath]:
+    """Every hive path one logical raw run can have, configured time format first."""
+    return [
+        dataset
+        / f"__interval_start_datetime={start_k}"
+        / f"__interval_end_datetime={end_k}"
+        / f"__extract_run_datetime={run_k}"
+        for start_k, end_k in zip(
+            partition_value_variants(interval_start),
+            partition_value_variants(interval_end),
+            strict=True,
+        )
+        for run_k in partition_value_variants(extract_run_datetime)
+    ]
+
+
 @dataclass
 class ExtractResult:
     pipeline: str
@@ -178,9 +196,22 @@ class PipelineRunner:
             destination=config.destination.type,
             lake_layout=roots.layout,
         ) as receipt:
-            if is_committed_raw_dir(raw_dir):
+            committed = next(
+                (
+                    p
+                    for p in _raw_run_variants(
+                        raw_dataset_dir(config, self.project_root, settings=self.settings),
+                        start_iso,
+                        end_iso,
+                        extract_ts,
+                    )
+                    if is_committed_raw_dir(p)
+                ),
+                None,
+            )
+            if committed is not None:
                 raise DetConflictError(
-                    f"Committed raw extract already exists at {raw_dir}; "
+                    f"Committed raw extract already exists at {committed}; "
                     "re-extract with a new __extract_run_datetime "
                     "(do not copy data to publish)"
                 )
@@ -470,11 +501,9 @@ class PipelineRunner:
             )
         ]
         if extract_run_datetime:
-            targets = [
-                base / f"__extract_run_datetime={run_k}"
-                for base in bases
-                for run_k in partition_value_variants(extract_run_datetime)
-            ]
+            targets = _raw_run_variants(
+                dataset, interval_start, interval_end, extract_run_datetime
+            )
             for target in targets:
                 if is_committed_raw_dir(target):
                     return target
