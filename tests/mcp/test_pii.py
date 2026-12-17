@@ -229,6 +229,34 @@ def test_model_pii_columns_follow_stg_coalesce_and_rename():
     assert column_category("status", cols) == "suspected"
 
 
+def test_model_pii_columns_rename_is_one_pass_and_exact_drops_stale_names():
+    chain = DbtStgConfig.model_validate({"rename": {"a": "b", "b": "c"}})
+    cols = model_pii_columns({("a",): "direct"}, chain)[()]
+    assert column_category("b", cols) == "direct"
+    assert column_category("c", cols) is None  # c is the untagged original b
+
+    swap = DbtStgConfig.model_validate({"rename": {"email": "contact_email", "status": "email"}})
+    paths = {("email",): "direct"}
+    exact = model_pii_columns(paths, swap, parent_keys={})[()]
+    assert column_category("contact_email", exact) == "direct"
+    assert not column_category("email", exact)  # now holds status
+    # Masking stays conservative: a column named email is still masked.
+    assert column_category("email", model_pii_columns(paths, swap)[()]) == "direct"
+
+
+def test_model_pii_columns_exact_relation_uses_lineage_not_names():
+    stg = DbtStgConfig.model_validate(
+        {"rename": {"id": "order_id"}, "relations": {"line_items": {}}}
+    )
+    paths = {("email",): "direct", ("id",): "quasi"}
+    exact = model_pii_columns(paths, stg, parent_keys={("line_items",): "id"})
+    items = exact[("line_items",)]
+    assert not column_category("email", items)  # item field, not the tagged root email
+    assert column_category("order_id", items) == "quasi"  # parent key, root-renamed
+    loose = model_pii_columns(paths, stg)[("line_items",)]
+    assert column_category("email", loose) == "direct"
+
+
 def test_query_policy_conflicts_are_deterministic_and_real_tags_win():
     policy = {
         "silver_b__x": {"email": "unreviewed", "phone": "quasi"},

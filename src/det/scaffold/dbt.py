@@ -240,9 +240,15 @@ def scaffold_dbt(
     silver_descs = post_stg_description_map(schema_descs, stg_cfg)
     props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
     columns = stg_columns_from_schema(schema, stg_cfg, unique_key=silver.unique_key)
-    pii_tags = model_pii_columns(pii_paths(schema), stg_cfg)
+    parent_keys = {
+        tuple(parts): default_parent_key(schema, silver, rel.parent_key)
+        for parts, _chain, rel in iter_relation_paths(stg_cfg.relations)
+    }
+    pii_tags = model_pii_columns(pii_paths(schema), stg_cfg, parent_keys=parent_keys)
     pii_subjects = model_pii_columns(
-        dict.fromkeys(data_subject_fields(schema), "data_subject"), stg_cfg
+        dict.fromkeys(data_subject_fields(schema), "data_subject"),
+        stg_cfg,
+        parent_keys=parent_keys,
     )
     columns_struct = format_read_json_columns(widen_read_json_columns(schema, stg_cfg))
 

@@ -9,12 +9,14 @@ from collections.abc import Iterable
 from typing import Any
 
 from det.runtime.config.dbt import DbtStgConfig
-from det.scaffold.adapt_scope import FlatAdapt, compile_relation_adapt
+from det.scaffold.adapt_scope import FlatAdapt, compile_relation_adapt, flat_adapt_from_root_stg
 from det.scaffold.dbt_sql import _parent_flat_adapt
 from det.scaffold.flatten import iter_relation_paths, path_parts_to_column
 from det.validation.pii import FieldPath, data_subject_fields, pii_paths, rank
 
 ALL_COLUMNS = "*"
+# Exact maps only: the column is known untagged (beats ``*`` / ``name__*`` patterns).
+UNTAGGED = ""
 META_COLUMNS = frozenset(
     {
         "__row_hash",
@@ -35,11 +37,15 @@ def relation_columns(
     paths: dict[FieldPath, str],
     chain: FieldPath,
     name_parts: FieldPath | None = None,
+    *,
+    exact: bool = False,
 ) -> dict[str, str]:
     """Tagged dbt column names for the model at relation *chain* (``()`` = parent).
 
     *name_parts* are the relation YAML names (spine columns use them, not schema paths).
     Names are default flatten names; :func:`adapt_columns` applies stg renames.
+    Without *exact*, a relation also gets root field names (a same-named item field is
+    masked too); with it, only fields the relation actually selects.
     """
     names = name_parts if name_parts is not None else chain
     cols: dict[str, str] = {}
@@ -61,9 +67,10 @@ def relation_columns(
                 cols.setdefault(path_parts_to_column((*names[: i + 1], *p[len(level) :])), cat)
         # Ancestor grain / flattened leaf, every container column embedding it, and
         # (``name__*``) every column flattened out from under it.
-        for i in range(1, len(p) + 1):
-            cols.setdefault(path_parts_to_column(p[:i]), cat)
-        cols.setdefault(path_parts_to_column(p) + "__*", cat)
+        if not (exact and chain):
+            for i in range(1, len(p) + 1):
+                cols.setdefault(path_parts_to_column(p[:i]), cat)
+            cols.setdefault(path_parts_to_column(p) + "__*", cat)
         if chain and p[: len(chain)] == chain:
             rel = p[len(chain) :]
             for i in range(1, len(rel) + 1):
@@ -88,16 +95,27 @@ def column_category(col: str, cols: dict[str, str], *, trust_meta: bool = True) 
     return cols.get(ALL_COLUMNS)
 
 
-def adapt_columns(cols: dict[str, str], adapt: FlatAdapt) -> dict[str, str]:
-    """*cols* plus the output names stg ``coalesce`` / ``rename`` give tagged columns."""
-    out = dict(cols)
+def adapt_columns(cols: dict[str, str], adapt: FlatAdapt, *, exact: bool = False) -> dict[str, str]:
+    """*cols* plus the output names stg ``coalesce`` / ``rename`` give tagged columns.
+
+    Without *exact*, renamed-away names keep their tag (conservative masking); with it,
+    an output name carries only its own source's tag.
+    """
+    coalesced = dict(cols)
     for target, sources in adapt.coalesce.items():
         cat = max((column_category(s, cols) for s in sources), key=rank, default=None)
-        if cat and rank(cat) > rank(out.get(target)):
-            out[target] = cat
+        if cat and rank(cat) > rank(coalesced.get(target)):
+            coalesced[target] = cat
+    out = dict(coalesced)
+    if exact:
+        for src in adapt.rename:
+            out.pop(src, None)
+    # SQL renames each column once (no chains): read every source from one snapshot.
     for src, dst in adapt.rename.items():
-        cat = column_category(src, out)
-        if cat and rank(cat) > rank(out.get(dst)):
+        cat = column_category(src, coalesced)
+        if exact:
+            out[dst] = cat or UNTAGGED
+        elif cat and rank(cat) > rank(out.get(dst)):
             out[dst] = cat
     return out
 
@@ -136,12 +154,33 @@ def bronze_pii_meta(schema: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def model_pii_columns(
-    paths: dict[FieldPath, str], stg: DbtStgConfig
+    paths: dict[FieldPath, str],
+    stg: DbtStgConfig,
+    *,
+    parent_keys: dict[FieldPath, str] | None = None,
 ) -> dict[FieldPath, dict[str, str]]:
-    """Relation name parts (``()`` = parent model) → tagged output column names."""
-    parent = adapt_columns(relation_columns(paths, ()), _parent_flat_adapt(stg))
+    """Relation name parts (``()`` = parent model) → tagged output column names.
+
+    Conservative name matching (analytics masking) by default. With *parent_keys*
+    (relation name parts → parent key column), exact output lineage for dbt meta.
+    """
+    exact = parent_keys is not None
+    parent = adapt_columns(relation_columns(paths, ()), _parent_flat_adapt(stg), exact=exact)
     out: dict[FieldPath, dict[str, str]] = {(): parent}
+    root_adapt = flat_adapt_from_root_stg(
+        coalesce=stg.coalesce,
+        null_sentinels=stg.null_sentinels,
+        map=stg.map,
+        rename=stg.rename,
+        exclude=stg.exclude,
+    )
     for name_parts, chain, rel in iter_relation_paths(stg.relations):
-        cols = relation_columns(paths, tuple(chain), tuple(name_parts))
-        out[tuple(name_parts)] = adapt_columns(cols, compile_relation_adapt(rel))
+        parts = tuple(name_parts)
+        cols = relation_columns(paths, tuple(chain), parts, exact=exact)
+        cols = adapt_columns(cols, compile_relation_adapt(rel), exact=exact)
+        if parent_keys is not None and parts in parent_keys:
+            # The parent key is the one root field a relation selects (root rename applies).
+            key = parent_keys[parts]
+            cols[root_adapt.rename.get(key, key)] = paths.get((key,), UNTAGGED)
+        out[parts] = cols
     return out
