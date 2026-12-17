@@ -165,7 +165,9 @@ def receipt_path(
     attempt_id: str,
 ) -> LakeRef:
     dt = started_at.astimezone(UTC).date().isoformat()
-    interval_key = f"{to_partition_value(interval_start)}_{to_partition_value(interval_end)}"
+    start_key = to_partition_value(interval_start, style="compact")
+    end_key = to_partition_value(interval_end, style="compact")
+    interval_key = f"{start_key}_{end_key}"
     name = f"{command}__{interval_key}__{attempt_id}.json"
     return lake / "runs" / f"dt={dt}" / pipeline / name
 

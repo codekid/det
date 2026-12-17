@@ -29,8 +29,11 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   `register_view` catalog methods (views stay unsupported).
 - Hive partition values are extended ISO UTC (`2026-08-01T00:00:00Z`, was
   `20260801T000000Z`), so DuckDB types `__interval_*` / `__extract_run_datetime`
-  folder keys as `TIMESTAMP` without `strptime`. **Windows lake roots are no longer
-  supported** (`:` in folder names). Basic-form values are still accepted as input.
+  folder keys as `TIMESTAMP` without `strptime`. The `:` in folder names rules out
+  Windows lake roots; set **`DET_HIVE_TIME_FORMAT=compact`** there to keep writing
+  `20260801T000000Z` (also with microseconds). Readers accept both forms, so lookups
+  find folders written in either mode. Lock and receipt file names always use the
+  compact form.
 - Raw and filesystem-bronze `__extract_run_datetime=` folders keep the run's
   microseconds (`2026-12-17T04:33:16.127293Z`), so two runs of one interval in the same
   second no longer collide and folder names match the row value. Runs are matched

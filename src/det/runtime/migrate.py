@@ -41,8 +41,9 @@ from det.runtime.manifest import (
 from det.runtime.manifest_types import ManifestPayload
 from det.runtime.meta import (
     format_extract_run_datetime,
+    from_partition_value,
     resolve_interval,
-    to_partition_value,
+    to_interval_datetime,
 )
 from det.runtime.naming import apply_naming
 from det.runtime.registry import get_ingestion, get_mapper, get_source
@@ -173,7 +174,7 @@ def _raw_partitions_for_migrate(
     if not all_raw:
         if start is None or end is None:
             raise ValueError("interval start/end required unless all_raw=True")
-        start_key, end_key = to_partition_value(start), to_partition_value(end)
+        start_key, end_key = to_interval_datetime(start), to_interval_datetime(end)
     else:
         start_key = end_key = None
 
@@ -183,7 +184,7 @@ def _raw_partitions_for_migrate(
     for start_dir in sorted(raw_dataset.iterdir()):
         if not start_dir.is_dir() or not start_dir.name.startswith("__interval_start_datetime="):
             continue
-        key = start_dir.name.split("=", 1)[1]
+        key = from_partition_value(start_dir.name.split("=", 1)[1])
         if start_key is not None and end_key is not None:
             if not (start_key <= key < end_key):
                 continue

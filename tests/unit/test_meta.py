@@ -6,18 +6,23 @@ from pathlib import Path
 import pytest
 
 from det.destinations.models import hive_partition_dir
+from det.runtime.lease import lock_id
 from det.runtime.manifest import committed_extract_run_dirs
 from det.runtime.meta import (
+    HIVE_TIME_FORMATS,
     attach_meta,
     data_interval_date,
     format_extract_run_datetime,
     from_partition_value,
+    parse_hive_time_format,
     partition_sort_key,
+    partition_value_variants,
     resolve_interval,
     row_hash,
     to_interval_datetime,
     to_partition_value,
 )
+from det.runtime.settings import DetSettings, use_settings
 
 
 def test_format_extract_run_datetime_is_iso_utc():
@@ -98,6 +103,45 @@ def test_partition_value_is_utc_iso_without_slashes():
         value = to_partition_value(raw)
         assert value == expected
         assert "/" not in value and "+" not in value
+
+
+def test_compact_hive_time_format_is_opt_in(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("DET_HIVE_TIME_FORMAT", raising=False)
+    assert to_partition_value("2026-08-01T00:00:00+00:00") == "2026-08-01T00:00:00Z"
+
+    monkeypatch.setenv("DET_HIVE_TIME_FORMAT", "compact")
+    assert to_partition_value("2026-08-01T00:00:00+00:00") == "20260801T000000Z"
+    run = to_partition_value("2026-12-17T04:33:16.127293+00:00")
+    assert run == "20261217T043316.127293Z"
+    assert from_partition_value(run) == "2026-12-17T04:33:16.127293+00:00"
+    assert partition_value_variants("2026-08-01T00:00:00+00:00") == [
+        "20260801T000000Z",
+        "2026-08-01T00:00:00Z",
+    ]
+
+
+def test_bound_settings_choose_hive_time_format(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("DET_HIVE_TIME_FORMAT", "iso")
+    settings = DetSettings.from_env().with_overrides(hive_time_format="compact")
+    with use_settings(settings):
+        assert to_partition_value("2026-08-01T00:00:00+00:00") == "20260801T000000Z"
+    assert to_partition_value("2026-08-01T00:00:00+00:00") == "2026-08-01T00:00:00Z"
+
+
+def test_unknown_hive_time_format_is_rejected(monkeypatch: pytest.MonkeyPatch):
+    with pytest.raises(ValueError, match="DET_HIVE_TIME_FORMAT"):
+        parse_hive_time_format("basic")
+    monkeypatch.setenv("DET_HIVE_TIME_FORMAT", "basic")
+    with pytest.raises(ValueError, match="DET_HIVE_TIME_FORMAT"):
+        DetSettings.from_env()
+
+
+def test_lock_and_receipt_names_ignore_hive_time_format(monkeypatch: pytest.MonkeyPatch):
+    names = []
+    for style in HIVE_TIME_FORMATS:
+        monkeypatch.setenv("DET_HIVE_TIME_FORMAT", style)
+        names.append(lock_id("p.s", "2026-08-01T00:00:00+00:00", "2026-08-02T00:00:00+00:00"))
+    assert names == ["p.s/20260801T000000Z_20260802T000000Z"] * 2
 
 
 def test_duckdb_types_hive_partition_values(tmp_path: Path):

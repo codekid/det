@@ -93,6 +93,13 @@ __interval_start_datetime=<UTC ISO Z>/
   escape `:` as `%3A` in partitions they write and may reject a literal `:` in a
   path segment; point them at Iceberg bronze or the manifest rather than the raw
   hive tree.
+- `DET_HIVE_TIME_FORMAT=compact` (default `iso`) writes the basic form instead:
+  `20260801T000000Z`, `20261217T043316.127293Z`. Use it for Windows lake roots.
+  DuckDB then reads the keys as `VARCHAR`; parse with
+  `strptime(k, ['%Y%m%dT%H%M%SZ', '%Y%m%dT%H%M%S.%fZ'])`. DET readers accept both
+  forms, so switching modes does not orphan existing folders, but a re-run in the
+  other mode lands under a second interval folder. Pick one per lake. Lock and
+  receipt file names always use the compact form.
 - JSONL bronze rows carry the same `__*` columns as the hive keys. Hand-written
   DuckDB queries should pass `hive_partitioning=false` so the typed row values,
   not the folder values, are read (scaffolded dbt sources already do).
@@ -190,7 +197,8 @@ Requires a new **`LAKE_LAYOUT`**, changelog entry, and an explicit migration or
 - Hive values change from `20260801T000000Z` to `2026-08-01T00:00:00Z`, and
   `__extract_run_datetime` keeps microseconds (`2026-12-17T04:33:16.127293Z`).
   Layout stays **2** because no lake predates it in use; re-extract any older dev
-  lake. The basic form is still accepted as caller input (e.g. MCP arguments).
+  lake. The basic form stays available as `DET_HIVE_TIME_FORMAT=compact` (Windows)
+  and is accepted as caller input (e.g. MCP arguments).
 
 ### Layout 2 only — published 2026-09-08 (package 0.9.0)
 

@@ -197,6 +197,52 @@ def test_extract_then_load_shares_run_stamp(project_root: Path, tmp_path: Path):
 
 
 @pytest.mark.integration
+def test_compact_hive_mode_round_trips_with_iso_reader(
+    project_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Compact folders written by one process are found by an iso-mode load and migrate."""
+    pipe_path = _storm_pipeline(project_root, tmp_path)
+    monkeypatch.setenv("DET_HIVE_TIME_FORMAT", "compact")
+    extracted = PipelineRunner(tmp_path).extract(
+        pipe_path, interval_start="2026-08-06", interval_end="2026-08-07"
+    )
+    assert extracted.raw_dir is not None
+    start, end, run = extracted.raw_dir.parts[-3:]
+    assert start == "__interval_start_datetime=20260806T000000Z"
+    assert end == "__interval_end_datetime=20260807T000000Z"
+    assert ":" not in run and "-" not in run.split("=", 1)[1]
+
+    monkeypatch.setenv("DET_HIVE_TIME_FORMAT", "iso")
+    runner = PipelineRunner(tmp_path)
+    loaded = runner.load(
+        pipe_path, interval_start=extracted.interval_start, interval_end=extracted.interval_end
+    )
+    assert loaded.rows == 2
+    assert loaded.raw_dir == extracted.raw_dir
+    assert loaded.partition_dir.parts[-3] == "__interval_start_datetime=2026-08-06T00:00:00Z"
+
+    pinned = runner.load(
+        pipe_path,
+        interval_start=extracted.interval_start,
+        interval_end=extracted.interval_end,
+        extract_run_datetime=extracted.extract_run_datetime,
+    )
+    assert pinned.raw_dir == extracted.raw_dir
+
+    mig = BronzeMigrator(tmp_path).migrate(
+        pipeline=pipe_path,
+        to_bronze="noaa.storm_events_rebuilt",
+        schema_path=project_root / "schemas/noaa/storm_events/storm_events.schema.yaml",
+        mapper_name="identity",
+        interval_start="2026-08-06",
+        interval_end="2026-08-07",
+        lake_path=str(tmp_path / "lake"),
+        ingestion_library="thin",
+    )
+    assert mig.rows == 2
+
+
+@pytest.mark.integration
 def test_multi_day_window_lands_one_partition(project_root: Path, tmp_path: Path):
     """One det run = one partition for the full requested window."""
     pipe_path = _storm_pipeline(project_root, tmp_path)
