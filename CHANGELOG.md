@@ -10,11 +10,29 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ## [Unreleased]
 
+### Added
+
+- `det scaffold-dbt` writes PII policy into `_silver__models.yml`: model
+  `config.meta.det_classification` (`tier`, `regimes`) from pipeline `classification`,
+  and `config.meta.det_pii` (`category`, `data_subject`) on every `x-det-pii` tagged
+  output column, parent and relation models. The bronze table in `sources.yml` gets
+  `meta.det_classification` and per-column `det_pii`; a column holding tagged nested
+  fields lists them under `det_pii.fields` (relative path → tag). Existing entries
+  need `--force`.
+
 ### Changed
 
+- Requires `dbt-core>=1.10` (was `>=1.9`): scaffolded YAML puts column meta under
+  `config:`, which dbt 1.9 does not accept.
 - `[iceberg]` extra requires `pyiceberg>=0.12` (was `>=0.8`). 0.12 checks concurrent
   commits during deletes. DET's `hadoop` catalog implements the new `load_view` /
   `register_view` catalog methods (views stay unsupported).
+
+### Fixed
+
+- MCP `query_analytics` masked tagged fields under their flatten names only; a
+  `dbt.stg.rename` / `coalesce` output of a tagged field (e.g. `email` →
+  `contact_email`) is now masked too.
 
 ## [0.13.0] - 2026-12-11
 

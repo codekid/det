@@ -16,6 +16,8 @@ sources:
         meta:
           formatter: "{% if target.name != 'bigquery' %}template{% endif %}"
           external_location: "{% if target.name != 'bigquery' %}iceberg_scan('{{ env_var('DET_LAKE_PATH_BRONZE', env_var('DET_LAKE_PATH', '../data/lake') ~ '/bronze') }}/example_api/events_v1'){% endif %}"
+          det_classification:
+            tier: internal
         columns:
         - name: id
           description: Upstream event id (stable primary key).
@@ -58,16 +60,39 @@ sources:
         meta:
           formatter: "{% if target.name != 'bigquery' %}template{% endif %}"
           external_location: "{% if target.name != 'bigquery' %}iceberg_scan('{{ env_var('DET_LAKE_PATH_BRONZE', env_var('DET_LAKE_PATH', '../data/lake') ~ '/bronze') }}/example_api/orders_v1'){% endif %}"
+          det_classification:
+            tier: confidential
+            regimes:
+            - gdpr
         columns:
         - name: id
           tests:
           - not_null
         - name: currency
         - name: customer
+          config:
+            meta:
+              det_pii:
+                fields:
+                  id:
+                    category: direct
+                    data_subject: true
+                  default_address:
+                    category: location
         - name: discount_codes
         - name: email
+          config:
+            meta:
+              det_pii:
+                category: direct
         - name: line_items
         - name: shipping_address
+          config:
+            meta:
+              det_pii:
+                fields:
+                  geo:
+                    category: location
         - name: status
         - name: __row_hash
           description: DET content hash used for silver dedupe.
@@ -100,6 +125,8 @@ sources:
         meta:
           formatter: "{% if target.name != 'bigquery' %}template{% endif %}"
           external_location: "{% if target.name != 'bigquery' %}iceberg_scan('{{ env_var('DET_LAKE_PATH_BRONZE', env_var('DET_LAKE_PATH', '../data/lake') ~ '/bronze') }}/noaa/storm_events_v1'){% endif %}"
+          det_classification:
+            tier: public
         columns:
         - name: begin_day
           description: Day of the month the event began (DD).
@@ -230,6 +257,8 @@ sources:
         meta:
           formatter: "{% if target.name != 'bigquery' %}template{% endif %}"
           external_location: "{% if target.name != 'bigquery' %}iceberg_scan('{{ env_var('DET_LAKE_PATH_BRONZE', env_var('DET_LAKE_PATH', '../data/lake') ~ '/bronze') }}/noaa/fatalities_v1'){% endif %}"
+          det_classification:
+            tier: public
         columns:
         - name: event_id
           description: NWS-assigned id for each individual storm event within an episode; primary key linking details, locations, and fatalities.
@@ -276,6 +305,8 @@ sources:
         meta:
           formatter: "{% if target.name != 'bigquery' %}template{% endif %}"
           external_location: "{% if target.name != 'bigquery' %}iceberg_scan('{{ env_var('DET_LAKE_PATH_BRONZE', env_var('DET_LAKE_PATH', '../data/lake') ~ '/bronze') }}/noaa/locations_v1'){% endif %}"
+          det_classification:
+            tier: public
         columns:
         - name: episode_id
           description: NWS-assigned id for the storm episode; an episode may contain multiple events.
@@ -335,6 +366,8 @@ sources:
         meta:
           formatter: "{% if target.name != 'bigquery' %}template{% endif %}"
           external_location: "{% if target.name != 'bigquery' %}read_json('{{ env_var('DET_LAKE_PATH_BRONZE', env_var('DET_LAKE_PATH', '../data/lake') ~ '/bronze') }}/openlibrary/subjects_v1/**/data.jsonl', columns={'key': 'VARCHAR', 'subject_key': 'VARCHAR', 'title': 'VARCHAR', 'edition_count': 'BIGINT', 'cover_id': 'BIGINT', 'cover_edition_key': 'VARCHAR', 'first_publish_year': 'BIGINT', 'has_fulltext': 'BOOLEAN', 'public_scan': 'BOOLEAN', 'printdisabled': 'BOOLEAN', 'ia': 'VARCHAR', 'lending_edition': 'VARCHAR', 'lending_identifier': 'VARCHAR', 'authors': 'JSON', 'subject': 'JSON', 'ia_collection': 'JSON', 'availability': 'JSON', '__row_hash': 'VARCHAR', '__filename': 'VARCHAR', '__extract_run_datetime': 'TIMESTAMP', '__bronze_loaded_at': 'TIMESTAMP', '__interval_start_datetime': 'TIMESTAMP', '__interval_end_datetime': 'TIMESTAMP', '__data_interval_date': 'DATE'}, union_by_name=true, hive_partitioning=false){% endif %}"
+          det_classification:
+            tier: public
         columns:
         - name: cover_edition_key
         - name: cover_id

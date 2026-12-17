@@ -14,6 +14,21 @@ PII_KEY = "x-det-pii"
 
 FieldPath = tuple[str, ...]
 
+# Table-wide mask categories (from ``classification.tier``), vs a field tag's category.
+UNREVIEWED = "unreviewed"
+RESTRICTED = "restricted"
+SUSPECTED = "suspected"
+SHAPE_ONLY = frozenset({UNREVIEWED, RESTRICTED})
+
+
+def rank(cat: str | None) -> int:
+    """Strictness when policies merge: field tag > shapes > pattern scan > none."""
+    if cat is None:
+        return 0
+    if cat == SUSPECTED:
+        return 1
+    return 2 if cat in SHAPE_ONLY else 3
+
 # Name hints, matched on ``_``-separated tokens of the leaf name (after snake_case).
 _NAME_HINTS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (cat, re.compile(rf"(?:^|_)(?:{words})(?:_|$)"))
@@ -114,13 +129,18 @@ def pii_paths(schema: dict[str, Any]) -> dict[FieldPath, str]:
     return out
 
 
-def data_subject_paths(schema: dict[str, Any]) -> list[str]:
-    """Dotted paths tagged ``data_subject: true`` (the id of the person a row is about)."""
+def data_subject_fields(schema: dict[str, Any]) -> list[FieldPath]:
+    """Paths tagged ``data_subject: true`` (the id of the person a row is about)."""
     return sorted(
-        ".".join(path)
+        path
         for path, node in iter_props(schema)
         if isinstance(node.get(PII_KEY), dict) and node[PII_KEY].get("data_subject") is True
     )
+
+
+def data_subject_paths(schema: dict[str, Any]) -> list[str]:
+    """Dotted :func:`data_subject_fields`."""
+    return [".".join(path) for path in data_subject_fields(schema)]
 
 
 def suggested_paths(schema: dict[str, Any]) -> list[str]:

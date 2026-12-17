@@ -9,7 +9,7 @@ from typing import Any
 import yaml
 
 from det.logging import get_logger
-from det.runtime.config import DbtDocsConfig, DbtSilverConfig
+from det.runtime.config import ClassificationConfig, DbtDocsConfig, DbtSilverConfig
 
 from .dbt_sql import (
     _META_COLUMN_DESCRIPTIONS,
@@ -45,6 +45,8 @@ def _table_entry_yaml(
     column_descriptions: dict[str, str] | None = None,
     schema_properties: dict[str, Any] | None = None,
     bronze_source: str = "filesystem",
+    classification: ClassificationConfig | None = None,
+    pii_columns: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     """
     Emit a sources.yml table block as text (not yaml.dump).
@@ -53,6 +55,7 @@ def _table_entry_yaml(
     """
     descs = column_descriptions or {}
     props = schema_properties or {}
+    pii = pii_columns or {}
 
     identity: list[str] = []
     payload: list[str] = []
@@ -84,6 +87,8 @@ def _table_entry_yaml(
             entry["description"] = _META_COLUMN_DESCRIPTIONS[name]
         elif name in descs:
             entry["description"] = descs[name]
+        if name in pii:
+            entry["config"] = {"meta": {"det_pii": pii[name]}}
         if name == "__row_hash" or name in required:
             entry["tests"] = ["not_null"]
         columns.append(entry)
@@ -109,29 +114,22 @@ def _table_entry_yaml(
     endif = "{% endif %}"
     if bronze_source == "iceberg":
         loc = f"iceberg_scan('{bronze_path}')"
-        lines = [
-            f"      - name: {table}",
-            desc_indented,
-            "        meta:",
-            f'          formatter: "{if_not_bq}template{endif}"',
-            f'          external_location: "{if_not_bq}{loc}{endif}"',
-            "        columns:",
-            cols_indented,
-        ]
-        return "\n".join(lines)
-    loc = (
-        f"read_json('{bronze_path}/**/data.jsonl', "
-        f"columns={columns_struct}, union_by_name=true, hive_partitioning=false)"
-    )
+    else:
+        loc = (
+            f"read_json('{bronze_path}/**/data.jsonl', "
+            f"columns={columns_struct}, union_by_name=true, hive_partitioning=false)"
+        )
     lines = [
         f"      - name: {table}",
         desc_indented,
         "        meta:",
         f'          formatter: "{if_not_bq}template{endif}"',
         f'          external_location: "{if_not_bq}{loc}{endif}"',
-        "        columns:",
-        cols_indented,
     ]
+    if classification is not None:
+        det_cls = classification.model_dump(exclude_defaults=True)
+        lines.append(_yaml_block({"det_classification": det_cls}, indent=10))
+    lines += ["        columns:", cols_indented]
     return "\n".join(lines)
 
 
@@ -207,6 +205,8 @@ def _merge_sources_table(
     column_descriptions: dict[str, str] | None = None,
     schema_properties: dict[str, Any] | None = None,
     bronze_source: str = "filesystem",
+    classification: ClassificationConfig | None = None,
+    pii_columns: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     """
     Merge a bronze table into sources.yml under ``bronze_{provider}``.
@@ -224,6 +224,8 @@ def _merge_sources_table(
         column_descriptions=column_descriptions,
         schema_properties=schema_properties,
         bronze_source=bronze_source,
+        classification=classification,
+        pii_columns=pii_columns,
     )
 
     if not sources_path.exists():
@@ -349,6 +351,8 @@ def _merge_silver_models_yml(
     model_description: str | None = None,
     column_descriptions: dict[str, str] | None = None,
     docs: DbtDocsConfig | None = None,
+    classification: ClassificationConfig | None = None,
+    pii_columns: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     model_name = f"silver_{dataset}"
     if models_yml.exists():
@@ -392,6 +396,7 @@ def _merge_silver_models_yml(
             return mapped[name]
         return None
 
+    pii = pii_columns or {}
     columns_out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for name, tests in by_col.items():
@@ -399,6 +404,8 @@ def _merge_silver_models_yml(
         desc = _desc_for(name)
         if desc:
             entry["description"] = desc
+        if name in pii:
+            entry["config"] = {"meta": {"det_pii": pii[name]}}
         entry["tests"] = tests
         columns_out.append(entry)
         seen.add(name)
@@ -406,14 +413,24 @@ def _merge_silver_models_yml(
     for name, text in docs_cols.items():
         if name in seen:
             continue
-        columns_out.append({"name": name, "description": text})
+        doc_col: dict[str, Any] = {"name": name, "description": text}
+        if name in pii:
+            doc_col["config"] = {"meta": {"det_pii": pii[name]}}
+        columns_out.append(doc_col)
         seen.add(name)
+    for name, tag in pii.items():
+        if name not in seen:
+            columns_out.append({"name": name, "config": {"meta": {"det_pii": tag}}})
 
     entry = {
         "name": model_name,
         "description": model_description or f"Cleaned, deduped {dataset} (silver)",
-        "columns": columns_out,
     }
+    if classification is not None:
+        entry["config"] = {
+            "meta": {"det_classification": classification.model_dump(exclude_defaults=True)}
+        }
+    entry["columns"] = columns_out
 
     if existing is not None and not force:
         actions.append(
