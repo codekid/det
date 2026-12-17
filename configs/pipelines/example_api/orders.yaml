@@ -24,3 +24,5 @@ wire_version: 1
 classification:
   tier: confidential
   regimes: [gdpr]
+retention:
+  raw: 14d

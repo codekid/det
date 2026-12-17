@@ -43,7 +43,10 @@ values, and keys are shown as sent. The rest follows the pipeline YAML
 
 Choosing the tier is a human decision; changes to `configs/pipelines/` deserve code
 review (e.g. `CODEOWNERS`). `regimes: [gdpr]` makes `det check` require a
-`data_subject: true` field so a person's rows can be located later.
+`data_subject: true` field so a person's rows can be located later, and
+`retention.raw` (`Nh` / `Nd`, warned at 30d or more): how long raw files are kept
+after the extract run is in bronze. DET does not expire raw yet; the setting is
+declared now so raw expiry can rely on it.
 
 `det scaffold-dbt` copies both into `_silver__models.yml` for dbt and catalog
 tooling: model `config.meta.det_classification` (`tier`, `regimes`) and, on every
