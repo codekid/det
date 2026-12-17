@@ -304,7 +304,10 @@ def check_approval(
     if rec.get("plan_digest") != expected or list(rec.get("argv") or []) != list(argv):
         raise ApprovalError(
             "approval_argv_mismatch",
-            f"approval {approval_id} argv/digest does not match this command",
+            f"approval {approval_id} argv/digest does not match this command; "
+            f"approved {json.dumps(list(rec.get('argv') or []))}, "
+            f"this command needs {json.dumps(list(argv))} "
+            f"(re-approve with --command {command} --argv-json of the latter)",
         )
     return rec
 

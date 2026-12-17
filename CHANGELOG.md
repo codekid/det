@@ -33,6 +33,12 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 - MCP `query_analytics` masked tagged fields under their flatten names only; a
   `dbt.stg.rename` / `coalesce` output of a tagged field (e.g. `email` →
   `contact_email`) is now masked too.
+- `diff_partitions` / `diagnose_pipeline` reported every Iceberg run as both
+  `raw_without_bronze` and `bronze_without_raw` (and suggested a re-load): raw
+  hive keys are second-precision while Iceberg bronze keeps microseconds. Runs
+  now pair at second precision.
+- `approval_argv_mismatch` now prints the approved argv and the argv the command
+  needs, so a hand-written `det approve --argv-json` can be corrected in one step.
 
 ## [0.13.0] - 2026-12-11
 

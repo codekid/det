@@ -14,7 +14,9 @@ from det.runtime.limits import DEFAULT_LIST_LIMIT, clamp_list_limit
 from det.runtime.manifest import is_committed_raw_dir
 from det.runtime.meta import (
     from_partition_value,
+    identity_iso,
     to_interval_datetime,
+    to_partition_value,
 )
 
 from ._common import (
@@ -40,6 +42,12 @@ def to_interval_or_partition(value: str) -> str:
         except Exception:  # noqa: S110  # fall through to to_interval_datetime
             pass
     return to_interval_datetime(compact)
+
+
+def _pair_key(run: dict[str, Any]) -> tuple[str, str, str]:
+    """Raw hive keys are second-precision; Iceberg bronze keeps the row's microseconds."""
+    start, end, extract_run = _run_key(run)
+    return start, end, from_partition_value(to_partition_value(identity_iso(extract_run)))
 
 
 def _raw_run_dir(run: dict[str, Any], root: Path) -> Path | LakeRef:
@@ -81,8 +89,8 @@ def diff_partitions(
         interval_end=interval_end,
     )
 
-    raw_by_key = {_run_key(r): r for r in raw_runs}
-    bronze_by_key = {_run_key(r): r for r in bronze_runs}
+    raw_by_key = {_pair_key(r): r for r in raw_runs}
+    bronze_by_key = {_pair_key(r): r for r in bronze_runs}
     raw_keys = set(raw_by_key)
     bronze_keys = set(bronze_by_key)
 
