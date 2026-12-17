@@ -29,10 +29,10 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   `register_view` catalog methods (views stay unsupported).
 - Raw and filesystem-bronze `__extract_run_datetime=` folders keep the run's
   microseconds (`20261217T034614.250487Z`), so two runs of one interval in the same
-  second no longer collide and folder names match the row value. Layout stays 2 and
-  second-precision folders still read; **older DET releases cannot parse the new
-  folders**, so upgrade every reader of a lake (CLI, Airflow image) before writing.
-  Latest-run picks (load, migrate, prune) order by instant instead of folder name.
+  second no longer collide and folder names match the row value. Runs are matched
+  on the exact instant everywhere (raw↔bronze, bronze↔silver), so lakes written by
+  earlier releases should be re-extracted. Latest-run picks (load, migrate, prune)
+  order by instant instead of folder name.
 
 ### Fixed
 
@@ -41,14 +41,12 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   `contact_email`) is now masked too.
 - `diff_partitions` / `diagnose_pipeline` reported every Iceberg run as both
   `raw_without_bronze` and `bronze_without_raw` (and suggested a re-load): raw
-  hive keys were second-precision while Iceberg bronze keeps microseconds. Runs
-  now pair exactly, falling back to the whole second for legacy folders.
+  hive keys were second-precision while Iceberg bronze keeps microseconds.
 - Silver catch-up (`diff_bronze_silver`) reported runs that silver already covered
   as holes whenever the extract run had sub-second precision (every real run):
   DuckDB/Postgres bronze listings rounded run keys to whole seconds and JSONL
   listings read second-precision folder names, while silver keeps the exact
-  instant. SQL listings now keep the row's precision; JSONL is fixed for runs
-  written with sub-second folders.
+  instant. All listings now carry the exact instant.
 - `approval_argv_mismatch` now prints the approved argv and the argv the command
   needs, so a hand-written `det approve --argv-json` can be corrected in one step.
 

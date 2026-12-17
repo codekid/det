@@ -88,8 +88,8 @@ def from_partition_value(value: str) -> str:
     """
     Expand a compact hive partition value back to ISO 8601 UTC.
 
-    Accepts second-precision (layout 2 before sub-second runs) and fractional
-    values. Legacy extract-run folders without a trailing Z are treated as UTC.
+    The fraction is optional (it is omitted when zero). Legacy extract-run
+    folders without a trailing Z are treated as UTC.
     """
     compact = value.strip().removesuffix("Z")
     whole, _, fraction = compact.partition(".")
@@ -101,16 +101,8 @@ def from_partition_value(value: str) -> str:
     return parsed.isoformat()
 
 
-def to_second_iso(value: object) -> str:
-    """ISO UTC truncated to whole seconds (pairs legacy second-precision folders)."""
-    parsed = pendulum.parse(identity_iso(value))
-    if not isinstance(parsed, DateTime):
-        raise ValueError(f"Not a datetime: {value!r}")
-    return parsed.set(microsecond=0).isoformat()
-
-
 def partition_sort_key(dirname: str) -> str:
-    """Order hive leaves by instant: name order puts `…14.5Z` before `…14Z`."""
+    """Order hive leaves by instant: name order puts `…14.5Z` before a whole-second `…14Z`."""
     value = dirname.split("=", 1)[1] if "=" in dirname else dirname
     try:
         return to_interval_datetime(from_partition_value(value))

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from det.destinations.models import hive_partition_dir
-from det.runtime.manifest import committed_extract_run_dirs, find_committed_extract_run_dir
+from det.runtime.manifest import committed_extract_run_dirs
 from det.runtime.meta import (
     attach_meta,
     data_interval_date,
@@ -17,7 +17,6 @@ from det.runtime.meta import (
     row_hash,
     to_interval_datetime,
     to_partition_value,
-    to_second_iso,
 )
 
 
@@ -33,16 +32,16 @@ def test_extract_run_partition_matches_column_instant():
     assert from_partition_value(to_partition_value(stamp)) == stamp
 
 
-def test_partition_value_reads_legacy_and_orders_by_instant():
+def test_partition_value_orders_by_instant():
     assert from_partition_value("20260806T150405Z") == "2026-08-06T15:04:05+00:00"
     assert from_partition_value("20260806T150405.5Z") == "2026-08-06T15:04:05.500000+00:00"
+    # A run landing on a whole second omits the fraction and must still sort by time.
     names = [
         "__extract_run_datetime=20260806T150405.000002Z",
         "__extract_run_datetime=20260806T150405Z",
         "__extract_run_datetime=20260806T150404.999999Z",
     ]
     assert sorted(names, key=partition_sort_key) == [names[2], names[1], names[0]]
-    assert to_second_iso("2026-08-06T15:04:05.999999+00:00") == "2026-08-06T15:04:05+00:00"
 
 
 def test_data_interval_date():
@@ -108,15 +107,11 @@ def test_same_second_runs_get_distinct_ordered_folders(tmp_path: Path):
         (leaf / "meta" / "manifest.json").write_text("{}", encoding="utf-8")
         return leaf
 
-    legacy = commit("2026-08-06T15:04:04+00:00")
-    first = commit("2026-08-06T15:04:05.900000+00:00")
-    second = commit("2026-08-06T15:04:05.000001+00:00")
-    assert committed_extract_run_dirs(tmp_path) == [legacy, second, first]
-    assert find_committed_extract_run_dir(tmp_path, "2026-08-06T15:04:05.9+00:00") == first
-    # Row instant against a legacy whole-second folder.
-    assert find_committed_extract_run_dir(tmp_path, "2026-08-06T15:04:04.25+00:00") == legacy
-    # A whole-second value is ambiguous when two runs share that second.
-    assert find_committed_extract_run_dir(tmp_path, "2026-08-06T15:04:05+00:00") is None
+    late = commit("2026-08-06T15:04:05.900000+00:00")
+    whole = commit("2026-08-06T15:04:05+00:00")
+    early = commit("2026-08-06T15:04:05.000001+00:00")
+    assert len({late.name, whole.name, early.name}) == 3
+    assert committed_extract_run_dirs(tmp_path) == [whole, early, late]
 
 
 def test_partition_dir_nests_interval_keys_without_day():
