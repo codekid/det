@@ -46,7 +46,8 @@ review (e.g. `CODEOWNERS`). `regimes: [gdpr]` makes `det check` require a
 `data_subject: true` field so a person's rows can be located later, and
 `retention.raw` (`Nh` / `Nd`, warned at 30d or more): how long raw files are kept
 after the extract run is in bronze. DET does not expire raw yet; the setting is
-declared now so raw expiry can rely on it.
+declared now so raw expiry can rely on it. Raw expiry and erasure are proposed in
+[gdpr-retention-erasure.md](gdpr-retention-erasure.md) (not implemented).
 
 `det scaffold-dbt` copies both into `_silver__models.yml` for dbt and catalog
 tooling: model `config.meta.det_classification` (`tier`, `regimes`) and, on every
