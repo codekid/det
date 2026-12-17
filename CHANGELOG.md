@@ -27,8 +27,12 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 - `[iceberg]` extra requires `pyiceberg>=0.12` (was `>=0.8`). 0.12 checks concurrent
   commits during deletes. DET's `hadoop` catalog implements the new `load_view` /
   `register_view` catalog methods (views stay unsupported).
+- Hive partition values are extended ISO UTC (`2026-08-01T00:00:00Z`, was
+  `20260801T000000Z`), so DuckDB types `__interval_*` / `__extract_run_datetime`
+  folder keys as `TIMESTAMP` without `strptime`. **Windows lake roots are no longer
+  supported** (`:` in folder names). Basic-form values are still accepted as input.
 - Raw and filesystem-bronze `__extract_run_datetime=` folders keep the run's
-  microseconds (`20261217T034614.250487Z`), so two runs of one interval in the same
+  microseconds (`2026-12-17T04:33:16.127293Z`), so two runs of one interval in the same
   second no longer collide and folder names match the row value. Runs are matched
   on the exact instant everywhere (raw↔bronze, bronze↔silver), so lakes written by
   earlier releases should be re-extracted. Latest-run picks (load, migrate, prune)

@@ -28,18 +28,19 @@ def test_format_extract_run_datetime_is_iso_utc():
 def test_extract_run_partition_matches_column_instant():
     """Path and column are two encodings of the same run-start instant."""
     stamp = "2026-08-06T15:04:05.123456+00:00"
-    assert to_partition_value(stamp) == "20260806T150405.123456Z"
+    assert to_partition_value(stamp) == "2026-08-06T15:04:05.123456Z"
     assert from_partition_value(to_partition_value(stamp)) == stamp
 
 
 def test_partition_value_orders_by_instant():
-    assert from_partition_value("20260806T150405Z") == "2026-08-06T15:04:05+00:00"
+    assert from_partition_value("2026-08-06T15:04:05Z") == "2026-08-06T15:04:05+00:00"
+    # Basic form is still accepted as caller input.
     assert from_partition_value("20260806T150405.5Z") == "2026-08-06T15:04:05.500000+00:00"
     # A run landing on a whole second omits the fraction and must still sort by time.
     names = [
-        "__extract_run_datetime=20260806T150405.000002Z",
-        "__extract_run_datetime=20260806T150405Z",
-        "__extract_run_datetime=20260806T150404.999999Z",
+        "__extract_run_datetime=2026-08-06T15:04:05.000002Z",
+        "__extract_run_datetime=2026-08-06T15:04:05Z",
+        "__extract_run_datetime=2026-08-06T15:04:04.999999Z",
     ]
     assert sorted(names, key=partition_sort_key) == [names[2], names[1], names[0]]
 
@@ -87,17 +88,36 @@ def test_resolve_interval_rejects_end_before_start():
         resolve_interval("2026-08-06", "2026-08-05")
 
 
-def test_partition_value_is_path_safe():
-    """Hive directory names cannot hold the '/' and ':' the meta columns use."""
+def test_partition_value_is_utc_iso_without_slashes():
+    """Hive values are one path segment in UTC: no '/' and no '+HH:MM' offset."""
     for raw, expected in (
-        ("2026-08-01T00:00:00+00:00", "20260801T000000Z"),
-        ("2026-08-06T19:30:00-05:00", "20260807T003000Z"),
-        ("2026-08-06T23:13:44.200000+00:00", "20260806T231344.200000Z"),
-        ("2026/08/06 23:13:44.2", "20260806T231344"),  # legacy extract-run format
+        ("2026-08-01T00:00:00+00:00", "2026-08-01T00:00:00Z"),
+        ("2026-08-06T19:30:00-05:00", "2026-08-07T00:30:00Z"),
+        ("2026-08-06T23:13:44.200000+00:00", "2026-08-06T23:13:44.200000Z"),
     ):
         value = to_partition_value(raw)
         assert value == expected
-        assert "/" not in value and ":" not in value
+        assert "/" not in value and "+" not in value
+
+
+def test_duckdb_types_hive_partition_values(tmp_path: Path):
+    duckdb = pytest.importorskip("duckdb")
+    leaf = hive_partition_dir(
+        tmp_path,
+        interval_start_datetime="2026-08-01T00:00:00+00:00",
+        interval_end_datetime="2026-08-02T00:00:00+00:00",
+        extract_run_datetime="2026-08-06T23:13:44.200000+00:00",
+    )
+    leaf.mkdir(parents=True)
+    (leaf / "x.json").write_text('{"a": 1}', encoding="utf-8")
+    con = duckdb.connect()
+    con.execute("SET TimeZone='UTC'")
+    row = con.sql(
+        "select typeof(__interval_start_datetime), typeof(__extract_run_datetime), "
+        "__extract_run_datetime::varchar "
+        f"from read_json('{tmp_path}/**/*.json', hive_partitioning=true)"
+    ).fetchone()
+    assert row == ("TIMESTAMP", "TIMESTAMP", "2026-08-06 23:13:44.2")
 
 
 def test_same_second_runs_get_distinct_ordered_folders(tmp_path: Path):
@@ -122,8 +142,8 @@ def test_partition_dir_nests_interval_keys_without_day():
         extract_run_datetime="2026-08-06T23:13:44.200000+00:00",
     )
     assert path.parts[-3:] == (
-        "__interval_start_datetime=20260801T000000Z",
-        "__interval_end_datetime=20260802T000000Z",
-        "__extract_run_datetime=20260806T231344.200000Z",
+        "__interval_start_datetime=2026-08-01T00:00:00Z",
+        "__interval_end_datetime=2026-08-02T00:00:00Z",
+        "__extract_run_datetime=2026-08-06T23:13:44.200000Z",
     )
     assert not any(p.startswith("__data_interval_date=") for p in path.parts)

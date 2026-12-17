@@ -58,40 +58,37 @@ def resolve_interval(start: str, end: str | None = None) -> tuple[str, str]:
     return start_iso, end_iso
 
 
-_LEGACY_EXTRACT_RUN_FORMAT = "YYYY/MM/DD HH:mm:ss.S"
-
-
 def to_partition_value(value: str) -> str:
     """
-    Compact a datetime meta value into a path-safe hive partition value.
+    Encode a datetime meta value as a hive partition value.
 
-    A directory name cannot carry the '/' and ':' that ISO datetimes use, so the
-    partition holds the basic ISO 8601 form of the same UTC instant:
-    2026-08-01T00:00:00+00:00 -> 20260801T000000Z. A non-zero sub-second part is
-    kept as six fraction digits (20261217T034614.250487Z) so an extract-run
-    folder names the exact instant its rows carry. Legacy
-    `yyyy/mm/dd HH:mm:ss.S` extract-run values are still accepted and treated as
-    naive local wall-clock for path encoding only.
+    Extended ISO 8601 UTC with a ``Z`` suffix, e.g. 2026-08-01T00:00:00Z, so
+    DuckDB and other hive readers type the key as TIMESTAMP. A non-zero
+    sub-second part is kept as six fraction digits (2026-12-17T04:33:16.127293Z)
+    so an extract-run folder names the exact instant its rows carry. Colons rule
+    out Windows lake roots.
     """
-    if "/" in value:
-        parsed = pendulum.from_format(value, _LEGACY_EXTRACT_RUN_FORMAT)
-        return parsed.format("YYYYMMDDTHHmmss")
     parsed = pendulum.parse(value)
     if not isinstance(parsed, DateTime):
         raise ValueError(f"Not a partition datetime: {value!r}")
     utc = parsed.in_timezone("UTC")
     fraction = f".{utc.microsecond:06d}" if utc.microsecond else ""
-    return utc.format("YYYYMMDDTHHmmss") + fraction + "Z"
+    return utc.format("YYYY-MM-DDTHH:mm:ss") + fraction + "Z"
 
 
 def from_partition_value(value: str) -> str:
     """
-    Expand a compact hive partition value back to ISO 8601 UTC.
+    Decode a hive partition value to ISO 8601 UTC.
 
-    The fraction is optional (it is omitted when zero). Legacy extract-run
-    folders without a trailing Z are treated as UTC.
+    Also accepts the basic form (20260801T000000Z) that callers may type.
     """
-    compact = value.strip().removesuffix("Z")
+    text = value.strip()
+    if "-" in text or ":" in text:
+        parsed_iso = pendulum.parse(text)
+        if not isinstance(parsed_iso, DateTime):
+            raise ValueError(f"Not a partition datetime: {value!r}")
+        return parsed_iso.in_timezone("UTC").isoformat()
+    compact = text.removesuffix("Z")
     whole, _, fraction = compact.partition(".")
     parsed = pendulum.from_format(whole, "YYYYMMDDTHHmmss", tz="UTC")
     if fraction:

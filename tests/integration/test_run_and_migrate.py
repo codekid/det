@@ -45,8 +45,8 @@ def test_run_noaa_fixture_to_bronze(project_root: Path, tmp_path: Path):
     assert (result.raw_dir / "data").is_dir()
 
     start, end, run = result.partition_dir.parts[-3:]
-    assert start == "__interval_start_datetime=20260806T000000Z"
-    assert end == "__interval_end_datetime=20260807T000000Z"
+    assert start == "__interval_start_datetime=2026-08-06T00:00:00Z"
+    assert end == "__interval_end_datetime=2026-08-07T00:00:00Z"
     assert run.startswith("__extract_run_datetime=")
     assert not any(p.startswith("__data_interval_date=") for p in result.partition_dir.parts)
     lines = (result.partition_dir / "data.jsonl").read_text(encoding="utf-8").splitlines()
@@ -207,8 +207,8 @@ def test_multi_day_window_lands_one_partition(project_root: Path, tmp_path: Path
         interval_end="2026-08-04",
     )
     assert result.partition_dir.parts[-3:-1] == (
-        "__interval_start_datetime=20260801T000000Z",
-        "__interval_end_datetime=20260804T000000Z",
+        "__interval_start_datetime=2026-08-01T00:00:00Z",
+        "__interval_end_datetime=2026-08-04T00:00:00Z",
     )
     bronze = tmp_path / "lake" / "bronze" / "noaa" / "storm_events_v1"
     assert len(list(bronze.rglob("data.jsonl"))) == 1

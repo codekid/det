@@ -462,7 +462,7 @@ def test_extract_stamps_wire_version_and_migrate_filters(project_root: Path, tmp
     # Sibling partition stamped as wire_version 2 (botched mixed-era tree).
 
     v1_dir = parts[0].parent.parent  # …/__extract_run_datetime=…
-    sibling = v1_dir.parent / "__extract_run_datetime=20990101T000000Z"
+    sibling = v1_dir.parent / "__extract_run_datetime=2099-01-01T00:00:00Z"
     shutil.copytree(v1_dir, sibling)
     man2 = json.loads((sibling / "meta" / "manifest.json").read_text(encoding="utf-8"))
     man2["wire_version"] = 2

@@ -15,7 +15,6 @@ from det.runtime.manifest import is_committed_raw_dir
 from det.runtime.meta import (
     from_partition_value,
     identity_iso,
-    to_interval_datetime,
 )
 
 from ._common import (
@@ -32,15 +31,8 @@ from ._common import (
 
 
 def to_interval_or_partition(value: str) -> str:
-    """Normalize a caller interval/run value to ISO UTC."""
-    compact = value.strip()
-    # Hive compact form: 20260801T000000Z or 20261217T034614.250487Z
-    if compact.endswith("Z") and ":" not in compact and "-" not in compact:
-        try:
-            return from_partition_value(compact)
-        except Exception:  # noqa: S110  # fall through to to_interval_datetime
-            pass
-    return to_interval_datetime(compact)
+    """Normalize a caller interval/run value (ISO, bare date, or basic hive form) to ISO UTC."""
+    return from_partition_value(value)
 
 
 def _pair_key(run: dict[str, Any]) -> tuple[str, str, str]:

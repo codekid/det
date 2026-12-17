@@ -92,9 +92,9 @@ def test_walk_hive_runs_and_filesystem_list_bronze(
         / "bronze"
         / "acme"
         / "widgets_v1"
-        / "__interval_start_datetime=20260806T000000Z"
-        / "__interval_end_datetime=20260807T000000Z"
-        / "__extract_run_datetime=20260806T120000Z"
+        / "__interval_start_datetime=2026-08-06T00:00:00Z"
+        / "__interval_end_datetime=2026-08-07T00:00:00Z"
+        / "__extract_run_datetime=2026-08-06T12:00:00Z"
     )
     ds.mkdir(parents=True)
     (ds / "data.jsonl").write_text("{}\n", encoding="utf-8")
@@ -155,9 +155,9 @@ def test_walk_hive_runs_and_filesystem_list_bronze(
         / "bronze"
         / "acme"
         / "widgets_v1"
-        / "__interval_start_datetime=20260807T000000Z"
-        / "__interval_end_datetime=20260808T000000Z"
-        / "__extract_run_datetime=20260807T120000Z"
+        / "__interval_start_datetime=2026-08-07T00:00:00Z"
+        / "__interval_end_datetime=2026-08-08T00:00:00Z"
+        / "__extract_run_datetime=2026-08-07T12:00:00Z"
     )
     orphan.mkdir(parents=True)
     (orphan / "data.jsonl").write_text("{}\n", encoding="utf-8")
