@@ -88,7 +88,7 @@ def _env_file_lookup(
     env: Mapping[str, str] | None,
     cache: _SecretCache,
 ) -> SecretLookup:
-    """Default name→raw lookup: process env, then optional dotenv file."""
+    """Default name→raw lookup: process env, then optional dotenv file or Keychain."""
 
     def lookup(name: str) -> str | None:
         ok, cached = cache.get(name, ttl_sec=ttl_sec)
@@ -101,6 +101,12 @@ def _env_file_lookup(
             text = str(raw)
             cache.put(name, text)
             return text
+
+        if backend == "keychain":
+            # Not cached on denial: the user may answer the next dialog.
+            found = secrets_mod.read_keychain(name)
+            cache.put(name, found)
+            return found
 
         if backend != "file":
             cache.put(name, None)
@@ -414,6 +420,9 @@ class DetSettings:
 
     def clear_secret_cache(self) -> None:
         self._secret_cache.clear()
+
+    def invalidate_secret(self, name: str) -> None:
+        self._secret_cache.entries.pop(name, None)
 
     def effective_lock_ttl(self, explicit: int | None = None) -> int:
         if explicit is not None:

@@ -39,6 +39,7 @@ from det.mcp.ops_tools import (
     list_models,
     list_runs,
     query_analytics,
+    secret_status,
     summarize_runs,
 )
 from det.plugins import load_plugins
@@ -556,6 +557,7 @@ __all__ = [
     "scaffold_dbt_dry_run",
     "scaffold_ops_dry_run",
     "schema_from_sample_dry_run",
+    "secret_status",
     "silver_catchup_cleanup_dry_run",
     "silver_catchup_dry_run",
     "silver_catchup_heal_dry_run",

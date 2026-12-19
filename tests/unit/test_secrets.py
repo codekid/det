@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from structlog.testing import capture_logs
 
+import det.runtime.secrets as secrets_mod
 from det.runtime.secrets import (
     DSN_KEYS,
     HTTP_TOKEN_KEYS,
@@ -24,9 +25,12 @@ from det.runtime.secrets import (
     resolve_secret,
     resolve_secrets_backend,
     secret_name_candidates,
+    secret_status,
     source_secret_names,
     uri_has_userinfo,
+    write_secrets_file,
 )
+from det.runtime.settings import DetSettings, use_settings
 
 
 def test_bare_string_payload_becomes_value():
@@ -266,3 +270,196 @@ def test_userinfo_detection(text, expected):
 )
 def test_secret_name_detection(text, expected):
     assert looks_like_secret_name(text) is expected
+
+
+def _fake_keychain(monkeypatch, items: dict[str, str | None]) -> list[list[str]]:
+    """``security`` stand-in: value → found, None → user denied, absent → exit 44."""
+    calls: list[list[str]] = []
+
+    def run(argv, **_kwargs):
+        calls.append(list(argv))
+        args = argv[1:]
+        name = args[args.index("-a") + 1]
+        if name not in items:
+            return subprocess.CompletedProcess(argv, 44, "", "not found")
+        if items[name] is None:
+            return subprocess.CompletedProcess(argv, 51, "", "User interaction is not allowed.")
+        out = f"{items[name]}\n" if "-w" in args else 'attributes: "acct"\n'
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(secrets_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(secrets_mod.subprocess, "run", run)
+    monkeypatch.setenv("DET_SECRETS_BACKEND", "keychain")
+    return calls
+
+
+def test_keychain_backend_supplies_a_missing_name(monkeypatch):
+    calls = _fake_keychain(monkeypatch, {"DET_EXAMPLE_API": "kc-token"})
+    monkeypatch.delenv("DET_EXAMPLE_API", raising=False)
+    assert resolve_secret("DET_EXAMPLE_API", keys=HTTP_TOKEN_KEYS) == "kc-token"
+    assert calls[0][:2] == ["security", "find-generic-password"]
+    assert calls[0][-1] == "-w"
+
+
+def test_keychain_backend_via_settings(monkeypatch, tmp_path: Path):
+    _fake_keychain(monkeypatch, {"DET_EXAMPLE_API": "kc-token"})
+    monkeypatch.delenv("DET_EXAMPLE_API", raising=False)
+    with use_settings(DetSettings.from_env(project_root=tmp_path)):
+        assert resolve_secret("DET_EXAMPLE_API", keys=HTTP_TOKEN_KEYS) == "kc-token"
+
+
+def test_env_wins_over_keychain(monkeypatch):
+    calls = _fake_keychain(monkeypatch, {"DET_EXAMPLE_API": "kc-token"})
+    monkeypatch.setenv("DET_EXAMPLE_API", "env-token")
+    assert resolve_secret("DET_EXAMPLE_API", keys=HTTP_TOKEN_KEYS) == "env-token"
+    assert calls == []
+
+
+def test_keychain_missing_item_is_not_set(monkeypatch):
+    _fake_keychain(monkeypatch, {})
+    monkeypatch.delenv("DET_EXAMPLE_API", raising=False)
+    with pytest.raises(SecretNotSetError, match="keychain"):
+        resolve_secret("DET_EXAMPLE_API", keys=HTTP_TOKEN_KEYS)
+
+
+def test_keychain_denied_read_fails_closed(monkeypatch):
+    _fake_keychain(monkeypatch, {"DET_EXAMPLE_API": None})
+    monkeypatch.delenv("DET_EXAMPLE_API", raising=False)
+    with pytest.raises(SecretError, match="denied"):
+        resolve_secret("DET_EXAMPLE_API", keys=HTTP_TOKEN_KEYS)
+
+
+def test_env_pinned_caller_is_not_served_a_keychain_cached_value(monkeypatch):
+    _fake_keychain(monkeypatch, {"DET_EXAMPLE_API": "kc-token"})
+    monkeypatch.delenv("DET_EXAMPLE_API", raising=False)
+    resolve_secret("DET_EXAMPLE_API", keys=HTTP_TOKEN_KEYS)
+    with pytest.raises(SecretNotSetError):
+        resolve_secret("DET_EXAMPLE_API", keys=HTTP_TOKEN_KEYS, backend="env")
+
+
+def test_secret_status_reports_booleans_without_values(monkeypatch, tmp_path: Path):
+    calls = _fake_keychain(monkeypatch, {"DET_EXAMPLE_API": "kc-token"})
+    monkeypatch.delenv("DET_EXAMPLE_API", raising=False)
+    monkeypatch.setenv("DET_SECRETS_FILE", str(tmp_path / "absent.env"))
+    status = secret_status("DET_EXAMPLE_API", project_root=tmp_path)
+    assert status["set"] is True
+    assert status["stores"] == {"env": False, "file": None, "keychain": True}
+    assert status["hint"] is None
+    assert "kc-token" not in json.dumps(status)
+    assert all("-w" not in call for call in calls)
+
+
+def test_secret_status_hints_when_backend_does_not_read_the_store(monkeypatch, tmp_path: Path):
+    _fake_keychain(monkeypatch, {"DET_EXAMPLE_API": "kc-token"})
+    monkeypatch.setenv("DET_SECRETS_BACKEND", "env")
+    monkeypatch.delenv("DET_EXAMPLE_API", raising=False)
+    monkeypatch.setenv("DET_SECRETS_FILE", str(tmp_path / "absent.env"))
+    status = secret_status("DET_EXAMPLE_API", project_root=tmp_path)
+    assert status["set"] is False
+    assert "DET_SECRETS_BACKEND=keychain" in status["hint"]
+
+
+def test_write_secrets_file_replaces_and_round_trips(monkeypatch, tmp_path: Path):
+    path = tmp_path / "creds" / "det.env"
+    monkeypatch.setenv("DET_SECRETS_BACKEND", "file")
+    monkeypatch.setenv("DET_SECRETS_FILE", str(path))
+    monkeypatch.delenv("DET_EXAMPLE_API", raising=False)
+    write_secrets_file("OTHER_TOKEN", "keep-me")
+    write_secrets_file("DET_EXAMPLE_API", "first-token")
+    write_secrets_file("DET_EXAMPLE_API", "second-token")
+    assert path.read_text(encoding="utf-8") == (
+        "OTHER_TOKEN='keep-me'\nDET_EXAMPLE_API='second-token'\n"
+    )
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert resolve_secret("DET_EXAMPLE_API", keys=HTTP_TOKEN_KEYS) == "second-token"
+    assert [p.name for p in path.parent.iterdir()] == ["det.env"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    ['"quoted"', "'single'", 'it\'s "mixed"', '{"token": "tok-abc123"}', "plain-tok"],
+)
+def test_write_secrets_file_round_trips_quotes_and_json(monkeypatch, tmp_path: Path, value):
+    monkeypatch.setenv("DET_SECRETS_BACKEND", "file")
+    monkeypatch.setenv("DET_SECRETS_FILE", str(tmp_path / "det.env"))
+    monkeypatch.delenv("DET_EXAMPLE_API", raising=False)
+    write_secrets_file("DET_EXAMPLE_API", value)
+    expected = "tok-abc123" if value.startswith("{") else value
+    assert resolve_secret("DET_EXAMPLE_API", keys=HTTP_TOKEN_KEYS) == expected
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r", "\u2028", "\x0b", "\x85"])
+def test_write_secrets_file_rejects_every_line_separator(monkeypatch, tmp_path: Path, sep):
+    path = tmp_path / "det.env"
+    monkeypatch.setenv("DET_SECRETS_FILE", str(path))
+    with pytest.raises(SecretPayloadError, match="one non-empty line"):
+        write_secrets_file("DET_EXAMPLE_API", f"tok{sep}OTHER_TOKEN=replacement")
+    assert not path.exists()
+
+
+def test_write_secrets_file_cleans_up_staging_on_failure(monkeypatch, tmp_path: Path):
+    path = tmp_path / "det.env"
+    monkeypatch.setenv("DET_SECRETS_FILE", str(path))
+
+    def boom(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(secrets_mod.os, "replace", boom)
+    with pytest.raises(OSError, match="disk full"):
+        write_secrets_file("DET_EXAMPLE_API", "tok")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_write_secrets_file_checks_the_symlink_target(monkeypatch, tmp_path: Path):
+    repo = tmp_path / "repo"
+    (repo / "config").mkdir(parents=True)
+    try:
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        pytest.skip("git unavailable")
+    (repo / "alias").symlink_to(repo / "config")
+    monkeypatch.setenv("DET_SECRETS_FILE", str(repo / "alias" / "creds.env"))
+    with pytest.raises(SecretError, match="not gitignored"):
+        write_secrets_file("DET_EXAMPLE_API", "tok")
+    assert not (repo / "config" / "creds.env").exists()
+
+
+def test_invalidate_secret_clears_the_active_settings_cache(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("DET_EXAMPLE_API", "first-token")
+    with use_settings(DetSettings.from_env(project_root=tmp_path)):
+        assert resolve_secret("DET_EXAMPLE_API", keys=HTTP_TOKEN_KEYS) == "first-token"
+        monkeypatch.setenv("DET_EXAMPLE_API", "rotated-token")
+        invalidate_secret("DET_EXAMPLE_API")
+        assert resolve_secret("DET_EXAMPLE_API", keys=HTTP_TOKEN_KEYS) == "rotated-token"
+
+
+def test_store_keychain_deletes_then_adds_with_no_trusted_app(monkeypatch):
+    calls = _fake_keychain(monkeypatch, {"DET_EXAMPLE_API": "old"})
+    secrets_mod.store_keychain("DET_EXAMPLE_API")
+    assert [c[1] for c in calls] == ["delete-generic-password", "add-generic-password"]
+    assert "-U" not in calls[1]
+    assert calls[1][calls[1].index("-T") + 1] == ""
+    assert calls[1][-1] == "-w"
+
+
+def test_secret_status_marks_a_failed_lookup_unknown(monkeypatch, tmp_path: Path):
+    _fake_keychain(monkeypatch, {"DET_EXAMPLE_API": None})
+    monkeypatch.setattr(
+        secrets_mod,
+        "keychain_has",
+        lambda _n: (_ for _ in ()).throw(SecretError("keychain lookup failed")),
+    )
+    monkeypatch.delenv("DET_EXAMPLE_API", raising=False)
+    monkeypatch.setenv("DET_SECRETS_FILE", str(tmp_path / "absent.env"))
+    status = secret_status("DET_EXAMPLE_API", project_root=tmp_path)
+    assert status["set"] is False
+    assert status["unknown"] is True
+    assert "lookup failed" in status["keychain_error"]
+
+
+def test_write_secrets_file_rejects_bad_names_and_values(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("DET_SECRETS_FILE", str(tmp_path / "det.env"))
+    with pytest.raises(ValueError, match="secret name"):
+        write_secrets_file("not a name", "tok")
+    with pytest.raises(SecretPayloadError, match="non-empty"):
+        write_secrets_file("DET_EXAMPLE_API", "   ")

@@ -49,6 +49,8 @@ def create_server():
             "plan_digest). Operator: det approve --plan; agent writes later with "
             "--approval. Inspect records: list_approvals (status=claimed finds one "
             "stuck by a crashed run) / describe_approval. "
+            "secret_status reports whether a secret name is set (never the value); "
+            "the user sets values with `det secrets set` — never ask for them. "
             "biglake_register_dry_run previews BigLake registration (never writes). "
             "iceberg_register_dry_run previews REST/Glue catalog registration (never writes). "
             "Prompts det_ops / det_new_source / det_migrate / det_dbt / det_airflow "
@@ -571,6 +573,14 @@ def create_server():
     def describe_approval(approval_id: p.ApprovalId) -> dict[str, Any]:
         """Read one approval record by id (apr_…). Expired status is derived at read time."""
         return t.describe_approval(approval_id)
+
+    @mcp.tool()
+    def secret_status(name: p.SecretName) -> dict[str, Any]:
+        """Whether a secret name is set (env / file / Keychain booleans). Never returns values.
+
+        When unset, ask the user to run `det secrets set <name>` themselves.
+        """
+        return t.secret_status(name)
 
     pr.register_skill_prompts(mcp)
 

@@ -62,6 +62,7 @@ def test_create_server_registers_tools():
         "cube_load",
         "list_approvals",
         "describe_approval",
+        "secret_status",
     ):
         assert expected in names
 

@@ -53,7 +53,15 @@ or explicit `DET_LAKE_PATH_RAW` / `_BRONZE` / `_OPS`. Day-2 stuck states:
   `det approval-release <id> --force`. Releasing is not a TTL bypass and never
   automatic — never suggest releasing an approval whose run may still be alive.
 - Never suggest `dlt.pipeline` / `pipeline.run` for landing.
-- Pipeline YAML holds secret **names** (`auth_env`, `connection_env`); values stay in env.
+- Pipeline YAML holds secret **names** (`auth_env`, `connection_env`); values stay in env
+ or the macOS Keychain (`DET_SECRETS_BACKEND=keychain`). Check presence with MCP
+ `secret_status` (booleans only). Never ask for, echo, or set a value: the user runs
+ `det secrets set <NAME> --backend keychain|file` in their own terminal (follow
+ `secret_status.next_step`) and exports the matching `DET_SECRETS_BACKEND` where runs
+ execute. If `unknown` is true, a lookup failed: report it, don't suggest a set.
+ Never run `det secrets set` or `security find-generic-password -w|-g` (including
+ clustered `-gw`) / `add-generic-password`, even after an approval
+ (`agent_secret_access`).
 - Source plugins are discovered from `src/det/sources/<provider>/<source>.py`
   (`name` must match the path). Do not list them in `plugins.py`.
 - `dbt.stg` is a **closed** scaffold knob set (unknown keys fail at load). Prefer
