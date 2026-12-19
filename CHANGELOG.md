@@ -10,6 +10,8 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-18
+
 ### Added
 
 - `det scaffold-dbt` writes PII policy into `_silver__models.yml`: model
