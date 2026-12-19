@@ -4,7 +4,11 @@
         schema="silver_{{ provider }}",
 {%- if silver.materialized == "incremental" %}
         unique_key={{ silver.unique_key | tojson }},
+{%- if silver.incremental_strategy == "merge" %}
+        incremental_strategy='merge',
+{%- else %}
         incremental_strategy='merge' if target.name == 'bigquery' else '{{ silver.incremental_strategy }}',
+{%- endif %}
         on_schema_change='append_new_columns',
         tags=["det_catchup"],
 {%- endif %}

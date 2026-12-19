@@ -29,9 +29,15 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 - Scaffolded incremental silver models (parent and relation) set
   `on_schema_change='append_new_columns'`: a column added to the model is added to
   the silver table on the next incremental run, and a column dropped from the model
-  stays in the table with its history (NULL on new rows) instead of failing the run.
-  Drop it deliberately with `--full-refresh` or `ALTER TABLE`. Re-scaffold with
-  `--force` to pick it up.
+  stays in the table (NULL on new rows) instead of failing the run. Parent models
+  keep its stored value on keys that re-arrive. Relation models (`parent_replace`)
+  stay `delete+insert` to remove vanished children, so a re-arriving parent's
+  children lose the dropped column's value. Drop it deliberately with
+  `--full-refresh` or `ALTER TABLE`. Re-scaffold with `--force` to pick it up.
+- `dbt.silver.incremental_strategy` defaults to `merge` (was `delete+insert`) on
+  every target. `merge` updates only the model's columns, so a dropped column keeps
+  its value on re-arriving keys. Existing silver tables need no `--full-refresh`;
+  set `incremental_strategy: delete+insert` to keep the old behavior.
 - BigQuery bronze loads reconcile with the live table like SQL and Iceberg bronze:
   missing columns are added, a type change is refused, and live columns the schema
   no longer has stay (loaded as NULL).
