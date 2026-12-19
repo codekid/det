@@ -3,7 +3,8 @@
         materialized="incremental",
         schema="silver_noaa",
         unique_key=["__row_hash"],
-        incremental_strategy='merge' if target.name == 'bigquery' else 'delete+insert',
+        incremental_strategy='merge',
+        on_schema_change='append_new_columns',
         tags=["det_catchup"],
     )
 }}

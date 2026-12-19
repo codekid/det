@@ -6,6 +6,7 @@
 ,
         unique_key={{ delete_key | tojson }},
         incremental_strategy='delete+insert',
+        on_schema_change='append_new_columns',
         tags=["det_catchup"],
         det_parent_replace=true,
         det_relation_path_chain={{ path_chain | tojson }},

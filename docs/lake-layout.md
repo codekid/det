@@ -139,7 +139,7 @@ paths stay the same when switching JSONL ↔ Iceberg on the same dataset:
 Every landed row includes:
 
 - `__row_hash`, `__filename`, `__extract_run_datetime`, `__bronze_loaded_at`
-- `__interval_start_datetime`, `__interval_end_datetime`, `__data_interval_date`
+- `__interval_start_datetime`, `__interval_end_datetime`
 
 ### Sibling prefixes under the ops root
 

@@ -114,7 +114,6 @@ def test_scaffold_parent_replace_and_full_refresh(tmp_path: Path, project_root: 
                     "silver": {
                         "unique_key": ["id"],
                         "order_by": ["__extract_run_datetime desc"],
-                        "incremental_strategy": "delete+insert",
                     },
                     "stg": {
                         "relations": {
@@ -166,6 +165,7 @@ def test_scaffold_parent_replace_and_full_refresh(tmp_path: Path, project_root: 
     assert 'det_relation_path_chain=["line_items"]' in sil_li
     # parent_replace always delete+insert (delete_key is not row-unique)
     assert "incremental_strategy='delete+insert'" in sil_li
+    assert "on_schema_change='append_new_columns'" in sil_li
     assert "'merge' if target.name == 'bigquery'" not in sil_li
     assert "partition_by=" in sil_li
     assert "line_items__sku" in sil_li
@@ -174,6 +174,8 @@ def test_scaffold_parent_replace_and_full_refresh(tmp_path: Path, project_root: 
         encoding="utf-8"
     )
     assert 'materialized="incremental"' in sil_tax
+    # Parent default is merge; relations still need delete+insert to drop vanished children.
+    assert "incremental_strategy='delete+insert'" in sil_tax
     # delete key = parent + ancestor spine (line_items__sku), not self grain
     assert 'unique_key=["id", "line_items__sku"]' in sil_tax
     assert "line_items__tax_lines__title" in sil_tax  # in dedupe partition_by

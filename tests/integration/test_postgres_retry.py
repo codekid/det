@@ -40,7 +40,6 @@ def _row(event_id: int, run: str, row_hash: str) -> dict[str, Any]:
         "__bronze_loaded_at": run,
         "__interval_start_datetime": _START,
         "__interval_end_datetime": _END,
-        "__data_interval_date": "2026-08-06",
     }
 
 

@@ -230,7 +230,8 @@ class DbtSilverConfig(BaseModel):
     order_by: list[str] = Field(
         default_factory=lambda: ["__extract_run_datetime desc"]
     )
-    incremental_strategy: Literal["delete+insert", "append", "merge"] = "delete+insert"
+    # merge updates only model columns, so a dropped column keeps its value on re-arriving keys.
+    incremental_strategy: Literal["delete+insert", "append", "merge"] = "merge"
     watermark: str = "__extract_run_datetime"
     lookback: str | None = None
     bigquery: BigQuerySilverConfig | None = None

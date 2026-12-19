@@ -28,6 +28,7 @@ from det.runtime.ids import medallion_prefix, parse_canonical_id
 from det.runtime.lease import LeaseFencedError
 from det.runtime.schema_shapes import allowed_types, is_array_prop, is_object_prop
 from det.runtime.settings import DetSettings, get_active_settings
+from det.runtime.sql_types import incompatible_column_error
 
 logger = get_logger(__name__)
 
@@ -49,8 +50,9 @@ BQ_META_TYPES: dict[str, str] = {
     "__bronze_loaded_at": "TIMESTAMP",
     "__interval_start_datetime": "TIMESTAMP",
     "__interval_end_datetime": "TIMESTAMP",
-    "__data_interval_date": "DATE",
 }
+# Retired meta that pre-change bronze rows still carry; dropped unless the target keeps it.
+_RETIRED_BRONZE_META = frozenset({"__data_interval_date"})
 
 __all__ = [
     "BQ_META_TYPES",
@@ -312,6 +314,45 @@ def bq_schema_from_json_schema(
     return fields
 
 
+# Live tables report legacy SQL type names.
+_BQ_TYPE_ALIASES = {"INTEGER": "INT64", "FLOAT": "FLOAT64", "BOOLEAN": "BOOL"}
+
+
+def _bq_type_family(name: str) -> str:
+    upper = str(name).upper()
+    return _BQ_TYPE_ALIASES.get(upper, upper)
+
+
+def _reconcile_bq_schema(client: Any, table_id: str, expected: list[Any]) -> list[Any]:
+    """
+    Add expected columns the live table lacks; refuse type changes.
+
+    Returns the live schema for the load job: a load whose schema omits a live
+    column is rejected, so extra live columns stay in it and load as NULL.
+    """
+    live = client.get_table(table_id)
+    by_name = {field.name: field for field in live.schema}
+    added: list[Any] = []
+    for field in expected:
+        current = by_name.get(field.name)
+        if current is None:
+            added.append(field)
+            continue
+        if _bq_type_family(current.field_type) != _bq_type_family(field.field_type):
+            raise incompatible_column_error(
+                sql_schema=table_id.rsplit(".", 1)[0],
+                table=table_id.rsplit(".", 1)[1],
+                column=field.name,
+                live_type=current.field_type,
+                expected_type=field.field_type,
+                kind="bigquery",
+            )
+    if added:
+        live.schema = [*live.schema, *added]
+        live = client.update_table(live, ["schema"])
+    return list(live.schema)
+
+
 def _jsonable_cell(value: Any) -> Any:
     if isinstance(value, (dict, list)):
         return value
@@ -361,8 +402,9 @@ def _rows_to_ndjson(
     rows: Sequence[dict[str, Any]],
     *,
     nested_fields: frozenset[str] | None = None,
+    drop_keys: frozenset[str] = frozenset(),
 ) -> bytes:
-    """Serialize rows as NDJSON.
+    """Serialize rows as NDJSON, omitting *drop_keys*.
 
     Iceberg stores object/array props as JSON strings; decode those fields (only)
     so BigQuery JSON columns receive structured values. Ordinary string columns
@@ -373,6 +415,8 @@ def _rows_to_ndjson(
     for row in rows:
         payload: dict[str, Any] = {}
         for key, value in row.items():
+            if key in drop_keys:
+                continue
             cell = value
             if key in nested and isinstance(cell, str):
                 cell = _decode_nested_json_string(cell, field=key)
@@ -452,13 +496,15 @@ def write_to_bigquery(
             ensure_held()
 
     _fence()
+    load_schema = _reconcile_bq_schema(client, table_id, schema_fields)
     client.query(delete_sql, job_config=job_config).result()
 
     total = 0
     nested_fields = _nested_json_fields(json_schema)
+    drop_keys = _RETIRED_BRONZE_META - {field.name for field in load_schema}
     load_config = bigquery.LoadJobConfig(
         source_format=bigquery.SourceFormat.NEWLINE_DELIMITED_JSON,
-        schema=schema_fields,
+        schema=load_schema,
         write_disposition=bigquery.WriteDisposition.WRITE_APPEND,
         ignore_unknown_values=False,
     )
@@ -467,7 +513,7 @@ def write_to_bigquery(
         nonlocal total
         _fence()
         assert_chunk_matches_identity(chunk, identity)
-        payload = _rows_to_ndjson(chunk, nested_fields=nested_fields)
+        payload = _rows_to_ndjson(chunk, nested_fields=nested_fields, drop_keys=drop_keys)
         job = client.load_table_from_file(
             io.BytesIO(payload),
             table_id,

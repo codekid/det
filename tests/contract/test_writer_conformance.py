@@ -78,7 +78,6 @@ def _row(
         "__bronze_loaded_at": extract_run,
         "__interval_start_datetime": START,
         "__interval_end_datetime": END,
-        "__data_interval_date": "2026-08-06",
     }
 
 

@@ -70,7 +70,6 @@ def _meta(**overrides):
         "__bronze_loaded_at": "2026-08-06T15:04:06+00:00",
         "__interval_start_datetime": "2026-08-06T00:00:00+00:00",
         "__interval_end_datetime": "2026-08-07T00:00:00+00:00",
-        "__data_interval_date": "2026-08-06",
         **overrides,
     }
     return row

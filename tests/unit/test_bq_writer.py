@@ -369,6 +369,8 @@ def test_bq_schema_partition_missing_field_raises() -> None:
 
 
 def _fake_bq_module():
+    _TABLES: dict[str, Any] = {}
+
     class _Job:
         def result(self) -> None:
             return None
@@ -378,19 +380,35 @@ def _fake_bq_module():
             self.project = project
             self.queries: list[str] = []
             self.loads = 0
+            self.load_schemas: list[list[str]] = []
+            self.schema_updates: list[list[str]] = []
+            self.payloads: list[bytes] = []
 
         def create_dataset(self, *_a: object, **_k: object) -> None:
             return None
 
-        def create_table(self, *_a: object, **_k: object) -> None:
-            return None
+        def create_table(self, table: Any, **_k: object) -> None:
+            _TABLES.setdefault(table.table_id, table)
+
+        def get_table(self, table_id: str) -> Any:
+            return _TABLES[table_id]
+
+        def update_table(self, table: Any, fields: list[str]) -> Any:
+            assert fields == ["schema"]
+            self.schema_updates.append([f.name for f in table.schema])
+            _TABLES[table.table_id] = table
+            return table
 
         def query(self, sql: str, job_config: object = None) -> _Job:
             self.queries.append(sql)
             return _Job()
 
-        def load_table_from_file(self, *_a: object, **_k: object) -> _Job:
+        def load_table_from_file(
+            self, payload: Any, *_a: object, job_config: Any, **_k: object
+        ) -> _Job:
             self.loads += 1
+            self.load_schemas.append([f.name for f in job_config.kwargs["schema"]])
+            self.payloads.append(payload.getvalue())
             return _Job()
 
     class _Dataset:
@@ -398,7 +416,9 @@ def _fake_bq_module():
             return None
 
     class _Table:
-        def __init__(self, _ref: str, schema: object = None) -> None:
+        def __init__(self, ref: str, schema: object = None) -> None:
+            self.table_id = ref
+            self.schema = list(schema or [])  # type: ignore[call-overload]
             self.time_partitioning = None
             self.clustering_fields = None
             self.require_partition_filter = False
@@ -414,8 +434,8 @@ def _fake_bq_module():
         YEAR = "YEAR"
 
     class _LoadJobConfig:
-        def __init__(self, **_k: object) -> None:
-            return None
+        def __init__(self, **k: object) -> None:
+            self.kwargs = k
 
     class _SourceFormat:
         NEWLINE_DELIMITED_JSON = "NEWLINE_DELIMITED_JSON"
@@ -563,3 +583,81 @@ def test_write_to_bigquery_fences_before_mutations_and_skips_cleanup_when_stolen
     assert client.loads == 0
     # pre-DELETE + pre-load + cleanup fence probe
     assert fence_calls["n"] == 3
+
+
+def _write_storm(fake: Any, schema: dict[str, Any], **extra: Any) -> None:
+    identity = (
+        "2026-08-06T00:00:00+00:00",
+        "2026-08-07T00:00:00+00:00",
+        "2026-08-06T12:00:00+00:00",
+    )
+    rows = [
+        {
+            "event_id": 1,
+            "__interval_start_datetime": identity[0],
+            "__interval_end_datetime": identity[1],
+            "__extract_run_datetime": identity[2],
+            **extra,
+        }
+    ]
+    settings = DetSettings.from_env(project_root=Path.cwd()).with_overrides(
+        bq_project="det-test"
+    )
+    write_to_bigquery(
+        rows, config=_storm_config(), json_schema=schema, settings=settings, run_identity=identity
+    )
+
+
+def test_write_to_bigquery_reconciles_live_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    """New columns are added; live-only columns stay in the load schema (loaded as NULL)."""
+    fake, clients = _bq_write_fixture(monkeypatch)
+    v1 = {"type": "object", "properties": {"event_id": {"type": "integer"}}}
+    _write_storm(fake, v1)
+    created = clients[0]
+    assert created.schema_updates == []
+    assert created.load_schemas[0][0] == "event_id"
+
+    live = clients[0].get_table("det-test.bronze_noaa.storm_events_v1")
+    live.schema = [*live.schema, fake.SchemaField("__legacy_meta", "DATE")]
+
+    v2 = {
+        "type": "object",
+        "properties": {"event_id": {"type": "integer"}, "state": {"type": ["string", "null"]}},
+    }
+    _write_storm(fake, v2)
+    second = clients[1]
+    assert second.schema_updates and second.schema_updates[0][-1] == "state"
+    assert "__legacy_meta" in second.load_schemas[0]
+    assert "state" in second.load_schemas[0]
+
+
+def test_write_to_bigquery_rejects_live_type_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake, clients = _bq_write_fixture(monkeypatch)
+    _write_storm(fake, {"type": "object", "properties": {"event_id": {"type": "integer"}}})
+    live = clients[0].get_table("det-test.bronze_noaa.storm_events_v1")
+    live.schema = [
+        fake.SchemaField(f.name, "INTEGER" if f.name == "event_id" else f.field_type)
+        for f in live.schema
+    ]
+    # Legacy INTEGER is the same family as INT64.
+    _write_storm(fake, {"type": "object", "properties": {"event_id": {"type": "integer"}}})
+    with pytest.raises(ValueError, match="bronze BigQuery table .* column event_id"):
+        _write_storm(fake, {"type": "object", "properties": {"event_id": {"type": "string"}}})
+
+
+def test_write_to_bigquery_drops_retired_meta_only_for_targets_without_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pre-change bronze rows still carry __data_interval_date; fresh targets lack the column."""
+    fake, clients = _bq_write_fixture(monkeypatch)
+    schema = {"type": "object", "properties": {"event_id": {"type": "integer"}}}
+    _write_storm(fake, schema, __data_interval_date="2026-08-06")
+    fresh = json.loads(clients[0].payloads[0])
+    assert "__data_interval_date" not in fresh
+    assert fresh["event_id"] == 1
+
+    live = clients[0].get_table("det-test.bronze_noaa.storm_events_v1")
+    live.schema = [*live.schema, fake.SchemaField("__data_interval_date", "DATE")]
+    _write_storm(fake, schema, __data_interval_date="2026-08-06")
+    kept = json.loads(clients[1].payloads[0])
+    assert kept["__data_interval_date"] == "2026-08-06"

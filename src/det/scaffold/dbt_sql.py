@@ -72,7 +72,6 @@ _META_COLUMNS = [
     "__bronze_loaded_at",
     "__interval_start_datetime",
     "__interval_end_datetime",
-    "__data_interval_date",
 ]
 
 # DuckDB types for DET meta columns in schema-aware read_json(... columns={}).
@@ -85,7 +84,6 @@ _META_COLUMN_DESCRIPTIONS = {
     "__bronze_loaded_at": "When the row was written to bronze (UTC).",
     "__interval_start_datetime": "Pipeline interval start (UTC).",
     "__interval_end_datetime": "Pipeline interval end (UTC).",
-    "__data_interval_date": "Calendar date of the interval start.",
 }
 
 _TEMPLATES = Path(__file__).resolve().parent / "templates"

@@ -222,8 +222,9 @@ def test_in_tree_storm_events_silver_is_incremental(project_root):
     assert "det_silver_catchup_guard" in silver
     assert 'tags=["det_catchup"]' in silver
     assert 'unique_key=["__row_hash"]' in silver
-    assert "delete+insert" in silver
-    assert "incremental_strategy=" in silver
+    assert "incremental_strategy='merge'," in silver
+    assert "delete+insert" not in silver
+    assert "on_schema_change='append_new_columns'" in silver
     macro = (project_root / "dbt/macros/det_silver_incremental_filter.sql").read_text(
         encoding="utf-8"
     )
@@ -231,6 +232,19 @@ def test_in_tree_storm_events_silver_is_incremental(project_root):
     assert "DET_CATCHUP_MANIFEST_PATH" in macro
     assert "det_catchup_coverage_predicate" in macro
     assert "DET_CATCHUP_BQ_RELATION" in macro
+
+
+def test_silver_strategy_defaults_to_merge_and_delete_insert_stays_opt_in(project_root):
+    from det.scaffold.dbt_sql import expected_silver_sql  # noqa: PLC0415
+
+    assert DbtSilverConfig().incremental_strategy == "merge"
+    path = project_root / "configs/pipelines/noaa/storm_events.yaml"
+    rendered = expected_silver_sql(load_pipeline_config(path), project_root=project_root)
+    for rel, sql in rendered.items():
+        assert (project_root / rel).read_text(encoding="utf-8") == sql
+    opted = load_pipeline_config(path, overrides=["dbt.silver.incremental_strategy=delete+insert"])
+    (sql,) = expected_silver_sql(opted, project_root=project_root).values()
+    assert "'merge' if target.name == 'bigquery' else 'delete+insert'" in sql
 
 
 def test_bigquery_silver_config_defaults_granularity_day():

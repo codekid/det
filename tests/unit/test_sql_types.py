@@ -37,20 +37,18 @@ def test_bronze_sql_columns_schema_then_meta():
     cols = bronze_sql_columns(schema, "duckdb")
     names = [n for n, _ in cols]
     assert names[:2] == ["event_id", "state"]
-    assert names[-7:] == [
+    assert names[-6:] == [
         "__row_hash",
         "__filename",
         "__extract_run_datetime",
         "__bronze_loaded_at",
         "__interval_start_datetime",
         "__interval_end_datetime",
-        "__data_interval_date",
     ]
     by_name = dict(cols)
     assert by_name["event_id"] == "BIGINT"
     assert by_name["state"] == "VARCHAR"
     assert by_name["__extract_run_datetime"] == "TIMESTAMP"
-    assert by_name["__data_interval_date"] == "DATE"
     pg = dict(bronze_sql_columns(schema, "postgres"))
     assert pg["state"] == "TEXT"
     assert pg["__extract_run_datetime"] == "TIMESTAMPTZ"
@@ -77,7 +75,6 @@ def test_iceberg_type_for_prop_and_columns():
     assert cols["event_id"] == "BIGINT"
     assert cols["payload"] == "STRING"
     assert cols["__extract_run_datetime"] == "TIMESTAMPTZ"
-    assert cols["__data_interval_date"] == "DATE"
     assert cols["__row_hash"] == "STRING"
 
 

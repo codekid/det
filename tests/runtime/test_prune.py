@@ -206,7 +206,6 @@ def test_iceberg_prune_deletes_old_runs(tmp_path: Path):
                     "__bronze_loaded_at": run,
                     "__interval_start_datetime": start,
                     "__interval_end_datetime": end,
-                    "__data_interval_date": "2026-08-06",
                 }
             ],
             lake=lake,
