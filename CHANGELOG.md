@@ -23,6 +23,12 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   `retention_required` (error) on `regimes: [gdpr]` pipelines without it,
   `retention_too_long` (warning) at 30d or more. Declared only: raw expiry is not
   enforced yet. **Existing gdpr pipelines fail `det check` until they set it.**
+- `DET_SECRETS_BACKEND=keychain` (macOS): secrets resolve from Keychain items
+  (service `det`, account = secret name); env still wins. `det secrets set NAME
+  --backend keychain|file` stores a value from a TTY prompt (never argv), and
+  `det secrets status NAME` / MCP `secret_status` report presence as booleans only
+  (`unknown` when a lookup failed). The MCP policy flags agents running
+  `det secrets set` or Keychain reads/writes (`agent_secret_access`).
 
 ### Changed
 
