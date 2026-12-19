@@ -24,7 +24,9 @@ plans, or scaffold/dbt previews.
 `silver_catchup_cleanup_dry_run`,
 `list_approvals`, `describe_approval`, `secret_status` (booleans only — the user
 sets values with `det secrets set`; never ask for them),
-`det://` resources, and prompts `det_ops` / `det_new_source` / `det_migrate` /
+`api_probe_dry_run` (the one tool that calls a source API: one GET to the pipeline's
+`base_url` + path, server-side auth, masked JSON, nothing written — never `curl` the
+API with the token yourself), `det://` resources, and prompts `det_ops` / `det_new_source` / `det_migrate` /
 `det_dbt` / `det_airflow` (skill playbooks).
 
 Dry-runs that preview a write include `approval_plan` (`command`, `argv`,
@@ -72,6 +74,7 @@ Paths are sandboxed under `DET_PROJECT_ROOT` (default cwd / project root).
 | Debug missing raw / bronze / schema | MCP `diagnose_pipeline` (or `diff_partitions` / `sample_raw` / `validate_sample`) |
 | Debug a failed or slow extract/load | MCP `list_runs` / `summarize_runs` (or `det runs`) — observability, not landed-data truth |
 | Sample bronze rows | MCP `sample_bronze` (filesystem JSONL or DuckDB/Postgres `LIMIT`) |
+| Explore a live API (new source) | MCP `api_probe_dry_run` (after `secret_status`) |
 | Draft schema from sample | MCP `schema_from_sample_dry_run` then write after confirm |
 | Draft migrate mapper | MCP `mapper_from_diff_dry_run` then register + `det migrate` |
 | Airflow health / DAG runs | MCP `airflow_health` / `list_airflow_dags` / `list_airflow_dag_runs` |

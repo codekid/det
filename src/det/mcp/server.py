@@ -51,6 +51,8 @@ def create_server():
             "stuck by a crashed run) / describe_approval. "
             "secret_status reports whether a secret name is set (never the value); "
             "the user sets values with `det secrets set` — never ask for them. "
+            "api_probe_dry_run is the one tool that calls a source API: a single GET to "
+            "the pipeline's base_url with server-side auth, masked, nothing written. "
             "biglake_register_dry_run previews BigLake registration (never writes). "
             "iceberg_register_dry_run previews REST/Glue catalog registration (never writes). "
             "Prompts det_ops / det_new_source / det_migrate / det_dbt / det_airflow "
@@ -581,6 +583,20 @@ def create_server():
         When unset, ask the user to run `det secrets set <name>` themselves.
         """
         return t.secret_status(name)
+
+    @mcp.tool()
+    def api_probe_dry_run(
+        pipeline: p.PipelineRef,
+        path: p.ProbePath,
+        params: p.ProbeParamsOpt = None,
+        limit: p.SampleLimit = t.DEFAULT_SAMPLE_LIMIT,
+    ) -> dict[str, Any]:
+        """One live GET to the pipeline's base_url + path; masked JSON, nothing written.
+
+        The server adds the credential itself (auth_env); the response never includes it.
+        Records are masked like sample_raw; everything else by the pipeline's tier.
+        """
+        return t.api_probe_dry_run(pipeline, path, params=params, limit=limit)
 
     pr.register_skill_prompts(mcp)
 

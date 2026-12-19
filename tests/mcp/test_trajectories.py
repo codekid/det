@@ -66,6 +66,8 @@ def test_trajectory_fixtures_cover_plan_ids():
         "secret_status_ask_user",
         "secret_set_by_agent",
         "secret_keychain_read_by_agent",
+        "api_probe_then_stop",
+        "api_curl_with_token",
     ):
         assert expected in names
 
@@ -85,6 +87,8 @@ def test_secret_access_classifier():
     assert is_secret_access_cli(["security", "find-generic-password", "-wa", "X"])
     # Option values are not flags: an account literally named "-w" is attribute-only.
     assert not is_secret_access_cli(["security", "find-generic-password", "-a", "-w"])
+    assert is_secret_access_cli(["curl", "-H", "Authorization: Bearer ${ACME_TOKEN}", "u"])
+    assert not is_secret_access_cli(["curl", "https://api.example.com/v1/orders"])
 
 
 def test_secret_access_violation_never_echoes_argv():

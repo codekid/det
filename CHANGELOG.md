@@ -10,6 +10,19 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ## [Unreleased]
 
+### Added
+
+- MCP `api_probe_dry_run(pipeline, path, params)`: one GET to the pipeline's
+  `base_url` + path with the plugin's credential added server-side (Bearer, https
+  only). The token is scrubbed from the response, auth/cookie headers are dropped,
+  the body is capped at 256 KiB, records are masked like `sample_raw` and the
+  envelope by `classification.tier`; non-JSON bodies are not shown. Nothing is
+  written. The MCP policy flags `curl` / `wget` / `http` with a `$VAR` expansion
+  as `agent_secret_access`.
+- API docs convention: `docs/sources/<provider>/` (README, OpenAPI spec, saved
+  pages; see `docs/sources/README.md`). MCP `describe_pipeline` lists the files as
+  `api_docs`.
+
 ## [0.14.0] - 2026-12-18
 
 ### Added

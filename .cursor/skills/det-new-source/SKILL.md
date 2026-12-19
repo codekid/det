@@ -65,14 +65,22 @@ Config holds names, the environment holds values.
 
 ## Workflow
 
-1. `list_sources` — ensure the id is free / match existing plugins.
+1. `list_sources` — ensure the id is free / match existing plugins. Read the API
+   docs under `docs/sources/<provider>/` (convention: `docs/sources/README.md`;
+   `describe_pipeline` lists them as `api_docs`). None there? Ask the user to drop
+   the docs URL or spec in that folder rather than guessing endpoints.
 2. `init_pipeline_dry_run` with `name` == `source_type` == `provider.source`,
    destination knobs (`iceberg` default lake / `filesystem` JSONL / `duckdb` / `postgres`). For postgres pass
    `connection` as the **env var name** (e.g. `DET_POSTGRES_DSN`); a DSN with a
    password is refused.
 3. After user confirms, CLI: `det init-pipeline --name … --source-type …` (omit
    `--dry-run`). Or apply the dry-run actions manually.
-4. Draft a real schema from fixtures/raw:
+4. Explore the live API with `api_probe_dry_run` (`pipeline`, `path`, `params`):
+   one GET to the plugin's `base_url`, auth added server-side, JSON masked like
+   `sample_raw` (shapes only until classified), nothing written. Use it to find
+   `record_path`, pagination, and query params; the probe ignores `fixture_records`.
+   `secret_not_set` → call `secret_status`. Never `curl` the API with the token.
+5. Draft a real schema from fixtures/raw:
    - Extract a sample interval (CLI) or use inline `records`
    - `schema_from_sample_dry_run` → review `yaml` / `would_write` / `warnings`
      (genson-backed: deep nested objects and array-of-object item schemas;
@@ -96,12 +104,12 @@ Config holds names, the environment holds values.
      cannot detect that; it is the user's call. To see real values, ask the
      **user** to run `det sample -p … --stage named` (unmasked, operator-only).
      Never run it yourself.
-5. `scaffold_dbt_dry_run` → then `det scaffold-dbt -p …` if needed.
+6. `scaffold_dbt_dry_run` → then `det scaffold-dbt -p …` if needed.
    Use `dbt.stg` for coalesce/sentinels/maps (see det-dbt); keep bronze wire-faithful.
-6. Smoke: `det run -p … -s …` (or extract/load), then `diagnose_pipeline` /
+7. Smoke: `det run -p … -s …` (or extract/load), then `diagnose_pipeline` /
    `validate_sample`. Lake layout: `raw|bronze/{provider}/{source}_v{N}/`
    (lake id = `{name}_v{wire_version}`).
-7. Leave `wire_version: 1` (init default). Bump only on true wire breaks — lake
+8. Leave `wire_version: 1` (init default). Bump only on true wire breaks — lake
    paths move to `_vN` automatically (see det-migrate).
 
 ## Where may we reshape?

@@ -14,6 +14,7 @@ import det.ingestion.iceberg_writer as iceberg_writer
 from det.destinations.models import bronze_dataset_dir, lake_root, lake_roots_for, raw_dataset_dir
 from det.mcp import _helpers as h
 from det.mcp import airflow_inspect as af
+from det.mcp.api_probe import api_probe_dry_run
 from det.mcp.context import PathSandboxError, resolve_under_root
 from det.mcp.dry_run import (
     biglake_register_dry_run,
@@ -44,7 +45,7 @@ from det.mcp.ops_tools import (
 )
 from det.plugins import load_plugins
 from det.runtime.discovery import probe_source_load_errors
-from det.runtime.ids import sql_names_for_config
+from det.runtime.ids import parse_canonical_id, sql_names_for_config
 from det.runtime.pipelines import list_pipeline_ids
 from det.runtime.registry import describe_mappers, list_mappers, list_sources
 
@@ -109,10 +110,13 @@ def describe_pipeline(pipeline: str, *, root: Path | None = None) -> dict[str, A
     config, path = h.load_pipeline(pipeline, base)
     silver = config.dbt.silver
     sql_schema, sql_table = sql_names_for_config(config)
+    docs_dir = base / "docs" / "sources" / parse_canonical_id(config.source.type)[0]
+    api_docs = sorted(h.rel(f, base) for f in docs_dir.rglob("*") if f.is_file())
     return {
         "name": config.name,
         "path": h.rel(path, base),
         "source": {"type": config.source.type},
+        "api_docs": api_docs,
         "schema": config.schema_path,
         "destination": {
             "type": config.destination.type,
@@ -558,6 +562,7 @@ __all__ = [
     "scaffold_ops_dry_run",
     "schema_from_sample_dry_run",
     "secret_status",
+    "api_probe_dry_run",
     "silver_catchup_cleanup_dry_run",
     "silver_catchup_dry_run",
     "silver_catchup_heal_dry_run",

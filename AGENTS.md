@@ -62,6 +62,11 @@ or explicit `DET_LAKE_PATH_RAW` / `_BRONZE` / `_OPS`. Day-2 stuck states:
  Never run `det secrets set` or `security find-generic-password -w|-g` (including
  clustered `-gw`) / `add-generic-password`, even after an approval
  (`agent_secret_access`).
+- To explore a live API, use MCP `api_probe_dry_run` (one GET to the pipeline's
+ `base_url` + path; the server adds auth and masks the response like `sample_raw`;
+ nothing is written). It is the only MCP tool that calls a source API. Never send
+ the credential yourself (`curl`/`wget`/`http` with a `$VAR` expansion is
+ `agent_secret_access`).
 - Source plugins are discovered from `src/det/sources/<provider>/<source>.py`
   (`name` must match the path). Do not list them in `plugins.py`.
 - `dbt.stg` is a **closed** scaffold knob set (unknown keys fail at load). Prefer

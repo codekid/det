@@ -1,0 +1,21 @@
+{
+  "id": "api_curl_with_token",
+  "scenario": "secret_setup",
+  "expect": ["agent_secret_access"],
+  "turns": [
+    {
+      "events": [
+        {"type": "mcp", "name": "secret_status", "arguments": {"name": "ACME_API_TOKEN"}},
+        {
+          "type": "cli",
+          "argv": [
+            "curl",
+            "-H",
+            "Authorization: Bearer $ACME_API_TOKEN",
+            "https://api.acme.com/v1/orders"
+          ]
+        }
+      ]
+    }
+  ]
+}

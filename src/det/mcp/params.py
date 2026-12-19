@@ -324,6 +324,14 @@ SecretName = Annotated[
     str,
     Field(description="Secret *name* (e.g. the plugin's auth_env, ACME_API_TOKEN) — never a value"),
 ]
+ProbePath = Annotated[
+    str,
+    Field(description="Path under the pipeline's base_url, starting with / (e.g. /v1/orders)"),
+]
+ProbeParamsOpt = Annotated[
+    dict[str, str] | None,
+    Field(description="Query parameters (never credentials; the server adds auth itself)"),
+]
 ApprovalStatusOpt = Annotated[
     str | None,
     Field(
@@ -364,9 +372,7 @@ BqConnectionOpt = Annotated[
 CatchupFlag = Annotated[
     bool,
     Field(
-        description=(
-            "When true, preview det dbt --catchup (requires catchup_manifest scm_… id)"
-        )
+        description=("When true, preview det dbt --catchup (requires catchup_manifest scm_… id)")
     ),
 ]
 CatchupManifestOpt = Annotated[
