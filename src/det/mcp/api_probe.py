@@ -187,6 +187,9 @@ def api_probe_dry_run(
     if 300 <= status < 400:
         out["note"] = "redirect not followed (Location not shown)"
         return out
+    if not raw:
+        out["note"] = "empty body"
+        return out
     try:
         body = json.loads(raw[:MAX_PROBE_BYTES])
     except ValueError:
