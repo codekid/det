@@ -51,6 +51,8 @@ BQ_META_TYPES: dict[str, str] = {
     "__interval_start_datetime": "TIMESTAMP",
     "__interval_end_datetime": "TIMESTAMP",
 }
+# Retired meta that pre-change bronze rows still carry; dropped unless the target keeps it.
+_RETIRED_BRONZE_META = frozenset({"__data_interval_date"})
 
 __all__ = [
     "BQ_META_TYPES",
@@ -400,8 +402,9 @@ def _rows_to_ndjson(
     rows: Sequence[dict[str, Any]],
     *,
     nested_fields: frozenset[str] | None = None,
+    drop_keys: frozenset[str] = frozenset(),
 ) -> bytes:
-    """Serialize rows as NDJSON.
+    """Serialize rows as NDJSON, omitting *drop_keys*.
 
     Iceberg stores object/array props as JSON strings; decode those fields (only)
     so BigQuery JSON columns receive structured values. Ordinary string columns
@@ -412,6 +415,8 @@ def _rows_to_ndjson(
     for row in rows:
         payload: dict[str, Any] = {}
         for key, value in row.items():
+            if key in drop_keys:
+                continue
             cell = value
             if key in nested and isinstance(cell, str):
                 cell = _decode_nested_json_string(cell, field=key)
@@ -496,6 +501,7 @@ def write_to_bigquery(
 
     total = 0
     nested_fields = _nested_json_fields(json_schema)
+    drop_keys = _RETIRED_BRONZE_META - {field.name for field in load_schema}
     load_config = bigquery.LoadJobConfig(
         source_format=bigquery.SourceFormat.NEWLINE_DELIMITED_JSON,
         schema=load_schema,
@@ -507,7 +513,7 @@ def write_to_bigquery(
         nonlocal total
         _fence()
         assert_chunk_matches_identity(chunk, identity)
-        payload = _rows_to_ndjson(chunk, nested_fields=nested_fields)
+        payload = _rows_to_ndjson(chunk, nested_fields=nested_fields, drop_keys=drop_keys)
         job = client.load_table_from_file(
             io.BytesIO(payload),
             table_id,

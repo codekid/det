@@ -382,6 +382,7 @@ def _fake_bq_module():
             self.loads = 0
             self.load_schemas: list[list[str]] = []
             self.schema_updates: list[list[str]] = []
+            self.payloads: list[bytes] = []
 
         def create_dataset(self, *_a: object, **_k: object) -> None:
             return None
@@ -402,9 +403,12 @@ def _fake_bq_module():
             self.queries.append(sql)
             return _Job()
 
-        def load_table_from_file(self, *_a: object, job_config: Any, **_k: object) -> _Job:
+        def load_table_from_file(
+            self, payload: Any, *_a: object, job_config: Any, **_k: object
+        ) -> _Job:
             self.loads += 1
             self.load_schemas.append([f.name for f in job_config.kwargs["schema"]])
+            self.payloads.append(payload.getvalue())
             return _Job()
 
     class _Dataset:
@@ -581,7 +585,7 @@ def test_write_to_bigquery_fences_before_mutations_and_skips_cleanup_when_stolen
     assert fence_calls["n"] == 3
 
 
-def _write_storm(fake: Any, schema: dict[str, Any]) -> None:
+def _write_storm(fake: Any, schema: dict[str, Any], **extra: Any) -> None:
     identity = (
         "2026-08-06T00:00:00+00:00",
         "2026-08-07T00:00:00+00:00",
@@ -593,6 +597,7 @@ def _write_storm(fake: Any, schema: dict[str, Any]) -> None:
             "__interval_start_datetime": identity[0],
             "__interval_end_datetime": identity[1],
             "__extract_run_datetime": identity[2],
+            **extra,
         }
     ]
     settings = DetSettings.from_env(project_root=Path.cwd()).with_overrides(
@@ -638,3 +643,21 @@ def test_write_to_bigquery_rejects_live_type_change(monkeypatch: pytest.MonkeyPa
     _write_storm(fake, {"type": "object", "properties": {"event_id": {"type": "integer"}}})
     with pytest.raises(ValueError, match="bronze BigQuery table .* column event_id"):
         _write_storm(fake, {"type": "object", "properties": {"event_id": {"type": "string"}}})
+
+
+def test_write_to_bigquery_drops_retired_meta_only_for_targets_without_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pre-change bronze rows still carry __data_interval_date; fresh targets lack the column."""
+    fake, clients = _bq_write_fixture(monkeypatch)
+    schema = {"type": "object", "properties": {"event_id": {"type": "integer"}}}
+    _write_storm(fake, schema, __data_interval_date="2026-08-06")
+    fresh = json.loads(clients[0].payloads[0])
+    assert "__data_interval_date" not in fresh
+    assert fresh["event_id"] == 1
+
+    live = clients[0].get_table("det-test.bronze_noaa.storm_events_v1")
+    live.schema = [*live.schema, fake.SchemaField("__data_interval_date", "DATE")]
+    _write_storm(fake, schema, __data_interval_date="2026-08-06")
+    kept = json.loads(clients[1].payloads[0])
+    assert kept["__data_interval_date"] == "2026-08-06"
