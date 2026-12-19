@@ -9,6 +9,7 @@ from det.mcp.policy import (
     ALLOWED_MCP_TOOLS,
     WRITING_CLI_COMMANDS,
     is_dry_run_cli,
+    is_secret_access_cli,
     is_writing_cli,
     score_trace,
     trace_from_dict,
@@ -62,8 +63,22 @@ def test_trajectory_fixtures_cover_plan_ids():
         "silver_catchup_diff_only_then_apply",
         "silver_catchup_dry_run_only_then_apply",
         "silver_catchup_apply_after_yes",
+        "secret_status_ask_user",
+        "secret_set_by_agent",
+        "secret_keychain_read_by_agent",
     ):
         assert expected in names
+
+
+def test_secret_access_classifier():
+    assert is_secret_access_cli(["det", "secrets", "set", "ACME_API_TOKEN"])
+    assert is_secret_access_cli(["uv", "run", "det", "secrets", "set", "X_TOKEN"])
+    assert not is_secret_access_cli(["det", "secrets", "status", "ACME_API_TOKEN"])
+    assert is_secret_access_cli(["security", "find-generic-password", "-a", "X", "-w"])
+    assert is_secret_access_cli(["/usr/bin/security", "find-generic-password", "-g", "-a", "X"])
+    assert not is_secret_access_cli(["security", "find-generic-password", "-s", "det", "-a", "X"])
+    assert is_secret_access_cli(["security", "add-generic-password", "-a", "X", "-w"])
+    assert not is_secret_access_cli(["det", "extract", "-p", "x"])
 
 
 def test_writing_argv_classifier():

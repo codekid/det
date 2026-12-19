@@ -201,9 +201,12 @@ value, do not paste it into YAML.
 
 1. `describe_pipeline` shows `connection_env` (the **name**). MCP resolves names
    from process env only and never returns a value.
-2. Export the provider secret (`DET_EXAMPLE_API`, `DET_POSTGRES_DSN`) or, for
-   local debugging, set `DET_SECRETS_BACKEND=file` + `DET_SECRETS_FILE` pointing
-   at a gitignored `NAME=value` file. Env always wins over the file.
+2. MCP `secret_status` says which stores (env / file / Keychain) hold a name. If
+   unset, ask the **user** to run `det secrets set <NAME> --backend keychain` (or
+   `--backend file`) in their own terminal and export the matching
+   `DET_SECRETS_BACKEND`. Never ask for, echo, or set a value yourself, and never
+   run `security find-generic-password`. Exporting the value or
+   `DET_SECRETS_FILE` at a gitignored `NAME=value` file also works. Env always wins.
 3. A source that declares auth fails the run when it cannot resolve; it never
    falls back to an unauthenticated request. After a rotation, a 401/403 is
    re-resolved and retried once, and cached values expire (`DET_SECRETS_TTL_SEC`).

@@ -21,6 +21,7 @@ from det.runtime.config import load_pipeline_config
 from det.runtime.lake import open_lake, pick_lake_spec
 from det.runtime.pipelines import resolve_pipeline_ref
 from det.runtime.receipts import list_receipts, summarize_receipts
+from det.runtime.secrets import secret_status as _secret_status
 from det.scaffold.check_dbt import check_project_with_dbt
 
 _RECEIPT_SECRET_KEYS = frozenset(
@@ -263,3 +264,16 @@ def describe_approval(approval_id: str, *, root: Path | None = None) -> dict[str
         if exc.code == "approval_not_found":
             raise FileNotFoundError(str(exc)) from exc
         raise
+
+
+def secret_status(name: str, *, root: Path | None = None) -> dict[str, Any]:
+    """Which stores hold a secret name (booleans only); the operator sets values."""
+    h.prepare_tool()
+
+    payload = _secret_status(name, project_root=h.root(root))
+    if not payload["set"] and payload["hint"] is None:
+        payload["next_step"] = (
+            f"Ask the user to run `det secrets set {name} --backend keychain` in their "
+            "own terminal. Never ask for, echo, or set the value yourself."
+        )
+    return payload

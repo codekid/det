@@ -12,6 +12,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -23,11 +24,14 @@ from det.logging import get_logger, register_secret_value
 
 logger = get_logger(__name__)
 
-SecretsBackend = Literal["env", "file"]
-_BACKENDS = ("env", "file")
+SecretsBackend = Literal["env", "file", "keychain"]
+_BACKENDS = ("env", "file", "keychain")
 
 DEFAULT_CACHE_TTL_SEC = 300
 DEFAULT_SECRETS_FILENAME = ".env.secrets"
+# macOS Keychain generic-password service; the secret name is the account.
+KEYCHAIN_SERVICE = "det"
+_KEYCHAIN_NOT_FOUND = 44
 
 # Credential keys a caller may request. Rotation tooling adds host/port/dbname;
 # those are ignored so config can never arrive through the secret store.
@@ -300,18 +304,21 @@ def _payload_for(
     now = time.monotonic()
     cached = _CACHE.get(name)
     if cached is not None and now - cached[0] < ttl:
-        # A caller pinned to env must not be served a value the file backend cached.
-        if backend == "file" or cached[2] == "env":
+        # A caller pinned to env must not be served a value another store cached.
+        if cached[2] in ("env", backend):
             return cached[1]
 
     environ = os.environ if env is None else env
     raw = environ.get(name)
     source = "env"
     if raw is None or not str(raw).strip():
-        if backend != "file":
+        if backend == "env":
             return None
-        raw = _read_secrets_file(env=env, project_root=project_root).get(name)
-        source = "file"
+        if backend == "keychain":
+            raw = read_keychain(name)
+        else:
+            raw = _read_secrets_file(env=env, project_root=project_root).get(name)
+        source = backend
         if raw is None or not str(raw).strip():
             return None
 
@@ -419,3 +426,160 @@ def _parse_dotenv(text: str, *, path: Path) -> dict[str, str]:
             value = value[1:-1]
         values[match.group("name")] = value
     return values
+
+
+def write_secrets_file(
+    name: str,
+    value: str,
+    *,
+    env: Mapping[str, str] | None = None,
+    project_root: Path | None = None,
+) -> Path:
+    """Set *name* in the secrets file (0600), replacing any existing line."""
+    if not looks_like_secret_name(name):
+        raise ValueError(f"secret name must look like DET_EXAMPLE_API, got {name!r}")
+    text = (value or "").strip()
+    if not text or "\n" in text:
+        raise SecretPayloadError(f"{name}: secret must be one non-empty line")
+    path = secrets_file_path(env=env, project_root=project_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if _is_gitignored(path) is False:
+        raise SecretError(
+            f"refusing to write {path}: it is inside a git repo and not gitignored. "
+            "Add it to .gitignore or move it outside the repo."
+        )
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    kept = [line for line in lines if not line.strip().startswith(f"{name}=")]
+    body = "\n".join([*kept, f"{name}={text}"]) + "\n"
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(body)
+    os.replace(tmp, path)
+    path.chmod(0o600)
+    _FILE_CACHE.clear()
+    invalidate_secret(name)
+    return path
+
+
+def _security(
+    args: list[str], *, capture: bool, timeout: float | None
+) -> subprocess.CompletedProcess:
+    if sys.platform != "darwin":
+        raise SecretError("DET_SECRETS_BACKEND=keychain requires macOS (the `security` tool)")
+    try:
+        return subprocess.run(  # noqa: S603
+            ["security", *args],  # noqa: S607
+            capture_output=capture,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SecretError(f"keychain: could not run `security`: {exc}") from exc
+
+
+def read_keychain(name: str) -> str | None:
+    """Item value, or None when absent. macOS prompts the user unless an app is trusted."""
+    # Long timeout: the read blocks on the user answering the Keychain dialog.
+    completed = _security(
+        ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", name, "-w"],
+        capture=True,
+        timeout=120,
+    )
+    if completed.returncode == _KEYCHAIN_NOT_FOUND:
+        return None
+    if completed.returncode != 0:
+        raise SecretError(
+            f"keychain read of {name} was denied or failed "
+            f"(security exit {completed.returncode}: {completed.stderr.strip()})"
+        )
+    return completed.stdout.rstrip("\n")
+
+
+def keychain_has(name: str) -> bool:
+    """Whether the item exists. Reads attributes only, so no prompt and no value."""
+    completed = _security(
+        ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", name],
+        capture=True,
+        timeout=10,
+    )
+    if completed.returncode == _KEYCHAIN_NOT_FOUND:
+        return False
+    if completed.returncode != 0:
+        raise SecretError(
+            f"keychain lookup of {name} failed (security exit {completed.returncode})"
+        )
+    return True
+
+
+def store_keychain(name: str) -> None:
+    """
+    Create or update the item; `security` itself prompts for the value on the TTY.
+
+    ``-T ""`` trusts no app, so every later read raises a Keychain dialog. The
+    value never passes through DET or argv (argv is visible in ``ps``).
+    """
+    if not looks_like_secret_name(name):
+        raise ValueError(f"secret name must look like DET_EXAMPLE_API, got {name!r}")
+    completed = _security(
+        ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", name, "-T", "", "-w"],
+        capture=False,
+        timeout=None,
+    )
+    if completed.returncode != 0:
+        raise SecretError(f"keychain write of {name} failed (security exit {completed.returncode})")
+    invalidate_secret(name)
+
+
+def secret_status(
+    name: str,
+    *,
+    env: Mapping[str, str] | None = None,
+    project_root: Path | None = None,
+) -> dict[str, Any]:
+    """Which stores hold *name* — booleans only; never returns or prompts for a value."""
+    if not looks_like_secret_name(name):
+        raise ValueError(f"secret name must look like DET_EXAMPLE_API, got {name!r}")
+    environ = os.environ if env is None else env
+    backend = resolve_secrets_backend(environ)
+    in_env = bool((environ.get(name) or "").strip())
+
+    path = secrets_file_path(env=environ, project_root=project_root)
+    in_file: bool | None = None
+    file_error: str | None = None
+    if path.is_file():
+        try:
+            values = _read_secrets_file(env=environ, project_root=project_root)
+            in_file = bool((values.get(name) or "").strip())
+        except SecretError as exc:
+            file_error = str(exc)
+
+    in_keychain: bool | None = None
+    if sys.platform == "darwin":
+        try:
+            in_keychain = keychain_has(name)
+        except SecretError:
+            in_keychain = None
+
+    resolvable = (
+        in_env
+        or (backend == "file" and bool(in_file))
+        or (backend == "keychain" and bool(in_keychain))
+    )
+    unread = [store for store, held in (("keychain", in_keychain), ("file", in_file)) if held]
+    hint = None
+    if not resolvable and unread:
+        hint = (
+            f"{name} is stored in {unread[0]}, but DET_SECRETS_BACKEND={backend} does not "
+            f"read it. Export DET_SECRETS_BACKEND={unread[0]} where runs execute."
+        )
+    return {
+        "name": name,
+        "backend": backend,
+        "set": resolvable,
+        "hint": hint,
+        "stores": {"env": in_env, "file": in_file, "keychain": in_keychain},
+        "secrets_file": str(path),
+        "file_error": file_error,
+    }

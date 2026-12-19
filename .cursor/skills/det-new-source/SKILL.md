@@ -46,6 +46,9 @@ Config holds names, the environment holds values.
   from `det.sources.http_json`. It tries `auth_env`, then `DET_<PROVIDER>`, then
   `<PROVIDER>`, and raises `SecretNotSetError` when unresolved — never fetch
   unauthenticated as a fallback.
+- Before the first authenticated extract, call MCP `secret_status` with the
+  `auth_env` name. If unset, ask the user to run `det secrets set <NAME>
+  --backend keychain` themselves. Never ask for or handle the value.
 - Public source: declare `"auth_env": None` in `defaults()` so the plugin says so
   out loud and no lookup happens.
 - Skip the lookup entirely when `fixture_records` is set (offline demos stay

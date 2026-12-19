@@ -320,6 +320,10 @@ ApprovalId = Annotated[
     str,
     Field(description="Approval id from `det approve` (apr_ + 16 hex chars)"),
 ]
+SecretName = Annotated[
+    str,
+    Field(description="Secret *name* (e.g. the plugin's auth_env, ACME_API_TOKEN) — never a value"),
+]
 ApprovalStatusOpt = Annotated[
     str | None,
     Field(

@@ -213,7 +213,11 @@ det list-sources
 
 Logs: console on a laptop TTY, JSON off TTY (`DET_LOG_FORMAT`). Secrets: names in
 YAML (`auth_env`, `connection_env`); values in env. `det check` fails passwordful DSNs
-in committed config.
+in committed config. To keep a value away from agents in your workspace, run
+`det secrets set ACME_API_TOKEN --backend keychain` in your own terminal (hidden
+prompt) and export `DET_SECRETS_BACKEND=keychain`. Each run's read raises a macOS
+Keychain dialog: click **Allow**, never **Always Allow**. Agents check presence with
+MCP `secret_status` (booleans only).
 
 ---
 

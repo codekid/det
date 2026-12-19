@@ -22,7 +22,8 @@ plans, or scaffold/dbt previews.
 `prune_dry_run`, `dbt_dry_run`, `scaffold_dbt_dry_run`, `scaffold_ops_dry_run`,
 `init_pipeline_dry_run`, `silver_catchup_heal_dry_run`, `silver_catchup_dry_run`,
 `silver_catchup_cleanup_dry_run`,
-`list_approvals`, `describe_approval`,
+`list_approvals`, `describe_approval`, `secret_status` (booleans only — the user
+sets values with `det secrets set`; never ask for them),
 `det://` resources, and prompts `det_ops` / `det_new_source` / `det_migrate` /
 `det_dbt` / `det_airflow` (skill playbooks).
 
