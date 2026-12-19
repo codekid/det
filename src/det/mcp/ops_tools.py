@@ -22,6 +22,7 @@ from det.runtime.lake import open_lake, pick_lake_spec
 from det.runtime.pipelines import resolve_pipeline_ref
 from det.runtime.receipts import list_receipts, summarize_receipts
 from det.runtime.secrets import secret_status as _secret_status
+from det.runtime.secrets import suggested_backend
 from det.scaffold.check_dbt import check_project_with_dbt
 
 _RECEIPT_SECRET_KEYS = frozenset(
@@ -271,9 +272,18 @@ def secret_status(name: str, *, root: Path | None = None) -> dict[str, Any]:
     h.prepare_tool()
 
     payload = _secret_status(name, project_root=h.root(root))
-    if not payload["set"] and payload["hint"] is None:
+    if payload["set"] or payload["hint"] is not None:
+        return payload
+    if payload["unknown"]:
         payload["next_step"] = (
-            f"Ask the user to run `det secrets set {name} --backend keychain` in their "
-            "own terminal. Never ask for, echo, or set the value yourself."
+            "A store lookup failed (see file_error / keychain_error), so the secret may "
+            "already exist. Show the user the error; do not suggest `det secrets set` yet."
         )
+        return payload
+    backend = suggested_backend()
+    payload["next_step"] = (
+        f"Ask the user to run `det secrets set {name} --backend {backend}` in their own "
+        f"terminal and export DET_SECRETS_BACKEND={backend} where runs execute. Never ask "
+        "for, echo, or set the value yourself."
+    )
     return payload

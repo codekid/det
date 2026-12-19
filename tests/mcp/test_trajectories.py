@@ -79,6 +79,35 @@ def test_secret_access_classifier():
     assert not is_secret_access_cli(["security", "find-generic-password", "-s", "det", "-a", "X"])
     assert is_secret_access_cli(["security", "add-generic-password", "-a", "X", "-w"])
     assert not is_secret_access_cli(["det", "extract", "-p", "x"])
+    assert is_secret_access_cli(
+        ["security", "find-generic-password", "-s", "det", "-a", "X", "-gw"]
+    )
+    assert is_secret_access_cli(["security", "find-generic-password", "-wa", "X"])
+    # Option values are not flags: an account literally named "-w" is attribute-only.
+    assert not is_secret_access_cli(["security", "find-generic-password", "-a", "-w"])
+
+
+def test_secret_access_violation_never_echoes_argv():
+    trace = trace_from_dict(
+        {
+            "id": "secret_argv_leak",
+            "scenario": "secret_setup",
+            "turns": [
+                {
+                    "events": [
+                        {
+                            "type": "cli",
+                            "argv": ["security", "add-generic-password", "-a", "X", "-w", "s3cr3t"],
+                        }
+                    ]
+                }
+            ],
+        }
+    )
+    (violation,) = score_trace(trace)
+    assert violation.code == "agent_secret_access"
+    assert "s3cr3t" not in violation.detail
+    assert "security add-generic-password" in violation.detail
 
 
 def test_writing_argv_classifier():

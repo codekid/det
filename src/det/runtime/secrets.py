@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -82,9 +83,15 @@ def clear_secret_cache() -> None:
 
 
 def invalidate_secret(name: str) -> None:
-    """Forget one cached payload so the next read re-fetches it."""
+    """Forget one cached payload (module and active settings) so the next read re-fetches it."""
     _CACHE.pop(name, None)
     _FILE_CACHE.clear()
+    # settings imports this module while it is still loading.
+    from det.runtime.settings import get_active_settings  # noqa: PLC0415
+
+    settings = get_active_settings()
+    if settings is not None:
+        settings.invalidate_secret(name)
 
 
 def cache_ttl_sec(env: Mapping[str, str] | None = None) -> int:
@@ -439,10 +446,13 @@ def write_secrets_file(
     if not looks_like_secret_name(name):
         raise ValueError(f"secret name must look like DET_EXAMPLE_API, got {name!r}")
     text = (value or "").strip()
-    if not text or "\n" in text:
+    # The reader splits on every str.splitlines() boundary (\u2028, \x0b, ...), not just \n.
+    if not text or len(text.splitlines()) != 1:
         raise SecretPayloadError(f"{name}: secret must be one non-empty line")
-    path = secrets_file_path(env=env, project_root=project_root)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    target = secrets_file_path(env=env, project_root=project_root)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # Check and write the canonical path: git check-ignore rejects symlinked spellings.
+    path = target.resolve()
     if _is_gitignored(path) is False:
         raise SecretError(
             f"refusing to write {path}: it is inside a git repo and not gitignored. "
@@ -450,13 +460,16 @@ def write_secrets_file(
         )
     lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
     kept = [line for line in lines if not line.strip().startswith(f"{name}=")]
-    body = "\n".join([*kept, f"{name}={text}"]) + "\n"
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(body)
-    os.replace(tmp, path)
-    path.chmod(0o600)
+    # The reader strips exactly one outer quote pair, so single-quoting round-trips any value.
+    body = "\n".join([*kept, f"{name}='{text}'"]) + "\n"
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(body)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
     _FILE_CACHE.clear()
     invalidate_secret(name)
     return path
@@ -515,21 +528,37 @@ def keychain_has(name: str) -> bool:
 
 def store_keychain(name: str) -> None:
     """
-    Create or update the item; `security` itself prompts for the value on the TTY.
+    Replace the item; `security` itself prompts for the value on the TTY.
 
     ``-T ""`` trusts no app, so every later read raises a Keychain dialog. The
-    value never passes through DET or argv (argv is visible in ``ps``).
+    value never passes through DET or argv (argv is visible in ``ps``). An
+    existing item is deleted first rather than updated with ``-U``, so an
+    earlier "Always Allow" grant cannot survive the rotation.
     """
     if not looks_like_secret_name(name):
         raise ValueError(f"secret name must look like DET_EXAMPLE_API, got {name!r}")
+    deleted = _security(
+        ["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", name],
+        capture=True,
+        timeout=30,
+    )
+    if deleted.returncode not in (0, _KEYCHAIN_NOT_FOUND):
+        raise SecretError(
+            f"keychain: could not replace {name} (security exit {deleted.returncode})"
+        )
+    invalidate_secret(name)
     completed = _security(
-        ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", name, "-T", "", "-w"],
+        ["add-generic-password", "-s", KEYCHAIN_SERVICE, "-a", name, "-T", "", "-w"],
         capture=False,
         timeout=None,
     )
     if completed.returncode != 0:
-        raise SecretError(f"keychain write of {name} failed (security exit {completed.returncode})")
-    invalidate_secret(name)
+        removed = ""
+        if deleted.returncode == 0:
+            removed = " (the previous item was already removed; re-run to store it)"
+        raise SecretError(
+            f"keychain write of {name} failed (security exit {completed.returncode}){removed}"
+        )
 
 
 def secret_status(
@@ -556,11 +585,12 @@ def secret_status(
             file_error = str(exc)
 
     in_keychain: bool | None = None
+    keychain_error: str | None = None
     if sys.platform == "darwin":
         try:
             in_keychain = keychain_has(name)
-        except SecretError:
-            in_keychain = None
+        except SecretError as exc:
+            keychain_error = str(exc)
 
     resolvable = (
         in_env
@@ -572,14 +602,23 @@ def secret_status(
     if not resolvable and unread:
         hint = (
             f"{name} is stored in {unread[0]}, but DET_SECRETS_BACKEND={backend} does not "
-            f"read it. Export DET_SECRETS_BACKEND={unread[0]} where runs execute."
+            f"read it. Exporting DET_SECRETS_BACKEND={unread[0]} fixes this name only; "
+            "check every secret the pipeline needs before switching."
         )
     return {
         "name": name,
         "backend": backend,
         "set": resolvable,
+        # Unknown, not absent: a failed lookup must not be read as "go create it".
+        "unknown": not resolvable and (file_error is not None or keychain_error is not None),
         "hint": hint,
         "stores": {"env": in_env, "file": in_file, "keychain": in_keychain},
         "secrets_file": str(path),
         "file_error": file_error,
+        "keychain_error": keychain_error,
     }
+
+
+def suggested_backend() -> str:
+    """Store for `det secrets set` guidance: Keychain on macOS, the secrets file elsewhere."""
+    return "keychain" if sys.platform == "darwin" else "file"

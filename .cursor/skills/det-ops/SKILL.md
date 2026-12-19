@@ -205,8 +205,10 @@ value, do not paste it into YAML.
    unset, ask the **user** to run `det secrets set <NAME> --backend keychain` (or
    `--backend file`) in their own terminal and export the matching
    `DET_SECRETS_BACKEND`. Never ask for, echo, or set a value yourself, and never
-   run `security find-generic-password`. Exporting the value or
-   `DET_SECRETS_FILE` at a gitignored `NAME=value` file also works. Env always wins.
+   run `security find-generic-password`. Exporting the value, or
+   `DET_SECRETS_BACKEND=file` with `DET_SECRETS_FILE` at a gitignored `NAME=value`
+   file, also works. Env always wins. `unknown: true` means a store lookup failed;
+   report it rather than suggesting `det secrets set`.
 3. A source that declares auth fails the run when it cannot resolve; it never
    falls back to an unauthenticated request. After a rotation, a 401/403 is
    re-resolved and retried once, and cached values expire (`DET_SECRETS_TTL_SEC`).

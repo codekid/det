@@ -215,9 +215,14 @@ Logs: console on a laptop TTY, JSON off TTY (`DET_LOG_FORMAT`). Secrets: names i
 YAML (`auth_env`, `connection_env`); values in env. `det check` fails passwordful DSNs
 in committed config. To keep a value away from agents in your workspace, run
 `det secrets set ACME_API_TOKEN --backend keychain` in your own terminal (hidden
-prompt) and export `DET_SECRETS_BACKEND=keychain`. Each run's read raises a macOS
-Keychain dialog: click **Allow**, never **Always Allow**. Agents check presence with
-MCP `secret_status` (booleans only).
+prompt) and export `DET_SECRETS_BACKEND=keychain`. Elsewhere, use `--backend file`
+with `DET_SECRETS_FILE` outside the repo and `DET_SECRETS_BACKEND=file`. The first read
+in each process raises a macOS Keychain dialog: click **Allow**, never **Always
+Allow**. The value is then cached in that process for `DET_SECRETS_TTL_SEC` (300 by
+default). Keychain items are per user account (service `det`, account = name), not
+per project, so use distinct names across projects. An exported variable still wins
+over the Keychain. When migrating, unset it, then restart agent sessions and IDEs
+that inherited it. Agents check presence with MCP `secret_status` (booleans only).
 
 ---
 

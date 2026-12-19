@@ -76,12 +76,14 @@ def secrets_status(
     name: str = typer.Argument(..., help="Secret name to check"),
     project_root: Path | None = typer.Option(None, "--project-root", help=_PROJECT_ROOT_HELP),
 ) -> None:
-    """Report which stores hold NAME (booleans only; never prints a value)."""
+    """Report which stores hold NAME (booleans only). Exit 0 set, 1 unset, 2 lookup failed."""
     try:
         payload = secret_status(name, project_root=_project_root(project_root))
     except (SecretError, ValueError) as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(1) from exc
     typer.echo(json.dumps(payload, indent=2))
+    if payload["unknown"]:
+        raise typer.Exit(2)
     if not payload["set"]:
         raise typer.Exit(1)

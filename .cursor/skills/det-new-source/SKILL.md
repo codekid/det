@@ -47,8 +47,11 @@ Config holds names, the environment holds values.
   `<PROVIDER>`, and raises `SecretNotSetError` when unresolved — never fetch
   unauthenticated as a fallback.
 - Before the first authenticated extract, call MCP `secret_status` with the
-  `auth_env` name. If unset, ask the user to run `det secrets set <NAME>
-  --backend keychain` themselves. Never ask for or handle the value.
+  `auth_env` name and relay its `next_step` or `hint`. Unset: the user runs
+  `det secrets set <NAME> --backend keychain` (macOS) or `--backend file`, then
+  exports `DET_SECRETS_BACKEND` to match where the extract runs. Stored in another
+  backend: follow `hint`. `unknown`: report the lookup error; don't suggest a set.
+  Never ask for or handle the value.
 - Public source: declare `"auth_env": None` in `defaults()` so the plugin says so
   out loud and no lookup happens.
 - Skip the lookup entirely when `fixture_records` is set (offline demos stay

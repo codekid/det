@@ -421,6 +421,9 @@ class DetSettings:
     def clear_secret_cache(self) -> None:
         self._secret_cache.clear()
 
+    def invalidate_secret(self, name: str) -> None:
+        self._secret_cache.entries.pop(name, None)
+
     def effective_lock_ttl(self, explicit: int | None = None) -> int:
         if explicit is not None:
             if explicit < 1:
