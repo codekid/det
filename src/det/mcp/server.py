@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import os
+import sys
 import warnings
-from typing import Any
+from io import TextIOWrapper
+from typing import Any, TextIO
 
+from det.logging import configure_logging
 from det.mcp import params as p
 from det.mcp import prompts as pr
 from det.mcp import resources as res
@@ -665,8 +669,35 @@ def _build(FastMCP):  # noqa: N803
     return mcp
 
 
+def _reserve_stdout_for_protocol() -> TextIO:
+    """Keep the real stdout for JSON-RPC; send fd 1 and ``sys.stdout`` to stderr.
+
+    Any non-JSON line on the protocol stream (a structlog default print, a plugin
+    ``print``, a child process) makes the client drop the connection.
+    """
+    sys.stdout.flush()
+    channel = os.fdopen(os.dup(1), "wb", buffering=0)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    return TextIOWrapper(channel, encoding="utf-8", line_buffering=True)
+
+
 def main() -> None:
-    create_server().run(transport="stdio")
+    import anyio  # noqa: PLC0415 - ships with the mcp extra
+    from mcp.server.stdio import stdio_server  # noqa: PLC0415
+
+    channel = _reserve_stdout_for_protocol()
+    server = create_server()
+    configure_logging(
+        os.environ.get("DET_LOG_LEVEL", "WARNING"), log_format="json", stream=sys.stderr
+    )
+
+    async def serve() -> None:
+        async with stdio_server(stdout=anyio.wrap_file(channel)) as (read, write):
+            low = server._mcp_server  # noqa: SLF001 - FastMCP.run_stdio_async with our stream
+            await low.run(read, write, low.create_initialization_options())
+
+    anyio.run(serve)
 
 
 if __name__ == "__main__":
