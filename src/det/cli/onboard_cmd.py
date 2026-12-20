@@ -99,7 +99,8 @@ def _run_chain(
 
     at["step"] = "schema"
     config = load_pipeline_config(pipeline)
-    if schema_is_placeholder(config, root):
+    drafted = schema_is_placeholder(config, root)
+    if drafted:
         _step(2, "schema", _write_drafted_schema(root, settings, pipeline, extracted.raw_dir, pii))
     else:
         _step(2, "schema", f"kept {config.schema_path}")
@@ -116,7 +117,8 @@ def _run_chain(
     at["step"] = "scaffold-dbt"
     config = load_pipeline_config(pipeline)
     with use_settings(settings):
-        scaffolded = scaffold_dbt(config, project_root=root, warn=False)
+        # Models that predate the drafted schema were rendered from the stub.
+        scaffolded = scaffold_dbt(config, project_root=root, force=drafted, warn=False)
     written = [str(Path(p).relative_to(root)) for p in scaffolded.written]
     models = [w for w in written if w.endswith(".sql") and "/models/" in f"/{w}"]
     _step(4, "scaffold-dbt", ", ".join(written) if models else "models already present")

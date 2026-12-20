@@ -15,7 +15,12 @@ from det.runtime.discovery import (
     in_tree_reserved_source_map,
     project_sources_dir,
 )
-from det.runtime.ids import parse_canonical_id, validate_canonical_id
+from det.runtime.ids import (
+    default_schema_path,
+    fs_dataset_parts,
+    parse_canonical_id,
+    validate_canonical_id,
+)
 from det.runtime.registry import _SOURCE_REGISTRY, _root_key
 from det.scaffold.dbt import ScaffoldAction
 from det.scaffold.init_pipeline import InitPipelineResult, init_pipeline, render_pipeline_yaml
@@ -241,13 +246,21 @@ def init_source(
     pipeline_result = None
     if not skip_pipeline:
         if dry_run and not plugin_path.exists():
-            actions.append(
-                ScaffoldAction(
-                    path=root / "configs" / "pipelines",
-                    action="would_write",
-                    detail="init-pipeline (after plugin)",
+            parts = fs_dataset_parts(name)
+            planned = [
+                (
+                    root.joinpath("configs", "pipelines", *parts[:-1], f"{parts[-1]}.yaml"),
+                    "pipeline",
+                ),
+                (root / default_schema_path(name), "schema stub"),
+            ]
+            if not skip_dbt:
+                planned.append((root / "dbt" / "models" / "silver", "scaffold-dbt models"))
+            for path, kind in planned:
+                state = "exists, skip" if path.is_file() and not force else "create"
+                actions.append(
+                    ScaffoldAction(path=path, action="would_write", detail=f"{kind}, {state}")
                 )
-            )
         else:
             pipeline_result = init_pipeline(
                 name=name,

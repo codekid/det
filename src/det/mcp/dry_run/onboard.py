@@ -96,7 +96,15 @@ def onboard_dry_run(
     steps.append({"step": "load", "do": "validate rows against the schema → bronze"})
     plan = dbt_plan(config, schema, base)
     out["dbt"] = plan
-    if all(m["exists"] for m in plan["models"]):
+    if out["schema"]["action"] == "write" and any(m["exists"] for m in plan["models"]):
+        steps.append(
+            {
+                "step": "scaffold-dbt",
+                "do": "regenerate stg/silver + YAML entries from the drafted schema "
+                "(existing models were rendered from the stub)",
+            }
+        )
+    elif all(m["exists"] for m in plan["models"]):
         steps.append({"step": "scaffold-dbt", "do": "skip (models exist)"})
     else:
         steps.append({"step": "scaffold-dbt", "do": "write stg/silver models + YAML entries"})

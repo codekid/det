@@ -284,7 +284,7 @@ def test_suggest_rest_config(body, headers, params, record_path, paginator) -> N
     assert out["paginator"] == paginator
 
 
-def _fresh_rest_pipeline(root: Path, api: str) -> None:
+def _fresh_rest_pipeline(root: Path, api: str, *, skip_dbt: bool = True) -> None:
     init_source(
         name="acme.items",
         project_root=root,
@@ -296,7 +296,7 @@ def _fresh_rest_pipeline(root: Path, api: str) -> None:
             paginator="header_link",
         ),
         tier="public",
-        skip_dbt=True,
+        skip_dbt=skip_dbt,
         destination_type="filesystem",
     )
     clear_registries()
@@ -366,3 +366,26 @@ def test_cli_onboard_runs_the_chain_and_prints_the_checklist(
     assert "[4/5] scaffold-dbt: models already present" in again.output
     assert "FAILED dbt build: exited 2" in again.output
     assert "[x] 6. Load to bronze: 2 bronze run(s)" in again.output
+
+
+def test_cli_onboard_regenerates_models_rendered_from_the_stub(
+    tmp_path: Path, api: str, monkeypatch
+) -> None:
+    _fresh_rest_pipeline(tmp_path, api, skip_dbt=False)
+    stg = tmp_path / "dbt" / "models" / "silver" / "stg_acme__items.sql"
+    def columns() -> set[str]:
+        return {
+            line.strip().rstrip(",").rsplit(" as ", 1)[-1] for line in stg.read_text().splitlines()
+        }
+
+    assert stg.is_file() and "name" not in columns()
+    plan = onboard_dry_run("acme.items", interval_start="2026-01-01", root=tmp_path)
+    scaffold = next(s for s in plan["steps"] if s["step"] == "scaffold-dbt")
+    assert scaffold["do"].startswith("regenerate")
+    monkeypatch.setattr("det.cli.onboard_cmd.run_dbt", _fake_dbt(0))
+    out = _invoke(
+        ["onboard", "-p", "acme.items", "-s", "2026-01-01", "--project-root", str(tmp_path)]
+    )
+    assert out.exit_code == 0, out.output
+    assert "silver/stg_acme__items.sql" in out.output
+    assert {"id", "name"} <= columns()
