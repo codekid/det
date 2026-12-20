@@ -10,6 +10,8 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-20
+
 ### Added
 
 - MCP `api_probe_dry_run(pipeline, path, params)`: one GET to the pipeline's
