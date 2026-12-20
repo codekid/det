@@ -30,6 +30,7 @@ from det.mcp.dry_run import (
     silver_catchup_dry_run,
     silver_catchup_heal_dry_run,
 )
+from det.mcp.onboarding import onboarding_status
 from det.mcp.ops_tools import (
     check,
     cube_load,
@@ -563,6 +564,7 @@ __all__ = [
     "schema_from_sample_dry_run",
     "secret_status",
     "api_probe_dry_run",
+    "onboarding_status",
     "silver_catchup_cleanup_dry_run",
     "silver_catchup_dry_run",
     "silver_catchup_heal_dry_run",

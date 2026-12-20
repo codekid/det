@@ -60,6 +60,7 @@ ALLOWED_MCP_TOOLS: frozenset[str] = frozenset(
         "describe_approval",
         "secret_status",
         "api_probe_dry_run",
+        "onboarding_status",
     }
 )
 

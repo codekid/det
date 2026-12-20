@@ -26,6 +26,7 @@ __all__ = [
     "nest_under_path",
     "paginate_capped",
     "source_bearer_token",
+    "source_credential_names",
     "write_json_page",
 ]
 
@@ -54,6 +55,14 @@ def paginate_capped(
                 "increase max_pages in the pipeline config or check for a runaway paginator"
             )
         yield page_num, page
+
+
+def source_credential_names(config: dict[str, Any], *, source_name: str) -> tuple[str, ...]:
+    """Secret names ``source_bearer_token`` tries, in order; empty for a public source."""
+    if "auth_env" in config and config.get("auth_env") is None:
+        return ()
+    provider, _ = parse_canonical_id(source_name)
+    return source_secret_names(provider, config.get("auth_env"))
 
 
 def source_bearer_token(config: dict[str, Any], *, source_name: str) -> str | None:

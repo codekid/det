@@ -52,6 +52,26 @@ def check_cmd(
         raise typer.Exit(code=1)
 
 
+@app.command("status")
+def status_cmd(
+    pipeline: str = typer.Option(..., "--pipeline", "-p", help="Pipeline id (provider.source)"),
+    project_root: Path | None = typer.Option(None, "--project-root", help=_PROJECT_ROOT_HELP),
+    as_json: bool = typer.Option(False, "--json", help="Emit the full status payload"),
+) -> None:
+    """Setup checklist: plugin → credential → raw → schema → bronze → dbt → silver rows."""
+    from det.mcp.onboarding import onboarding_status  # noqa: PLC0415
+
+    out = onboarding_status(pipeline, root=_project_root(project_root))
+    if as_json:
+        typer.echo(json.dumps(out, indent=2, default=str))
+        return
+    typer.echo(f"{out['pipeline']}: {out['done']}/{out['total']} steps done")
+    typer.echo(out["checklist"])
+    nxt = out["next_step"]
+    if nxt is not None:
+        typer.echo(f"next: {nxt['do'] or nxt['why']}")
+
+
 def _interactive() -> bool:
     # stdout may be piped or redirected (| jq, > rows.json); a person must still type.
     return sys.stdin.isatty() and sys.stderr.isatty()

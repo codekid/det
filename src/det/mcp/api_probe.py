@@ -21,13 +21,12 @@ from det.mcp.pii import field_paths, mask_policy, pii_meta, redact
 from det.mcp.rest_suggest import suggest_rest_config
 from det.plugins import load_plugins
 from det.runtime.config import resolve_path
-from det.runtime.ids import parse_canonical_id
 from det.runtime.naming import to_snake_case
 from det.runtime.registry import get_source
-from det.runtime.secrets import SecretError, SecretNotSetError, source_secret_names
+from det.runtime.secrets import SecretError, SecretNotSetError
 from det.sources.base import merge_source_config
 from det.sources.http import HttpError, check_url
-from det.sources.http_json import source_bearer_token
+from det.sources.http_json import source_bearer_token, source_credential_names
 from det.sources.rest import RestApiSource, rest_request
 from det.validation.jsonschema_validator import load_json_schema
 from det.validation.pii import SUSPECTED, UNREVIEWED
@@ -124,11 +123,7 @@ def api_probe_dry_run(
     url = _probe_url(str(base_url), path)
     check_url(url)
 
-    public = "auth_env" in effective and effective["auth_env"] is None
-    names: tuple[str, ...] = ()
-    if not public:
-        provider = parse_canonical_id(config.source.type)[0]
-        names = source_secret_names(provider, effective.get("auth_env"))
+    names = source_credential_names(effective, source_name=config.source.type)
     request: dict[str, Any] = {"method": "GET", "url": url, "params": params or {}}
     # Names tried in order; values never leave the server.
     request["auth"] = {"scheme": "bearer", "secret_names": list(names)} if names else "none"

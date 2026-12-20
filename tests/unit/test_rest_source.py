@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 
 from det.cli import app
 from det.logging import configure_logging
+from det.mcp.onboarding import onboarding_status
 from det.mcp.rest_suggest import suggest_rest_config
 from det.runtime.registry import clear_registries, get_source
 from det.runtime.runner import PipelineRunner
@@ -177,6 +178,49 @@ def test_init_source_rest_writes_stub_and_overrides(tmp_path: Path, api: str) ->
         interval_end="2026-01-02",
     )
     assert result.rows == 3
+
+
+def test_onboarding_status_tracks_a_fresh_rest_pipeline(tmp_path: Path, api: str) -> None:
+    overrides = rest_overrides(
+        base_url=api, path="/v1/items", auth_env=None, record_path="data.items"
+    )
+    init_source(
+        name="acme.items",
+        project_root=tmp_path,
+        rest=overrides,
+        tier="public",
+        skip_dbt=True,
+        destination_type="filesystem",
+    )
+    clear_registries()
+    before = onboarding_status("acme.items", root=tmp_path)
+    by_id = {s["id"]: s["status"] for s in before["steps"]}
+    assert by_id["plugin"] == "done" and by_id["classification"] == "done"
+    assert by_id["secret"] == "skipped"
+    assert by_id["raw"] == by_id["schema"] == by_id["bronze"] == by_id["dbt_models"] == "todo"
+    assert before["next_step"]["id"] == "raw"
+    assert "[ ] 4. Extract to raw: no raw runs" in before["checklist"]
+
+    schema = tmp_path / "schemas" / "acme" / "items" / "items.schema.yaml"
+    schema.write_text(
+        yaml.safe_dump(
+            {
+                "type": "object",
+                "properties": {"id": {"type": "integer"}, "name": {"type": "string"}},
+                "required": ["id"],
+                "additionalProperties": False,
+            }
+        )
+    )
+    PipelineRunner(tmp_path).run(
+        "configs/pipelines/acme/items.yaml", interval_start="2026-01-01", interval_end="2026-01-02"
+    )
+    after = onboarding_status("acme.items", root=tmp_path)
+    steps = {s["id"]: s for s in after["steps"]}
+    assert steps["raw"]["status"] == "done" and steps["raw"]["facts"]["artifacts"] == 2
+    assert steps["schema"]["status"] == "done"
+    assert steps["bronze"]["status"] == "done" and steps["bronze"]["facts"]["rows"] == 3
+    assert after["next_step"]["id"] == "dbt_models"
 
 
 def _invoke(args: list[str]):

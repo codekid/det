@@ -63,6 +63,9 @@ def _build(FastMCP):  # noqa: N803
             "the user sets values with `det secrets set` — never ask for them. "
             "api_probe_dry_run is the one tool that calls a source API: a single GET to "
             "the pipeline's base_url with server-side auth, masked, nothing written. "
+            "onboarding_status is the setup checklist for one pipeline (plugin → secret → "
+            "raw → schema → bronze → dbt → silver rows) with the next step; show its "
+            "checklist after every setup step. "
             "biglake_register_dry_run previews BigLake registration (never writes). "
             "iceberg_register_dry_run previews REST/Glue catalog registration (never writes). "
             "Prompts det_ops / det_new_source / det_migrate / det_dbt / det_airflow "
@@ -607,6 +610,16 @@ def _build(FastMCP):  # noqa: N803
         Records are masked like sample_raw; everything else by the pipeline's tier.
         """
         return t.api_probe_dry_run(pipeline, path, params=params, limit=limit)
+
+    @mcp.tool()
+    def onboarding_status(pipeline: p.PipelineRef) -> dict[str, Any]:
+        """Setup checklist for one pipeline, computed from files, lake, receipts, and dbt.
+
+        Steps: plugin, classification, credential (booleans only), raw, schema, bronze,
+        dbt models, dbt build, silver rows. Returns `checklist` text and `next_step`.
+        Read-only; show the checklist to the user after each setup step.
+        """
+        return t.onboarding_status(pipeline)
 
     pr.register_skill_prompts(mcp)
 
