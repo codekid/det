@@ -65,7 +65,8 @@ def _build(FastMCP):  # noqa: N803
             "the pipeline's base_url with server-side auth, masked, nothing written. "
             "onboarding_status is the setup checklist for one pipeline (plugin → secret → "
             "raw → schema → bronze → dbt → silver rows) with the next step; show its "
-            "checklist after every setup step. "
+            "checklist after every setup step. onboard_dry_run previews the bundled "
+            "`det onboard` run (one approval for extract → silver) when the user chose it. "
             "biglake_register_dry_run previews BigLake registration (never writes). "
             "iceberg_register_dry_run previews REST/Glue catalog registration (never writes). "
             "Prompts det_ops / det_new_source / det_migrate / det_dbt / det_airflow "
@@ -620,6 +621,23 @@ def _build(FastMCP):  # noqa: N803
         Read-only; show the checklist to the user after each setup step.
         """
         return t.onboarding_status(pipeline)
+
+    @mcp.tool()
+    def onboard_dry_run(
+        pipeline: p.PipelineRef,
+        interval_start: p.IntervalStart,
+        interval_end: p.IntervalEndOpt = None,
+        pii: p.OnboardPii = "none",
+    ) -> dict[str, Any]:
+        """Preview the bundled setup run: extract → schema → load → scaffold-dbt → dbt build.
+
+        Use only when the user chose one bundled run over stepping through. Fetches one
+        page server-side (like api_probe) to draft the schema; returns field names and
+        types, never values. Show the plan, stop, and run `det onboard` in a later turn.
+        """
+        return t.onboard_dry_run(
+            pipeline, interval_start=interval_start, interval_end=interval_end, pii=pii
+        )
 
     pr.register_skill_prompts(mcp)
 

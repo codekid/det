@@ -87,6 +87,9 @@ APPROVAL_BOUND_PARAMS: dict[str, frozenset[str]] = {
             "tier",
         }
     ),
+    "onboard": frozenset(
+        {"pipeline", "interval_start", "interval_end", "pii", *LAKE_LAYER_PARAMS}
+    ),
     "init-source": frozenset(
         {
             "name",

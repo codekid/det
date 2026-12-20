@@ -10,6 +10,20 @@ description: >-
 Prefer the **det** MCP server for previews. Writes use the `det` CLI (or confirmed
 file edits). Install: `uv pip install -e ".[mcp]"`.
 
+## JSON REST APIs: no plugin code
+
+For a JSON REST endpoint (bearer token or public, one list of records per page),
+skip hand-writing a plugin. `det init-source --rest` writes a stub that subclasses
+`det.sources.rest.RestApiSource` and puts every knob in the pipeline YAML
+`source.overrides`: `base_url`, `path`, `path_params`, `params`, `headers`,
+`record_path`, `paginator` (`auto`, `header_link`, `json_link`, `offset`,
+`page_number`, `cursor`, `header_cursor`, `single_page`, or a dict with `type`),
+`max_pages`, `interval_params`, `auth_env`. `name` must still equal `source.type`,
+so the stub file is required; it holds no logic.
+
+Hand-write a plugin (below) when the source is not JSON over HTTP, needs non-bearer
+auth, or has to reshape pages before raw.
+
 ## Plugin checklist
 
 Implement a `SourcePlugin` under `src/det/sources/<provider>/<source>.py` (see
@@ -63,12 +77,56 @@ Config holds names, the environment holds values.
   a DSN literal. `det check` fails a passwordful DSN or a credential literal in
   `source.overrides`. See the README Secrets section.
 
+## Reporting after every step
+
+The user should never have to ask what happened. After each step (a dry-run you
+showed, or a CLI write the user approved), reply with:
+
+1. **Ran:** the tool or command, in one line.
+2. **Changed:** files written (paths), lake partitions, row and page counts. "Nothing
+   written" for dry-runs.
+3. **Worth knowing:** schema warnings, PII suggestions, skipped steps, anything that
+   differed from the plan (for example `suggested_overrides.differs_from_config`).
+4. **Checklist:** call MCP `onboarding_status` and paste its `checklist` verbatim,
+   then its `next_step.do` as the proposed next action.
+
+`det status -p <pipeline>` prints the same checklist in a terminal.
+
+## Choose the mode first
+
+Once the pipeline YAML exists (REST: after `det init-source --rest`), ask the user
+with **AskQuestion** which way to go. Do not pick for them.
+
+- **One bundled run:** `onboard_dry_run` previews extract → schema draft → load →
+  scaffold-dbt → dbt build. It fetches one page server-side to draft the schema
+  (field names and types only), and shows the dbt files and the PII suggestions.
+  Ask the PII question in the same AskQuestion: `pii="none"` (no tags) or
+  `"suggested"` (keep the detector's tags). Show the plan with its `approval_plan`,
+  then **stop**. After the user confirms, they run `det approve --plan …`; in a later
+  turn run `det onboard -p … -s … --pii … --approval <id>`. It prints
+  `[n/5] step: result` lines and the checklist, and stops at the first failing step.
+  Fields that only appear past page one are added when it re-drafts from the full
+  extract; report them from its output. Best for public or internal APIs where
+  reviewing each step adds nothing.
+- **Step through:** the numbered workflow below, one dry-run and one approval per
+  write. Best when the data is confidential or restricted, or when the user wants
+  to review the schema and PII tags field by field before anything lands.
+
+Either way, report after every step as described above.
+
 ## Workflow
 
 1. `list_sources` — ensure the id is free / match existing plugins. Read the API
    docs under `docs/sources/<provider>/` (convention: `docs/sources/README.md`;
    `describe_pipeline` lists them as `api_docs`). None there? Ask the user to drop
    the docs URL or spec in that folder rather than guessing endpoints.
+   REST API: preview `det init-source -n provider.source --rest --base-url … --path …
+   (--auth-env NAME | --public) [--record-path …] [--paginator …] [--param K=V]
+   --tier … --dry-run`, show it, stop; after confirm the user approves and a later
+   turn runs it without `--dry-run`. Then probe (step 4) with no `path`: the probe
+   uses the configured request and returns `suggested_overrides` (`record_path`,
+   `paginator`). Propose YAML edits when `differs_from_config` is true. Then ask the
+   mode question above.
 2. `init_pipeline_dry_run` with `name` == `source_type` == `provider.source`,
    destination knobs (`iceberg` default lake / `filesystem` JSONL / `duckdb` / `postgres`). For postgres pass
    `connection` as the **env var name** (e.g. `DET_POSTGRES_DSN`); a DSN with a
@@ -125,6 +183,8 @@ State interval mode on the plugin docstring: `year_files` | `query_params` |
 ## Hard rules
 
 - MCP is dry-run / inspect only — no extract/load through MCP.
+- Never chain `onboard_dry_run` into `det onboard` in the same turn, and do not
+  default to bundled mode without asking.
 - Pipeline `name` / `-p` stay `provider.source`; lake / SQL ids are
   `{name}_v{wire_version}` (including `_v1`). Top-level `dataset:` is rejected.
 - Do not suggest `dlt.pipeline` for landing. Prefer `ingestion.library: det`

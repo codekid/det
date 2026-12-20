@@ -744,6 +744,34 @@ def init_pipeline_write_argv(
     return argv
 
 
+def onboard_write_argv(
+    pipeline: str,
+    interval_start: str,
+    interval_end: str | None = None,
+    *,
+    pii: str = "none",
+    lake_path: str | None = None,
+    lake_path_raw: str | None = None,
+    lake_path_bronze: str | None = None,
+    lake_path_ops: str | None = None,
+) -> list[str]:
+    argv = ["onboard", "-p", _norm_pipeline(pipeline), "-s", _require_interval(interval_start)]
+    end = _norm_interval(interval_end)
+    if end:
+        argv.extend(["-e", end])
+    # The PII mode decides which tags the drafted schema keeps.
+    argv.extend(["--pii", pii])
+    argv.extend(
+        _lake_argv(
+            lake_path,
+            lake_path_raw=lake_path_raw,
+            lake_path_bronze=lake_path_bronze,
+            lake_path_ops=lake_path_ops,
+        )
+    )
+    return argv
+
+
 def init_source_write_argv(
     name: str,
     *,

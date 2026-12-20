@@ -337,6 +337,15 @@ ProbeParamsOpt = Annotated[
     dict[str, str] | None,
     Field(description="Query parameters (never credentials; the server adds auth itself)"),
 ]
+OnboardPii = Annotated[
+    Literal["none", "suggested"],
+    Field(
+        description=(
+            "PII tags for the drafted schema: none (drop all) or suggested (keep the "
+            "detector's tags as confirmed). Ask the user; it is bound into the approval."
+        )
+    ),
+]
 ApprovalStatusOpt = Annotated[
     str | None,
     Field(

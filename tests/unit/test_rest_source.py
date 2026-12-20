@@ -16,8 +16,10 @@ from typer.testing import CliRunner
 
 from det.cli import app
 from det.logging import configure_logging
+from det.mcp.dry_run.onboard import onboard_dry_run
 from det.mcp.onboarding import onboarding_status
 from det.mcp.rest_suggest import suggest_rest_config
+from det.runtime.dbt_runner import DbtRunResult
 from det.runtime.registry import clear_registries, get_source
 from det.runtime.runner import PipelineRunner
 from det.scaffold.init_source import init_source, rest_overrides
@@ -280,3 +282,87 @@ def test_suggest_rest_config(body, headers, params, record_path, paginator) -> N
     out = suggest_rest_config(body, headers, params=params)
     assert out["record_path"] == record_path
     assert out["paginator"] == paginator
+
+
+def _fresh_rest_pipeline(root: Path, api: str) -> None:
+    init_source(
+        name="acme.items",
+        project_root=root,
+        rest=rest_overrides(
+            base_url=api,
+            path="/v1/items",
+            auth_env=None,
+            record_path="data.items",
+            paginator="header_link",
+        ),
+        tier="public",
+        skip_dbt=True,
+        destination_type="filesystem",
+    )
+    clear_registries()
+
+
+def test_onboard_dry_run_drafts_schema_from_one_page_and_binds_pii(
+    tmp_path: Path, api: str
+) -> None:
+    _fresh_rest_pipeline(tmp_path, api)
+    out = onboard_dry_run("acme.items", interval_start="2026-01-01", root=tmp_path)
+    assert "error" not in out, out
+    assert out["schema"]["action"] == "write"
+    assert out["schema"]["fields"] == ["id", "name"]
+    assert out["schema"]["drafted_from_rows"] == 2
+    assert [s["step"] for s in out["steps"]] == [
+        "extract",
+        "schema",
+        "load",
+        "scaffold-dbt",
+        "dbt",
+    ]
+    assert len(_Handler.seen) == 1
+    assert not (tmp_path / "data").exists()
+    argv = out["approval_plan"]["argv"]
+    assert argv[:3] == ["onboard", "-p", "acme.items"] and "--pii" in argv
+    suggested = onboard_dry_run(
+        "acme.items", interval_start="2026-01-01", pii="suggested", root=tmp_path
+    )
+    assert suggested["approval_plan"]["plan_digest"] != out["approval_plan"]["plan_digest"]
+    with pytest.raises(ValueError, match="pii"):
+        onboard_dry_run("acme.items", interval_start="2026-01-01", pii="all", root=tmp_path)
+
+
+def _fake_dbt(returncode: int):
+    def run(**kwargs: Any) -> DbtRunResult:
+        return DbtRunResult(
+            command=["dbt", "build"],
+            returncode=returncode,
+            project_dir=kwargs["project_root"] / "dbt",
+            select=(),
+        )
+
+    return run
+
+
+def test_cli_onboard_runs_the_chain_and_prints_the_checklist(
+    tmp_path: Path, api: str, monkeypatch
+) -> None:
+    _fresh_rest_pipeline(tmp_path, api)
+    monkeypatch.setattr("det.cli.onboard_cmd.run_dbt", _fake_dbt(0))
+    args = ["onboard", "-p", "acme.items", "-s", "2026-01-01", "--project-root", str(tmp_path)]
+    out = _invoke(args)
+    assert out.exit_code == 0, out.output
+    assert "[1/5] extract: 2 artifact(s)" in out.output
+    assert "[2/5] schema: drafted schemas/acme/items/items.schema.yaml from 3 rows" in out.output
+    assert "[3/5] load: 3 row(s)" in out.output
+    assert "[4/5] scaffold-dbt:" in out.output and "silver/stg_acme__items.sql" in out.output
+    assert "[5/5] dbt build: ok" in out.output
+    assert "[x] 4. Extract to raw" in out.output
+    schema = yaml.safe_load((tmp_path / "schemas/acme/items/items.schema.yaml").read_text())
+    assert set(schema["properties"]) == {"id", "name"}
+
+    monkeypatch.setattr("det.cli.onboard_cmd.run_dbt", _fake_dbt(2))
+    again = _invoke([*args, "-s", "2026-01-02"])
+    assert again.exit_code == 1
+    assert "[2/5] schema: kept schemas/acme/items/items.schema.yaml" in again.output
+    assert "[4/5] scaffold-dbt: models already present" in again.output
+    assert "FAILED dbt build: exited 2" in again.output
+    assert "[x] 6. Load to bronze: 2 bronze run(s)" in again.output

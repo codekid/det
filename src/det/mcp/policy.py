@@ -61,6 +61,7 @@ ALLOWED_MCP_TOOLS: frozenset[str] = frozenset(
         "secret_status",
         "api_probe_dry_run",
         "onboarding_status",
+        "onboard_dry_run",
     }
 )
 
@@ -74,6 +75,7 @@ WRITING_CLI_COMMANDS: frozenset[str] = frozenset(
         "prune",
         "init-pipeline",
         "init-source",
+        "onboard",
         "scaffold-dbt",
         "scaffold-ops",
         "dbt",
@@ -95,7 +97,7 @@ SCENARIO_REQUIRED_MCP: dict[str, tuple[str, ...]] = {
     "iceberg_register": ("iceberg_register_dry_run",),
     "fleet_metrics": ("cube_load", "cube_meta"),
     "gold_metrics": ("cube_load", "cube_meta"),
-    "new_source": ("list_sources",),
+    "new_source": ("list_sources", "onboarding_status"),
     "silver_catchup": ("diff_bronze_silver",),
 }
 

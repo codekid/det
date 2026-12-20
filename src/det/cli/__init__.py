@@ -9,6 +9,7 @@ from det.cli import export_cmd as export_cmd  # noqa: F401
 from det.cli import extract_load as extract_load  # noqa: F401
 from det.cli import inspect_cmd as inspect_cmd  # noqa: F401
 from det.cli import migrate_prune as migrate_prune  # noqa: F401
+from det.cli import onboard_cmd as onboard_cmd  # noqa: F401
 from det.cli import ops as ops  # noqa: F401
 from det.cli import scaffold as scaffold  # noqa: F401
 from det.cli import secrets_cmd as secrets_cmd  # noqa: F401
