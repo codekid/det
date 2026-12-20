@@ -597,7 +597,7 @@ def _build(FastMCP):  # noqa: N803
     @mcp.tool()
     def api_probe_dry_run(
         pipeline: p.PipelineRef,
-        path: p.ProbePath,
+        path: p.ProbePath = None,
         params: p.ProbeParamsOpt = None,
         limit: p.SampleLimit = t.DEFAULT_SAMPLE_LIMIT,
     ) -> dict[str, Any]:

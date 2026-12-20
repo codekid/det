@@ -1,0 +1,238 @@
+"""RestApiSource (declarative REST plugin), init-source --rest, probe suggestions."""
+
+from __future__ import annotations
+
+import json
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+import structlog
+import yaml
+from typer.testing import CliRunner
+
+from det.cli import app
+from det.logging import configure_logging
+from det.mcp.rest_suggest import suggest_rest_config
+from det.runtime.registry import clear_registries, get_source
+from det.runtime.runner import PipelineRunner
+from det.scaffold.init_source import init_source, rest_overrides
+from det.sources.base import Interval
+from det.sources.http import HttpError
+from det.sources.rest import RestApiSource, build_paginator, rest_request
+
+PAGES = {
+    "/v1/items": [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}],
+    "/v1/items?page=2": [{"id": 3, "name": "c"}],
+}
+
+
+class _Handler(BaseHTTPRequestHandler):
+    seen: list[dict[str, Any]] = []
+
+    def do_GET(self) -> None:  # noqa: N802
+        key = self.path.replace("&since=2026-01-01", "").replace("?since=2026-01-01", "")
+        _Handler.seen.append({"path": self.path, "auth": self.headers.get("Authorization")})
+        rows = PAGES.get(key)
+        if rows is None:
+            self.send_response(404)
+            self.end_headers()
+            return
+        body = json.dumps({"data": {"items": rows}, "total": 3}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        if key == "/v1/items":
+            port = self.server.server_address[1]
+            self.send_header("Link", f'<http://localhost:{port}/v1/items?page=2>; rel="next"')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: Any) -> None:
+        return
+
+
+@pytest.fixture
+def api() -> Iterator[str]:
+    _Handler.seen = []
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://localhost:{server.server_address[1]}"
+    server.shutdown()
+
+
+class _Items(RestApiSource):
+    name = "acme.items"
+
+
+def _config(base_url: str, **extra: Any) -> dict[str, Any]:
+    return {
+        **_Items().defaults(),
+        "base_url": base_url,
+        "path": "/v1/items",
+        "record_path": "data.items",
+        "paginator": "header_link",
+        "auth_env": None,
+        **extra,
+    }
+
+
+def test_rest_source_follows_link_pages_and_round_trips(api: str, tmp_path: Path) -> None:
+    src = _Items()
+    config = _config(api, interval_params={"start": "since", "format": "date"})
+    data_dir = tmp_path / "data"
+    arts = src.extract_to_raw(
+        config=config,
+        interval=Interval(start="2026-01-01T00:00:00+00:00", end="2026-01-02T00:00:00+00:00"),
+        data_dir=data_dir,
+    )
+    assert [a["path"] for a in arts] == ["data/pages/0001.json", "data/pages/0002.json"]
+    assert "since=2026-01-01" in _Handler.seen[0]["path"]
+    first = json.loads((data_dir / "pages" / "0001.json").read_text())
+    assert first == {"data": {"items": PAGES["/v1/items"]}}
+    rows = list(src.records_from_raw(config=config, raw_dir=tmp_path, manifest={"artifacts": arts}))
+    assert [r.data["id"] for r in rows] == [1, 2, 3]
+
+
+def test_rest_source_refuses_token_over_http(api: str, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("DET_SECRETS_BACKEND", "env")
+    monkeypatch.setenv("ACME_TOKEN", "tok-123")
+    with pytest.raises(HttpError, match="plain http"):
+        _Items().extract_to_raw(
+            config=_config(api, auth_env="ACME_TOKEN"),
+            interval=Interval(start="2026-01-01", end="2026-01-02"),
+            data_dir=tmp_path / "data",
+        )
+    assert _Handler.seen == []
+
+
+def test_rest_request_validates_knobs() -> None:
+    base, path, params, headers = rest_request(
+        {
+            "base_url": "https://api.example.com/",
+            "path": "/users/{owner}/repos",
+            "path_params": {"owner": "a b"},
+            "params": {"per_page": 100},
+            "headers": {"X-Api-Version": "1"},
+        }
+    )
+    assert (base, path, params) == (
+        "https://api.example.com",
+        "/users/a%20b/repos",
+        {"per_page": 100},
+    )
+    assert headers["X-Api-Version"] == "1"
+    with pytest.raises(ValueError, match="path_params"):
+        rest_request({"base_url": "https://x", "path": "/u/{owner}"})
+    with pytest.raises(ValueError, match="auth_env"):
+        rest_request({"base_url": "https://x", "path": "/u", "headers": {"Authorization": "x"}})
+    with pytest.raises(ValueError, match="unknown paginator"):
+        build_paginator("nope")
+    assert build_paginator("auto") is None
+    assert type(build_paginator({"type": "offset", "limit": 10})).__name__ == "OffsetPaginator"
+
+
+def test_init_source_rest_writes_stub_and_overrides(tmp_path: Path, api: str) -> None:
+    overrides = rest_overrides(
+        base_url=api,
+        path="/v1/items",
+        auth_env=None,
+        record_path="data.items",
+        paginator="header_link",
+    )
+    init_source(
+        name="acme.items",
+        project_root=tmp_path,
+        rest=overrides,
+        tier="public",
+        skip_dbt=True,
+        destination_type="filesystem",
+    )
+    plugin = (tmp_path / "sources" / "acme" / "items.py").read_text()
+    assert "class AcmeItemsSource(RestApiSource)" in plugin
+    doc = yaml.safe_load((tmp_path / "configs" / "pipelines" / "acme" / "items.yaml").read_text())
+    assert doc["classification"] == {"tier": "public"}
+    assert doc["source"]["overrides"]["auth_env"] is None
+    assert doc["source"]["overrides"]["paginator"] == "header_link"
+    clear_registries()
+    assert isinstance(get_source("acme.items", project_root=tmp_path), RestApiSource)
+
+    schema = tmp_path / "schemas" / "acme" / "items" / "items.schema.yaml"
+    schema.write_text(
+        yaml.safe_dump(
+            {
+                "type": "object",
+                "properties": {"id": {"type": "integer"}, "name": {"type": "string"}},
+                "required": ["id"],
+                "additionalProperties": False,
+            }
+        )
+    )
+    result = PipelineRunner(tmp_path).run(
+        "configs/pipelines/acme/items.yaml",
+        interval_start="2026-01-01",
+        interval_end="2026-01-02",
+    )
+    assert result.rows == 3
+
+
+def _invoke(args: list[str]):
+    try:
+        return CliRunner().invoke(app, args)
+    finally:
+        structlog.reset_defaults()
+        configure_logging("WARNING")
+
+
+def test_cli_init_source_rest_flags(tmp_path: Path) -> None:
+    base = ["init-source", "-n", "acme.items", "--project-root", str(tmp_path), "--dry-run"]
+    rest = ["--rest", "--base-url", "https://api.acme.dev", "--path", "/v1/items"]
+    out = _invoke([*base, *rest, "--auth-env", "ACME_TOKEN", "--param", "per_page=50"])
+    assert out.exit_code == 0, out.output
+    assert "class AcmeItemsSource(RestApiSource)" in out.output
+    assert "auth_env: ACME_TOKEN" in out.output and "per_page: '50'" in out.output
+    assert not (tmp_path / "sources").exists()
+
+    both = _invoke([*base, *rest, "--auth-env", "A", "--public"])
+    assert both.exit_code == 1 and "exactly one" in both.output
+    value = _invoke([*base, *rest, "--auth-env", "ghp_abc123"])
+    assert value.exit_code == 1 and "never a value" in value.output
+    stray = _invoke([*base, "--base-url", "https://a"])
+    assert stray.exit_code == 1 and "need --rest" in stray.output
+
+
+@pytest.mark.parametrize(
+    ("body", "headers", "params", "record_path", "paginator"),
+    [
+        ([{"id": 1}], {"link": '<https://x/?page=2>; rel="next"'}, None, None, "header_link"),
+        (
+            {"data": [{"id": 1}], "links": {"next": "https://x/?p=2"}},
+            {},
+            None,
+            "data",
+            {"type": "json_link", "next_url_path": "links.next"},
+        ),
+        (
+            {"results": [{"id": 1}], "meta": {"next_cursor": "abc"}},
+            {},
+            None,
+            "results",
+            {"type": "cursor", "cursor_path": "meta.next_cursor", "cursor_param": "cursor"},
+        ),
+        (
+            {"items": [{"id": 1}], "total": 9},
+            {},
+            {"limit": "1"},
+            "items",
+            {"type": "offset", "limit": 100, "total_path": "total"},
+        ),
+        ({"id": 1, "name": "x"}, {}, None, None, "single_page"),
+    ],
+)
+def test_suggest_rest_config(body, headers, params, record_path, paginator) -> None:
+    out = suggest_rest_config(body, headers, params=params)
+    assert out["record_path"] == record_path
+    assert out["paginator"] == paginator

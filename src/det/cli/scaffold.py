@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import typer
 
@@ -18,19 +19,27 @@ from det.cli.common import (
 )
 from det.runtime.approval import (
     init_pipeline_write_argv,
+    init_source_write_argv,
     scaffold_dbt_write_argv,
     scaffold_ops_write_argv,
 )
 from det.runtime.config import load_pipeline_config
+from det.runtime.secrets import looks_like_secret_name
 from det.scaffold.dbt import scaffold_dbt
 from det.scaffold.init_pipeline import init_pipeline, reject_init_lake_path
-from det.scaffold.init_source import init_source
+from det.scaffold.init_source import init_source, rest_overrides
 from det.scaffold.ops import scaffold_ops
 from det.scaffold.view_warn import collect_view_size_warnings
+
+_TIER_HELP = (
+    "classification.tier: public | internal | confidential | restricted "
+    "(omit → MCP shows value shapes only)"
+)
 
 
 @app.command("init-source")
 def init_source_cmd(
+    ctx: typer.Context,
     name: str = typer.Option(
         ...,
         "--name",
@@ -57,9 +66,30 @@ def init_source_cmd(
         help="Only write the plugin file (no YAML / schema / dbt)",
     ),
     skip_dbt: bool = typer.Option(False, "--skip-dbt", help="Skip scaffold-dbt"),
+    tier: str | None = typer.Option(None, "--tier", help=_TIER_HELP),
+    rest: bool = typer.Option(
+        False,
+        "--rest",
+        help="RestApiSource stub; REST knobs go in pipeline YAML source.overrides",
+    ),
+    base_url: str | None = typer.Option(None, "--base-url", help="--rest: API base URL"),
+    path: str | None = typer.Option(None, "--path", help="--rest: endpoint path, e.g. /v1/items"),
+    auth_env: str | None = typer.Option(
+        None, "--auth-env", help="--rest: secret NAME holding a bearer token (never the value)"
+    ),
+    public: bool = typer.Option(False, "--public", help="--rest: API needs no credential"),
+    record_path: str | None = typer.Option(
+        None, "--record-path", help="--rest: dotted path to the record list (omit: bare array)"
+    ),
+    paginator: str | None = typer.Option(
+        None, "--paginator", help="--rest: auto | header_link | json_link | offset | …"
+    ),
+    param: list[str] = typer.Option([], "--param", help="--rest: static query KEY=VALUE"),
     force: bool = typer.Option(False, "--force"),
     dry_run: bool = typer.Option(False, "--dry-run"),
     project_root: Path | None = typer.Option(None, "--project-root", help=_PROJECT_ROOT_HELP),
+    approval: str | None = typer.Option(None, "--approval", help=_APPROVAL_HELP),
+    require_approval: bool = typer.Option(False, "--require-approval", help=_REQUIRE_APPROVAL_HELP),
 ) -> None:
     """Scaffold a project-local source plugin (+ pipeline YAML / schema by default)."""
 
@@ -70,24 +100,112 @@ def init_source_cmd(
         )
     root = _project_root(project_root)
     try:
-        result = init_source(
-            name=name,
-            project_root=root,
-            force=force,
-            dry_run=dry_run,
-            skip_pipeline=skip_pipeline,
-            skip_dbt=skip_dbt,
-            destination_type=destination_type,
-            lake_path=lake_path,
-            connection=connection,
+        overrides = _rest_overrides_from_flags(
+            rest,
+            base_url=base_url,
+            path=path,
+            auth_env=auth_env,
+            public=public,
+            record_path=record_path,
+            paginator=paginator,
+            param=param,
         )
     except ValueError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
+    claimed = False
+    if not dry_run:
+        claimed = _gate_approval(
+            root,
+            "init-source",
+            init_source_write_argv(
+                name,
+                destination_type=destination_type,
+                connection=connection,
+                lake_path=lake_path,
+                skip_pipeline=skip_pipeline,
+                skip_dbt=skip_dbt,
+                force=force,
+                tier=tier,
+                rest=rest,
+                base_url=base_url,
+                path=path,
+                auth_env=auth_env,
+                public=public,
+                record_path=record_path,
+                paginator=paginator,
+                param=param,
+            ),
+            approval,
+            require_approval,
+            ctx=ctx,
+        )
+    try:
+        with _claimed_approval_work(claimed, approval, root):
+            result = init_source(
+                name=name,
+                project_root=root,
+                force=force,
+                dry_run=dry_run,
+                skip_pipeline=skip_pipeline,
+                skip_dbt=skip_dbt,
+                destination_type=destination_type,
+                lake_path=lake_path,
+                connection=connection,
+                rest=overrides,
+                tier=tier,
+            )
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    if not dry_run:
+        _consume_approval(root, approval)
     mode = "DRY-RUN" if dry_run else "OK"
     typer.echo(f"{mode} init-source name={result.name} plugin={result.plugin_path}")
     for action in result.actions:
         typer.echo(f"  {action.action}: {action.path} ({action.detail})")
+    if dry_run:
+        typer.echo(f"--- {result.plugin_path.name}\n{result.plugin_text}")
+        if result.pipeline_text:
+            typer.echo(f"--- pipeline YAML\n{result.pipeline_text}")
+
+
+def _rest_overrides_from_flags(
+    rest: bool,
+    *,
+    base_url: str | None,
+    path: str | None,
+    auth_env: str | None,
+    public: bool,
+    record_path: str | None,
+    paginator: str | None,
+    param: list[str],
+) -> dict[str, Any] | None:
+    rest_only = (base_url, path, auth_env, record_path, paginator, param or None, public or None)
+    if not rest:
+        if any(v is not None for v in rest_only):
+            raise ValueError("--base-url/--path/--auth-env/... need --rest")
+        return None
+    if not base_url or not path:
+        raise ValueError("--rest needs --base-url and --path")
+    if bool(auth_env) == public:
+        raise ValueError("--rest needs exactly one of --auth-env NAME or --public")
+    if auth_env and not looks_like_secret_name(auth_env):
+        raise ValueError("--auth-env takes a secret NAME (e.g. GITHUB_TOKEN), never a value")
+    params: dict[str, str] = {}
+    for item in param:
+        key, sep, value = item.partition("=")
+        if not sep or not key:
+            raise ValueError(f"--param expects KEY=VALUE, got {item!r}")
+        params[key] = value
+    return rest_overrides(
+        base_url=base_url,
+        path=path,
+        auth_env=auth_env,
+        record_path=record_path,
+        paginator=paginator,
+        params=params,
+    )
 
 
 @app.command("init-pipeline")
@@ -126,6 +244,7 @@ def init_pipeline_cmd(
         ),
     ),
     skip_dbt: bool = typer.Option(False, "--skip-dbt", help="Skip scaffold-dbt"),
+    tier: str | None = typer.Option(None, "--tier", help=_TIER_HELP),
     force: bool = typer.Option(False, "--force"),
     dry_run: bool = typer.Option(False, "--dry-run"),
     project_root: Path | None = typer.Option(None, "--project-root", help=_PROJECT_ROOT_HELP),
@@ -158,6 +277,7 @@ def init_pipeline_cmd(
                 lake_path=lake_path,
                 skip_dbt=skip_dbt,
                 force=force,
+                tier=tier,
             ),
             approval,
             require_approval,
@@ -175,6 +295,7 @@ def init_pipeline_cmd(
                 destination_type=destination_type,
                 lake_path=lake_path,
                 connection=connection,
+                tier=tier,
             )
     except ValueError as exc:
         typer.echo(str(exc), err=True)

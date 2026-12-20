@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import string
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from textwrap import dedent
+from typing import Any
 
 from det.logging import get_logger
 from det.runtime.discovery import (
@@ -16,7 +18,7 @@ from det.runtime.discovery import (
 from det.runtime.ids import parse_canonical_id, validate_canonical_id
 from det.runtime.registry import _SOURCE_REGISTRY, _root_key
 from det.scaffold.dbt import ScaffoldAction
-from det.scaffold.init_pipeline import InitPipelineResult, init_pipeline
+from det.scaffold.init_pipeline import InitPipelineResult, init_pipeline, render_pipeline_yaml
 
 logger = get_logger(__name__)
 
@@ -27,6 +29,8 @@ class InitSourceResult:
     plugin_path: Path
     actions: list[ScaffoldAction] = field(default_factory=list)
     pipeline: InitPipelineResult | None = None
+    plugin_text: str = ""
+    pipeline_text: str | None = None
 
 
 _PLUGIN_TEMPLATE = '''\
@@ -110,6 +114,53 @@ class {class_name}:
 '''
 
 
+_REST_PLUGIN_TEMPLATE = '''\
+"""Project-local DET source plugin: {name}.
+
+Configured in configs/pipelines (source.overrides); see det.sources.rest.REST_KNOBS.
+"""
+
+from __future__ import annotations
+
+from det.sources.rest import RestApiSource
+
+
+class {class_name}(RestApiSource):
+    name = "{name}"
+'''
+
+
+def rest_overrides(
+    *,
+    base_url: str,
+    path: str,
+    auth_env: str | None,
+    record_path: str | None = None,
+    paginator: str | None = None,
+    params: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Pipeline ``source.overrides`` for a ``RestApiSource`` plugin (validated)."""
+    from det.sources.rest import PAGINATOR_TYPES, rest_request  # noqa: PLC0415
+
+    overrides: dict[str, Any] = {"base_url": base_url.rstrip("/"), "path": path}
+    if params:
+        overrides["params"] = dict(params)
+    overrides["record_path"] = record_path or None
+    if paginator and paginator != "auto" and paginator not in PAGINATOR_TYPES:
+        raise ValueError(
+            f"unknown paginator {paginator!r}; expected auto or one of {sorted(PAGINATOR_TYPES)}"
+        )
+    overrides["paginator"] = paginator or "auto"
+    # Key always present: null declares a public API, a name selects the secret.
+    overrides["auth_env"] = auth_env or None
+    rest_request({**overrides, "path_params": _placeholder_params(path)})
+    return overrides
+
+
+def _placeholder_params(path: str) -> dict[str, str]:
+    return {f: "x" for _, f, _, _ in string.Formatter().parse(path) if f}
+
+
 def _class_name(provider: str, source: str) -> str:
     def part(text: str) -> str:
         return "".join(p.title() for p in text.replace("-", "_").split("_") if p)
@@ -128,12 +179,18 @@ def init_source(
     destination_type: str = "iceberg",
     lake_path: str | None = None,
     connection: str | None = None,
+    rest: dict[str, Any] | None = None,
+    tier: str | None = None,
 ) -> InitSourceResult:
     """
     Write ``sources/<provider>/<source>.py`` and optionally pipeline YAML + schema.
 
-    After the plugin file exists, discovery picks it up under ``project_root``.
+    ``rest`` (from ``rest_overrides``) writes a ``RestApiSource`` stub and puts the
+    knobs in the pipeline's ``source.overrides``. After the plugin file exists,
+    discovery picks it up under ``project_root``.
     """
+    if rest is not None and skip_pipeline:
+        raise ValueError("a rest source keeps its config in pipeline YAML; drop skip_pipeline")
     name = validate_canonical_id(name)
     root = project_root.resolve()
     provider, source = parse_canonical_id(name)
@@ -147,7 +204,8 @@ def init_source(
             "choose another provider.source name"
         )
 
-    body = dedent(_PLUGIN_TEMPLATE.format(name=name, class_name=_class_name(provider, source)))
+    template = _REST_PLUGIN_TEMPLATE if rest is not None else _PLUGIN_TEMPLATE
+    body = dedent(template.format(name=name, class_name=_class_name(provider, source)))
     exists = plugin_path.exists()
     if exists and not force:
         actions.append(ScaffoldAction(path=plugin_path, action="skip", detail="plugin exists"))
@@ -201,6 +259,8 @@ def init_source(
                 destination_type=destination_type,
                 lake_path=lake_path,
                 connection=connection,
+                source_overrides=rest,
+                tier=tier,
             )
             actions.extend(pipeline_result.actions)
 
@@ -209,4 +269,14 @@ def init_source(
         plugin_path=plugin_path,
         actions=actions,
         pipeline=pipeline_result,
+        plugin_text=body,
+        pipeline_text=None
+        if skip_pipeline
+        else render_pipeline_yaml(
+            name,
+            destination_type=destination_type,
+            connection=connection,
+            source_overrides=rest,
+            tier=tier,
+        ),
     )

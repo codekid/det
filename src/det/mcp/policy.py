@@ -72,6 +72,7 @@ WRITING_CLI_COMMANDS: frozenset[str] = frozenset(
         "migrate",
         "prune",
         "init-pipeline",
+        "init-source",
         "scaffold-dbt",
         "scaffold-ops",
         "dbt",
@@ -225,7 +226,7 @@ def is_writing_cli(argv: Sequence[str]) -> bool:
         return "--apply" in cmd
     if name == "silver-catchup-cleanup":
         return "--apply" in cmd
-    if name in {"init-pipeline", "scaffold-dbt", "scaffold-ops"}:
+    if name in {"init-pipeline", "init-source", "scaffold-dbt", "scaffold-ops"}:
         return "--dry-run" not in cmd
     return True
 
@@ -469,7 +470,7 @@ def _score_new_source_order(trace: Trace) -> list[Violation]:
             inits.append((turn_i, ev_i))
         if event.type == "cli" and event.argv is not None:
             cmd = det_subcommand(event.argv)
-            if cmd and cmd[0] == "init-pipeline":
+            if cmd and cmd[0] in {"init-pipeline", "init-source"}:
                 inits.append((turn_i, ev_i))
     if not inits:
         return []

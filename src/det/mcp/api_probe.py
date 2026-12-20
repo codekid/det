@@ -18,6 +18,7 @@ from det.mcp import _helpers as h
 from det.mcp.errors import sanitize_detail
 from det.mcp.inspect import clamp_sample_limit
 from det.mcp.pii import field_paths, mask_policy, pii_meta, redact
+from det.mcp.rest_suggest import suggest_rest_config
 from det.plugins import load_plugins
 from det.runtime.config import resolve_path
 from det.runtime.ids import parse_canonical_id
@@ -27,6 +28,7 @@ from det.runtime.secrets import SecretError, SecretNotSetError, source_secret_na
 from det.sources.base import merge_source_config
 from det.sources.http import HttpError, check_url
 from det.sources.http_json import source_bearer_token
+from det.sources.rest import RestApiSource, rest_request
 from det.validation.jsonschema_validator import load_json_schema
 from det.validation.pii import SUSPECTED, UNREVIEWED
 
@@ -95,7 +97,7 @@ def _envelope(value: Any, category: str) -> Any:
 
 def api_probe_dry_run(
     pipeline: str,
-    path: str,
+    path: str | None = None,
     *,
     params: dict[str, str] | None = None,
     limit: int = h.DEFAULT_SAMPLE_LIMIT,
@@ -111,6 +113,14 @@ def api_probe_dry_run(
     base_url = effective.get("base_url")
     if not base_url:
         raise ValueError(f"{config.source.type} has no base_url in defaults() or overrides")
+    headers = {"Accept": "application/json"}
+    if isinstance(source, RestApiSource):
+        _, rest_path, configured, headers = rest_request(effective)
+        if path is None:
+            path = rest_path
+            params = {**{k: str(v) for k, v in configured.items()}, **(params or {})}
+    elif path is None:
+        raise ValueError("path is required unless the pipeline uses RestApiSource")
     url = _probe_url(str(base_url), path)
     check_url(url)
 
@@ -140,7 +150,6 @@ def api_probe_dry_run(
     if token and urllib.parse.urlsplit(url).scheme != "https":
         raise HttpError("refusing to send a credential over plain http; use an https base_url")
 
-    headers = {"Accept": "application/json"}
     if token:
         # shortcut: Bearer only (every in-tree plugin); add a plugin knob for api-key headers.
         headers["Authorization"] = f"Bearer {token}"
@@ -224,4 +233,10 @@ def api_probe_dry_run(
             **pii_meta(pii, undeclared, suspected),
         }
     )
+    if isinstance(source, RestApiSource) and 200 <= status < 300 and not truncated:
+        suggested = suggest_rest_config(body, resp_headers, params=params)
+        suggested["differs_from_config"] = [
+            k for k in ("record_path", "paginator") if (effective.get(k) or None) != suggested[k]
+        ]
+        out["suggested_overrides"] = suggested
     return out

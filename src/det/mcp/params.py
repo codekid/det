@@ -325,8 +325,13 @@ SecretName = Annotated[
     Field(description="Secret *name* (e.g. the plugin's auth_env, ACME_API_TOKEN) — never a value"),
 ]
 ProbePath = Annotated[
-    str,
-    Field(description="Path under the pipeline's base_url, starting with / (e.g. /v1/orders)"),
+    str | None,
+    Field(
+        description=(
+            "Path under the pipeline's base_url, starting with / (e.g. /v1/orders). "
+            "Omit for a RestApiSource pipeline to probe its configured path + params."
+        )
+    ),
 ]
 ProbeParamsOpt = Annotated[
     dict[str, str] | None,

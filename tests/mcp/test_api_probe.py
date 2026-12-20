@@ -8,6 +8,8 @@ import pytest
 import requests
 
 from det.mcp.api_probe import _probe_url, api_probe_dry_run
+from det.runtime.registry import clear_registries
+from det.scaffold.init_source import init_source, rest_overrides
 
 REPO = Path(__file__).resolve().parents[2]
 TOKEN = "tok-live-4f9c2a"
@@ -108,6 +110,35 @@ def test_probe_hides_non_json(sent: dict[str, Any], monkeypatch: pytest.MonkeyPa
 def test_probe_path_cannot_leave_base_host(path: str) -> None:
     with pytest.raises(ValueError):
         _probe_url("https://api.example.com", path)
+
+
+def test_probe_rest_pipeline_defaults_path_and_suggests_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    overrides = rest_overrides(
+        base_url="https://api.acme.dev", path="/v1/items", auth_env=None, params={"per_page": "5"}
+    )
+    init_source(name="acme.items", project_root=tmp_path, rest=overrides, skip_dbt=True)
+    clear_registries()
+    calls: dict[str, Any] = {}
+
+    def fake_get(url: str, **kw: Any) -> _FakeResponse:
+        calls.update(url=url, **kw)
+        return _FakeResponse(
+            json.dumps(
+                {"results": [{"id": 1}], "links": {"next": "https://api.acme.dev/v1/items?p=2"}}
+            ).encode()
+        )
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    out = api_probe_dry_run("acme.items", root=tmp_path)
+    assert calls["url"] == "https://api.acme.dev/v1/items"
+    assert calls["params"] == {"per_page": "5"}
+    assert "Authorization" not in calls["headers"]
+    suggested = out["suggested_overrides"]
+    assert suggested["record_path"] == "results"
+    assert suggested["paginator"] == {"type": "json_link", "next_url_path": "links.next"}
+    assert suggested["differs_from_config"] == ["record_path", "paginator"]
 
 
 def test_probe_path_keeps_base_prefix() -> None:
