@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import Any
 
 from det.mcp import params as p
@@ -18,8 +19,17 @@ def create_server():
             "det-mcp requires the optional mcp extra: pip install -e '.[mcp]'"
         ) from exc
 
+    with warnings.catch_warnings():
+        # mcp's FastMCP Settings.lifespan forward ref trips pydantic-settings; harmless.
+        warnings.filterwarnings("ignore", message=r"Field 'lifespan' has an incomplete")
+        mcp = _build(FastMCP)
+    return mcp
+
+
+def _build(FastMCP):  # noqa: N803
     mcp = FastMCP(
         "det",
+        log_level="WARNING",
         instructions=(
             "DET (Data Extract Tool) MCP v1: read-only inspect and dry-run tools. "
             "Inspect: check, diff_partitions, diff_bronze_silver, sample_raw, validate_sample, "
