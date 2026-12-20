@@ -64,9 +64,15 @@ or explicit `DET_LAKE_PATH_RAW` / `_BRONZE` / `_OPS`. Day-2 stuck states:
  (`agent_secret_access`).
 - To explore a live API, use MCP `api_probe_dry_run` (one GET to the pipeline's
  `base_url` + path; the server adds auth and masks the response like `sample_raw`;
- nothing is written). It is the only MCP tool that calls a source API. Never send
+ nothing is written). Only it and `onboard_dry_run` call a source API. Never send
  the credential yourself (`curl`/`wget`/`http` with a `$VAR` expansion is
  `agent_secret_access`).
+- New pipeline setup: ask the user up front whether they want one bundled run
+ (MCP `onboard_dry_run` → `det approve` → later-turn `det onboard --approval`) or
+ to step through each write. After every step report what ran, what changed
+ (paths, row counts), and anything surprising, then paste the MCP
+ `onboarding_status` checklist and its `next_step`. `onboard_dry_run` also calls
+ the source API (one page, server-side auth, field names and types only).
 - Source plugins are discovered from `src/det/sources/<provider>/<source>.py`
   (`name` must match the path). Do not list them in `plugins.py`.
 - `dbt.stg` is a **closed** scaffold knob set (unknown keys fail at load). Prefer

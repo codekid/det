@@ -22,6 +22,45 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 - API docs convention: `docs/sources/<provider>/` (README, OpenAPI spec, saved
   pages; see `docs/sources/README.md`). MCP `describe_pipeline` lists the files as
   `api_docs`.
+- `det.sources.rest.RestApiSource`: a declarative JSON REST plugin base. Knobs live
+  in `source.overrides` (`base_url`, `path`, `path_params`, `params`, `headers`,
+  `record_path`, `paginator`, `max_pages`, `interval_params`, `auth_env`); paging
+  uses dlt `RESTClient` paginators. Bearer auth only, and never over plain http.
+  Auth, cookie and proxy-auth headers in `headers` are rejected.
+- `det init-source --rest --base-url … --path … (--auth-env NAME | --public)
+  [--record-path] [--paginator] [--param K=V]` writes a stub plugin subclassing
+  `RestApiSource` plus the pipeline YAML. `init-source` and `init-pipeline` gain
+  `--tier` (writes `classification`).
+- MCP `api_probe_dry_run`: `path` is optional for `RestApiSource` pipelines (replays
+  the configured request), and 2xx responses include `suggested_overrides`
+  (`record_path`, `paginator`, `differs_from_config`).
+- MCP `onboarding_status` / `det status -p …`: an ordered setup checklist (plugin,
+  classification, credential, raw, schema, bronze, dbt models, dbt build, silver
+  rows) with the next step.
+- MCP `onboard_dry_run` and `det onboard -p … -s … --pii none|suggested`: the first
+  run for a new pipeline under one approval: extract → schema (drafted from the
+  extracted rows when the schema is still the init stub) → load → scaffold-dbt →
+  dbt build. Prints a line per step and the checklist, and stops at the first
+  failing step. The dry-run fetches one page server-side to preview the schema
+  (field names, types and PII suggestions; no values). Schema drafting needs the
+  `mcp` extra.
+
+### Changed
+
+- **`init-source` is approval-gated** like `init-pipeline` (`--approval`,
+  `--require-approval`).
+- The `new_source` trajectory scenario accepts `onboarding_status` as its inspect
+  step (`list_sources` is still required before any init).
+
+### Fixed
+
+- `scaffold-dbt` no longer emits `not_null` tests for required columns that are
+  nullable (`type: [..., "null"]`) or flattened away.
+- Flattening unwraps `anyOf`/`oneOf` of `null` plus one object, so nullable nested
+  objects flatten like plain ones.
+- Schema drafts: a field that is only ever `null` becomes a nullable string, an
+  array that is only ever empty gets string items, and `null | object` folds into
+  one nullable object (each with a warning).
 
 ## [0.14.0] - 2026-12-18
 

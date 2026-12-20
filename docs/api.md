@@ -257,6 +257,7 @@ These have their own `__all__` and are SemVer-stable for plugin authors:
 | --- | --- |
 | `det.sources.http_json` | JSON page artifacts, bearer token helper |
 | `det.sources.http` | Retried GET / file download |
+| `det.sources.rest` | `RestApiSource` (declarative JSON REST plugin base; knobs in `source.overrides`), `build_paginator`, `rest_request`, `PAGINATOR_TYPES`, `REST_KNOBS` |
 | `det.testing` | Plugin-author test helpers (`TestProject`, `run_extract_load`, …) |
 
 Optional pytest fixtures: `pytest_plugins = ["det.testing.pytest"]` (requires
