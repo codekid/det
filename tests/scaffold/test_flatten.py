@@ -61,6 +61,24 @@ def test_plan_flatten_unlimited_and_depth_one():
     assert "customer__loyalty__tier__name" not in d1
 
 
+def test_plan_flatten_unwraps_nullable_object_union():
+    schema = {
+        "type": "object",
+        "properties": {
+            "license": {
+                "anyOf": [
+                    {"type": "null"},
+                    {"type": "object", "properties": {"spdx_id": {"type": "string"}}},
+                ]
+            },
+            "mixed": {"anyOf": [{"type": "string"}, {"type": "object", "properties": {}}]},
+        },
+    }
+    leaves = plan_flatten(schema, FlattenConfig())
+    assert [leaf.column_name for leaf in leaves] == ["license__spdx_id"]
+    assert leaves[0].extract_path == "$.spdx_id"
+
+
 def test_plan_flatten_skips_relation_paths_and_respects_include_exclude():
     schema = _nested_schema()
     leaves = plan_flatten(

@@ -103,6 +103,25 @@ def test_infer_schema_widens_int_string_with_warning():
     assert any("qty" in w and "string" in w for w in result.warnings)
 
 
+def test_infer_schema_types_null_only_and_empty_arrays_and_nullable_objects():
+    result = infer_schema_from_records(
+        [
+            {"id": 1, "mirror_url": None, "topics": [], "license": None},
+            {"id": 2, "mirror_url": None, "topics": [], "license": {"key": "mit"}},
+        ]
+    )
+    props = result.schema["properties"]
+    assert props["mirror_url"]["type"] == ["null", "string"]
+    assert props["topics"]["items"] == {"type": "string"}
+    license_ = props["license"]
+    assert "anyOf" not in license_
+    assert license_["type"] == ["null", "object"]
+    assert license_["properties"]["key"]["type"] == "string"
+    assert license_["additionalProperties"] is False
+    assert any("mirror_url" in w for w in result.warnings)
+    assert any("topics" in w for w in result.warnings)
+
+
 def test_normalize_scalar_strips_stale_structural_keywords():
     """Widen-to-string must not keep properties/items/additionalProperties."""
 

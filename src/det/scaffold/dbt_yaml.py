@@ -35,6 +35,16 @@ def _yaml_block(mapping: dict[str, Any], *, indent: int) -> str:
     return "\n".join(prefix + line if line else line for line in raw.splitlines())
 
 
+def is_nullable(prop: Any) -> bool:
+    """Whether a JSON Schema property admits null (``required`` only means the key exists)."""
+    if not isinstance(prop, dict):
+        return False
+    types = prop.get("type")
+    if types == "null" or (isinstance(types, list) and "null" in types):
+        return True
+    return any(is_nullable(b) for key in ("anyOf", "oneOf") for b in prop.get(key) or [])
+
+
 def _table_entry_yaml(
     table: str,
     required: list[str],
@@ -89,7 +99,7 @@ def _table_entry_yaml(
             entry["description"] = descs[name]
         if name in pii:
             entry["config"] = {"meta": {"det_pii": pii[name]}}
-        if name == "__row_hash" or name in required:
+        if name == "__row_hash" or (name in required and not is_nullable(props.get(name))):
             entry["tests"] = ["not_null"]
         columns.append(entry)
 
