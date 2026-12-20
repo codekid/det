@@ -54,6 +54,10 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ### Fixed
 
+- MCP server: log lines (for example the Iceberg catalog `info` line) went to
+  stdout and broke the JSON-RPC stream, so clients dropped the connection. Logging
+  now goes to stderr (`DET_LOG_LEVEL`, default WARNING), and fd 1 / `sys.stdout`
+  point at stderr while the protocol keeps its own copy of the real stdout.
 - `scaffold-dbt` no longer emits `not_null` tests for required columns that are
   nullable (`type: [..., "null"]`) or flattened away.
 - Flattening unwraps `anyOf`/`oneOf` of `null` plus one object, so nullable nested
