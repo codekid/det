@@ -7,7 +7,6 @@ decided once, up front, by the person approving the bundle.
 
 from __future__ import annotations
 
-import os
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -31,7 +30,6 @@ PiiMode = Literal["none", "suggested"]
 PII_MODES: tuple[PiiMode, ...] = ("none", "suggested")
 # init-pipeline's placeholder schema; a drafted contract replaces it.
 STUB_SCHEMA_DESCRIPTION = "Bronze contract stub"
-DRAFTED_SCHEMA_MARK = "(drafted by det onboard)"
 
 
 @dataclass(frozen=True)
@@ -51,34 +49,13 @@ def schema_is_placeholder(config: PipelineConfig, root: Path) -> bool:
     return STUB_SCHEMA_DESCRIPTION in str(load_json_schema(path).get("description") or "")
 
 
-def models_predate_draft(config: PipelineConfig, root: Path) -> bool:
-    """True when an onboard-drafted schema is newer than an existing stg/silver model.
+def scaffold_pending_path(config: PipelineConfig, root: Path) -> Path:
+    """Marker: dbt models/YAML still reflect the stub, not the drafted schema.
 
-    Those models were rendered from the stub, so scaffold-dbt must overwrite them.
+    Written before the drafted schema, removed only after scaffold-dbt succeeds, so a
+    crash or kill anywhere in between still forces regeneration on the next run.
     """
-    path = resolve_path(root, config.schema_path)
-    if not path.is_file():
-        return False
-    if DRAFTED_SCHEMA_MARK not in str(load_json_schema(path).get("description") or ""):
-        return False
-    drafted_at = path.stat().st_mtime
-    return any(m.is_file() and m.stat().st_mtime < drafted_at for m in _model_paths(config, root))
-
-
-def mark_models_stale(config: PipelineConfig, root: Path) -> None:
-    """Backdate stg/silver models below the schema so ``models_predate_draft`` stays true.
-
-    For a scaffold-dbt that failed after writing the SQL but before its YAML entries.
-    """
-    drafted_at = resolve_path(root, config.schema_path).stat().st_mtime - 1
-    for model in _model_paths(config, root):
-        if model.is_file():
-            os.utime(model, (drafted_at, drafted_at))
-
-
-def _model_paths(config: PipelineConfig, root: Path) -> list[Path]:
-    slug = dbt_model_slug(config.name)
-    return [root / "dbt" / "models" / "silver" / f"{p}_{slug}.sql" for p in ("stg", "silver")]
+    return root / ".det" / "onboard" / f"{config.name}.scaffold-pending"
 
 
 def preview_records(
@@ -143,7 +120,7 @@ def draft_schema(
             del node[PII_KEY]
         else:
             node[PII_KEY] = {"category": tag["category"]}
-    schema["description"] = f"{config.name} bronze contract {DRAFTED_SCHEMA_MARK}."
+    schema["description"] = f"{config.name} bronze contract (drafted by det onboard)."
     return SchemaDraft(
         schema=schema,
         warnings=list(inferred.warnings),

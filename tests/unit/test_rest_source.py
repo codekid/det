@@ -442,33 +442,31 @@ def test_cli_onboard_retry_after_failed_load_still_regenerates_stub_models(
     assert " name" in stg.read_text()
 
 
-def test_cli_onboard_scaffold_failure_after_sql_writes_keeps_regeneration_pending(
+def test_cli_onboard_interrupted_between_sql_and_yaml_writes_regenerates_on_retry(
     tmp_path: Path, api: str, monkeypatch
 ) -> None:
-    from det.cli import onboard_cmd  # noqa: PLC0415
-    from det.runtime.config import load_pipeline_config  # noqa: PLC0415
-    from det.scaffold.onboard import models_predate_draft  # noqa: PLC0415
-
     _fresh_rest_pipeline(tmp_path, api, skip_dbt=False)
+    silver = tmp_path / "dbt" / "models" / "silver"
+    sources = silver / "sources.yml"
+    pending = tmp_path / ".det" / "onboard" / "acme.items.scaffold-pending"
     monkeypatch.setattr("det.cli.onboard_cmd.run_dbt", _fake_dbt(0))
-    real = onboard_cmd.scaffold_dbt
 
-    def writes_sql_then_fails(*a: Any, **k: Any) -> Any:
-        real(*a, **k)
-        raise OSError("sources.yml is read-only")
+    def killed(*_a: Any, **_k: Any) -> None:
+        raise KeyboardInterrupt  # not an Exception: no handler in onboard runs
 
     args = ["onboard", "-p", "acme.items", "-s", "2026-01-01", "--project-root", str(tmp_path)]
     with monkeypatch.context() as m:
-        m.setattr("det.cli.onboard_cmd.scaffold_dbt", writes_sql_then_fails)
-        failed = _invoke(args)
-    assert failed.exit_code == 1 and "FAILED scaffold-dbt" in failed.output
-    config = load_pipeline_config(tmp_path / "configs/pipelines/acme/items.yaml")
-    assert models_predate_draft(config, tmp_path)
+        m.setattr("det.scaffold.dbt._merge_sources_table", killed)
+        _invoke(args)
+    assert " name" in (silver / "stg_acme__items.sql").read_text()  # SQL already rewritten
+    assert "payload" in sources.read_text()  # YAML still from the stub
+    assert pending.is_file()
 
     retry = _invoke([*args[:3], "-s", "2026-01-02", *args[5:]])
     assert retry.exit_code == 0, retry.output
-    assert "silver/stg_acme__items.sql" in retry.output
-    assert not models_predate_draft(config, tmp_path)
+    assert "payload" not in sources.read_text()
+    assert "- name: name" in sources.read_text()
+    assert not pending.exists()
 
 
 def test_cli_onboard_writes_json_for_a_non_yaml_schema_suffix(

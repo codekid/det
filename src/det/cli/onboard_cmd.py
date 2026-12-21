@@ -39,9 +39,8 @@ from det.scaffold.onboard import (
     PII_MODES,
     PiiMode,
     draft_schema,
-    mark_models_stale,
-    models_predate_draft,
     records_from_run,
+    scaffold_pending_path,
     schema_is_placeholder,
 )
 
@@ -78,6 +77,9 @@ def _write_drafted_schema(
             "widen the interval or check source.overrides"
         )
     draft = draft_schema(config, records, pii=pii)
+    pending = scaffold_pending_path(config, root)
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    pending.touch()
     path = resolve_path(root, config.schema_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     # Same rule as load_json_schema: YAML only for .yaml/.yml, JSON otherwise.
@@ -129,14 +131,9 @@ def _run_chain(
     at["step"] = "scaffold-dbt"
     config = load_pipeline_config(pipeline)
     with use_settings(settings):
-        # Still true on a retry after a failed load, until scaffold-dbt rewrites them.
-        stale = models_predate_draft(config, root)
-        try:
-            scaffolded = scaffold_dbt(config, project_root=root, force=stale, warn=False)
-        except Exception:
-            if stale:
-                mark_models_stale(config, root)
-            raise
+        pending = scaffold_pending_path(config, root)
+        scaffolded = scaffold_dbt(config, project_root=root, force=pending.is_file(), warn=False)
+        pending.unlink(missing_ok=True)
     written = [_display(Path(p), root) for p in scaffolded.written]
     models = [w for w in written if w.endswith(".sql") and "/models/" in f"/{w}"]
     _step(4, "scaffold-dbt", ", ".join(written) if models else "models already present")
