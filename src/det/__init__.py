@@ -71,7 +71,7 @@ from det.sources.base import (
     merge_source_config,
 )
 
-__version__ = "0.14.0"
+__version__ = "0.15.0"
 
 __all__ = [
     "DEFAULT_EXTRACT_LOOKBACK",
