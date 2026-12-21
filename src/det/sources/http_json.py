@@ -6,7 +6,9 @@ SemVer-stable plugin helpers (not re-exported on top-level ``det``). See ``docs/
 from __future__ import annotations
 
 import json
-from collections.abc import Generator, Iterable
+from collections.abc import Generator, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -26,8 +28,21 @@ __all__ = [
     "nest_under_path",
     "paginate_capped",
     "source_bearer_token",
+    "source_credential_names",
     "write_json_page",
 ]
+
+_STOP_AT_CAP: ContextVar[bool] = ContextVar("det_stop_at_page_cap", default=False)
+
+
+@contextmanager
+def stop_at_page_cap() -> Iterator[None]:
+    """Within this block ``paginate_capped`` ends quietly at the cap (onboarding preview)."""
+    token = _STOP_AT_CAP.set(True)
+    try:
+        yield
+    finally:
+        _STOP_AT_CAP.reset(token)
 
 
 def paginate_capped(
@@ -54,6 +69,17 @@ def paginate_capped(
                 "increase max_pages in the pipeline config or check for a runaway paginator"
             )
         yield page_num, page
+        # Stop before advancing *pages*, so the preview never requests page cap+1.
+        if page_num == max_pages and _STOP_AT_CAP.get():
+            return
+
+
+def source_credential_names(config: dict[str, Any], *, source_name: str) -> tuple[str, ...]:
+    """Secret names ``source_bearer_token`` tries, in order; empty for a public source."""
+    if "auth_env" in config and config.get("auth_env") is None:
+        return ()
+    provider, _ = parse_canonical_id(source_name)
+    return source_secret_names(provider, config.get("auth_env"))
 
 
 def source_bearer_token(config: dict[str, Any], *, source_name: str) -> str | None:

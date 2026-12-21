@@ -76,6 +76,7 @@ from det.scaffold.dbt_yaml import (  # noqa: F401
     _sources_has_table,
     _table_entry_yaml,
     _yaml_block,
+    is_nullable,
 )
 from det.scaffold.flatten import iter_relation_paths
 from det.scaffold.pii_columns import bronze_pii_meta, model_pii_columns, pii_column_meta
@@ -306,7 +307,12 @@ def scaffold_dbt(
         models_dir / "_silver__models.yml",
         dataset=model_slug,
         silver=silver,
-        required=required,
+        # Flattened objects have no column of their own in silver.
+        required=[
+            c
+            for c in required
+            if c in {col["name"] for col in columns} and not is_nullable((props or {}).get(c))
+        ],
         force=force,
         dry_run=dry_run,
         actions=actions,

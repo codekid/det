@@ -227,6 +227,19 @@ def test_describe_pipeline_reports_the_secret_name(monkeypatch, tmp_path: Path):
     assert "hunter2pw" not in json.dumps(described)
 
 
+def test_describe_pipeline_lists_provider_api_docs(tmp_path: Path):
+    _write_postgres_pipeline(tmp_path, connection_env="DET_POSTGRES_DSN")
+    assert describe_pipeline("example_api.events", root=tmp_path)["api_docs"] == []
+    docs = tmp_path / "docs" / "sources" / "example_api"
+    (docs / "spec").mkdir(parents=True)
+    (docs / "README.md").write_text("https://docs.example.com\n")
+    (docs / "spec" / "openapi.yaml").write_text("openapi: 3.1.0\n")
+    assert describe_pipeline("example_api.events", root=tmp_path)["api_docs"] == [
+        "docs/sources/example_api/README.md",
+        "docs/sources/example_api/spec/openapi.yaml",
+    ]
+
+
 def test_describe_pipeline_never_echoes_a_literal_dsn(tmp_path: Path):
     _write_postgres_pipeline(tmp_path, connection="postgresql://det:hunter2pw@db/det")
     described = describe_pipeline("example_api.events", root=tmp_path)

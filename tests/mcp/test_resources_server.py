@@ -63,6 +63,9 @@ def test_create_server_registers_tools():
         "list_approvals",
         "describe_approval",
         "secret_status",
+        "api_probe_dry_run",
+        "onboarding_status",
+        "onboard_dry_run",
     ):
         assert expected in names
 

@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any
+import os
+import sys
+import warnings
+from io import TextIOWrapper
+from typing import Any, TextIO
 
+from det.logging import configure_logging
 from det.mcp import params as p
 from det.mcp import prompts as pr
 from det.mcp import resources as res
@@ -18,8 +23,17 @@ def create_server():
             "det-mcp requires the optional mcp extra: pip install -e '.[mcp]'"
         ) from exc
 
+    with warnings.catch_warnings():
+        # mcp's FastMCP Settings.lifespan forward ref trips pydantic-settings; harmless.
+        warnings.filterwarnings("ignore", message=r"Field 'lifespan' has an incomplete")
+        mcp = _build(FastMCP)
+    return mcp
+
+
+def _build(FastMCP):  # noqa: N803
     mcp = FastMCP(
         "det",
+        log_level="WARNING",
         instructions=(
             "DET (Data Extract Tool) MCP v1: read-only inspect and dry-run tools. "
             "Inspect: check, diff_partitions, diff_bronze_silver, sample_raw, validate_sample, "
@@ -51,6 +65,13 @@ def create_server():
             "stuck by a crashed run) / describe_approval. "
             "secret_status reports whether a secret name is set (never the value); "
             "the user sets values with `det secrets set` — never ask for them. "
+            "api_probe_dry_run calls a source API: a single GET to the pipeline's "
+            "base_url with server-side auth, masked, nothing written. "
+            "onboarding_status is the setup checklist for one pipeline (plugin → secret → "
+            "raw → schema → bronze → dbt → silver rows) with the next step; show its "
+            "checklist after every setup step. onboard_dry_run previews the bundled "
+            "`det onboard` run (one approval for extract → silver) when the user chose it; "
+            "it also fetches one page server-side and returns field names/types only. "
             "biglake_register_dry_run previews BigLake registration (never writes). "
             "iceberg_register_dry_run previews REST/Glue catalog registration (never writes). "
             "Prompts det_ops / det_new_source / det_migrate / det_dbt / det_airflow "
@@ -582,6 +603,47 @@ def create_server():
         """
         return t.secret_status(name)
 
+    @mcp.tool()
+    def api_probe_dry_run(
+        pipeline: p.PipelineRef,
+        path: p.ProbePath = None,
+        params: p.ProbeParamsOpt = None,
+        limit: p.SampleLimit = t.DEFAULT_SAMPLE_LIMIT,
+    ) -> dict[str, Any]:
+        """One live GET to the pipeline's base_url + path; masked JSON, nothing written.
+
+        The server adds the credential itself (auth_env); the response never includes it.
+        Records are masked like sample_raw; everything else by the pipeline's tier.
+        """
+        return t.api_probe_dry_run(pipeline, path, params=params, limit=limit)
+
+    @mcp.tool()
+    def onboarding_status(pipeline: p.PipelineRef) -> dict[str, Any]:
+        """Setup checklist for one pipeline, computed from files, lake, receipts, and dbt.
+
+        Steps: plugin, classification, credential (booleans only), raw, schema, bronze,
+        dbt models, dbt build, silver rows. Returns `checklist` text and `next_step`.
+        Read-only; show the checklist to the user after each setup step.
+        """
+        return t.onboarding_status(pipeline)
+
+    @mcp.tool()
+    def onboard_dry_run(
+        pipeline: p.PipelineRef,
+        interval_start: p.IntervalStart,
+        interval_end: p.IntervalEndOpt = None,
+        pii: p.OnboardPii = "none",
+    ) -> dict[str, Any]:
+        """Preview the bundled setup run: extract → schema → load → scaffold-dbt → dbt build.
+
+        Use only when the user chose one bundled run over stepping through. Fetches one
+        page server-side (like api_probe) to draft the schema; returns field names and
+        types, never values. Show the plan, stop, and run `det onboard` in a later turn.
+        """
+        return t.onboard_dry_run(
+            pipeline, interval_start=interval_start, interval_end=interval_end, pii=pii
+        )
+
     pr.register_skill_prompts(mcp)
 
     @mcp.resource("det://pipelines/{name}")
@@ -607,8 +669,35 @@ def create_server():
     return mcp
 
 
+def _reserve_stdout_for_protocol() -> TextIO:
+    """Keep the real stdout for JSON-RPC; send fd 1 and ``sys.stdout`` to stderr.
+
+    Any non-JSON line on the protocol stream (a structlog default print, a plugin
+    ``print``, a child process) makes the client drop the connection.
+    """
+    sys.stdout.flush()
+    channel = os.fdopen(os.dup(1), "wb", buffering=0)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    return TextIOWrapper(channel, encoding="utf-8", line_buffering=True)
+
+
 def main() -> None:
-    create_server().run(transport="stdio")
+    import anyio  # noqa: PLC0415 - ships with the mcp extra
+    from mcp.server.stdio import stdio_server  # noqa: PLC0415
+
+    channel = _reserve_stdout_for_protocol()
+    server = create_server()
+    configure_logging(
+        os.environ.get("DET_LOG_LEVEL", "WARNING"), log_format="json", stream=sys.stderr
+    )
+
+    async def serve() -> None:
+        async with stdio_server(stdout=anyio.wrap_file(channel)) as (read, write):
+            low = server._mcp_server  # noqa: SLF001 - FastMCP.run_stdio_async with our stream
+            await low.run(read, write, low.create_initialization_options())
+
+    anyio.run(serve)
 
 
 if __name__ == "__main__":

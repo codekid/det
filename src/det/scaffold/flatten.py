@@ -18,6 +18,7 @@ __all__ = [
     "path_parts_to_column",
     "plan_flatten",
     "relation_item_schema",
+    "unwrap_nullable",
 ]
 
 
@@ -39,6 +40,48 @@ def path_parts_to_column(parts: tuple[str, ...]) -> str:
 def _object_properties(prop: dict[str, Any]) -> dict[str, Any]:
     props = prop.get("properties") or {}
     return props if isinstance(props, dict) else {}
+
+
+_ANNOTATIONS = frozenset({"description", "title", "$comment", "examples", "default"})
+
+
+def _compatible(key: str, sibling: Any, branch: Any) -> bool:
+    """A sibling keyword the branch can absorb (annotations, a wider ``type``, equal values)."""
+    if key in _ANNOTATIONS or sibling == branch:
+        return True
+    if key == "type":
+
+        def as_set(t: Any) -> set[Any]:
+            return set(t) if isinstance(t, list) else {t}
+
+        return as_set(branch) <= as_set(sibling)
+    return False
+
+
+def unwrap_nullable(prop: dict[str, Any]) -> dict[str, Any]:
+    """``anyOf``/``oneOf`` of ``null`` plus one branch → that branch, typed nullable."""
+    for key in ("anyOf", "oneOf"):
+        branches = prop.get(key)
+        if not isinstance(branches, list):
+            continue
+        if not all(isinstance(b, dict) for b in branches):
+            return prop
+        rest = [b for b in branches if b.get("type") != "null"]
+        if len(rest) != 1 or len(rest) == len(branches):
+            return prop
+        siblings = {k: v for k, v in prop.items() if k != key}
+        if any(
+            not _compatible(k, siblings[k], rest[0][k]) for k in siblings.keys() & rest[0].keys()
+        ):
+            return prop
+        branch = {**siblings, **rest[0]}
+        types = branch.get("type")
+        if isinstance(types, str):
+            branch["type"] = [types, "null"]
+        elif isinstance(types, list) and "null" not in types:
+            branch["type"] = [*types, "null"]
+        return branch
+    return prop
 
 
 def _array_item_prop(prop: dict[str, Any]) -> dict[str, Any] | None:
@@ -101,6 +144,7 @@ def plan_flatten(
                     continue
 
             next_parts = parts + (name,)
+            prop = unwrap_nullable(prop)
             if is_array_prop(prop):
                 continue
             if is_object_prop(prop):

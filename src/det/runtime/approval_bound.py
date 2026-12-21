@@ -84,6 +84,30 @@ APPROVAL_BOUND_PARAMS: dict[str, frozenset[str]] = {
             "lake_path",
             "skip_dbt",
             "force",
+            "tier",
+        }
+    ),
+    "onboard": frozenset(
+        {"pipeline", "interval_start", "interval_end", "pii", *LAKE_LAYER_PARAMS}
+    ),
+    "init-source": frozenset(
+        {
+            "name",
+            "destination_type",
+            "connection",
+            "lake_path",
+            "skip_pipeline",
+            "skip_dbt",
+            "force",
+            "tier",
+            "rest",
+            "base_url",
+            "path",
+            "auth_env",
+            "public",
+            "record_path",
+            "paginator",
+            "param",
         }
     ),
     "biglake-register": frozenset(

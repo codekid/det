@@ -719,6 +719,7 @@ def init_pipeline_write_argv(
     lake_path: str | None = None,
     skip_dbt: bool = False,
     force: bool = False,
+    tier: str | None = None,
 ) -> list[str]:
     argv = [
         "init-pipeline",
@@ -733,9 +734,90 @@ def init_pipeline_write_argv(
         argv.extend(["--connection", connection])
     if lake_path:
         argv.extend(["--lake-path", lake_path])
+    if tier:
+        argv.extend(["--tier", tier])
     if skip_dbt:
         argv.append("--skip-dbt")
     # --force overwrites existing files, so it changes what the write destroys.
+    if force:
+        argv.append("--force")
+    return argv
+
+
+def onboard_write_argv(
+    pipeline: str,
+    interval_start: str,
+    interval_end: str | None = None,
+    *,
+    pii: str = "none",
+    lake_path: str | None = None,
+    lake_path_raw: str | None = None,
+    lake_path_bronze: str | None = None,
+    lake_path_ops: str | None = None,
+) -> list[str]:
+    argv = ["onboard", "-p", _norm_pipeline(pipeline), "-s", _require_interval(interval_start)]
+    end = _norm_interval(interval_end)
+    if end:
+        argv.extend(["-e", end])
+    # The PII mode decides which tags the drafted schema keeps.
+    argv.extend(["--pii", pii])
+    argv.extend(
+        _lake_argv(
+            lake_path,
+            lake_path_raw=lake_path_raw,
+            lake_path_bronze=lake_path_bronze,
+            lake_path_ops=lake_path_ops,
+        )
+    )
+    return argv
+
+
+def init_source_write_argv(
+    name: str,
+    *,
+    destination_type: str = "iceberg",
+    connection: str | None = None,
+    lake_path: str | None = None,
+    skip_pipeline: bool = False,
+    skip_dbt: bool = False,
+    force: bool = False,
+    tier: str | None = None,
+    rest: bool = False,
+    base_url: str | None = None,
+    path: str | None = None,
+    auth_env: str | None = None,
+    public: bool = False,
+    record_path: str | None = None,
+    paginator: str | None = None,
+    param: Sequence[str] | None = None,
+) -> list[str]:
+    argv = ["init-source", "--name", name, "--destination-type", destination_type]
+    if connection:
+        argv.extend(["--connection", connection])
+    if lake_path:
+        argv.extend(["--lake-path", lake_path])
+    if tier:
+        argv.extend(["--tier", tier])
+    if rest:
+        # base_url + auth_env decide where a credential is sent; all of it is bound.
+        argv.append("--rest")
+        for flag, value in (
+            ("--base-url", base_url),
+            ("--path", path),
+            ("--auth-env", auth_env),
+            ("--record-path", record_path),
+            ("--paginator", paginator),
+        ):
+            if value:
+                argv.extend([flag, value])
+        if public:
+            argv.append("--public")
+        for item in sorted(param or ()):
+            argv.extend(["--param", item])
+    if skip_pipeline:
+        argv.append("--skip-pipeline")
+    if skip_dbt:
+        argv.append("--skip-dbt")
     if force:
         argv.append("--force")
     return argv

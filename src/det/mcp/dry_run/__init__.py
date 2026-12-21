@@ -15,6 +15,7 @@ from det.mcp.dry_run.dbt_scaffold import (
     scaffold_ops_dry_run,
 )
 from det.mcp.dry_run.migrate import migrate_dry_run
+from det.mcp.dry_run.onboard import onboard_dry_run
 from det.mcp.dry_run.prune import prune_dry_run
 from det.mcp.dry_run.register import biglake_register_dry_run, iceberg_register_dry_run
 
@@ -25,6 +26,7 @@ __all__ = [
     "iceberg_register_dry_run",
     "init_pipeline_dry_run",
     "migrate_dry_run",
+    "onboard_dry_run",
     "prune_dry_run",
     "scaffold_dbt_dry_run",
     "scaffold_ops_dry_run",

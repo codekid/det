@@ -481,6 +481,61 @@ destination:
     assert any(isinstance(t, dict) and "accepted_values" in t for t in col_tests["event_severity"])
 
 
+def test_scaffold_not_null_skips_nullable_and_flattened_required(tmp_path: Path):
+    schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "required": ["id", "name", "description", "license", "owner"],
+        "properties": {
+            "id": {"type": "integer"},
+            "name": {"type": "string"},
+            "description": {"type": ["null", "string"]},
+            "license": {
+                "anyOf": [
+                    {"type": "null"},
+                    {"type": "object", "properties": {"key": {"type": "string"}}},
+                ]
+            },
+            "owner": {"type": "object", "properties": {"login": {"type": "string"}}},
+        },
+    }
+    schema_path = tmp_path / "schemas" / "example_api" / "orders" / "orders.schema.yaml"
+    schema_path.parent.mkdir(parents=True)
+    schema_path.write_text(yaml.safe_dump(schema), encoding="utf-8")
+    pipeline = tmp_path / "configs" / "pipelines" / "example_api" / "orders.yaml"
+    pipeline.parent.mkdir(parents=True)
+    pipeline.write_text(
+        """
+name: example_api.orders
+source:
+  type: example_api.orders
+schema: schemas/example_api/orders/orders.schema.yaml
+dbt:
+  silver:
+    unique_key: [id]
+    order_by: ["__extract_run_datetime desc"]
+destination:
+  type: filesystem
+  path: ./data/lake
+""",
+        encoding="utf-8",
+    )
+    models = tmp_path / "dbt" / "models" / "silver"
+    scaffold_dbt(load_pipeline_config(pipeline), project_root=tmp_path, dbt_models_dir=models)
+
+    doc = yaml.safe_load((models / "_silver__models.yml").read_text(encoding="utf-8"))
+    silver = next(m for m in doc["models"] if m["name"] == "silver_example_api__orders")
+    tested = {c["name"] for c in silver["columns"] if "not_null" in (c.get("tests") or [])}
+    assert {"id", "name"} <= tested
+    assert not tested & {"description", "license", "owner"}
+
+    sources = yaml.safe_load((models / "sources.yml").read_text(encoding="utf-8"))
+    table = sources["sources"][0]["tables"][0]
+    src_tested = {c["name"] for c in table["columns"] if "not_null" in (c.get("tests") or [])}
+    assert {"id", "name", "owner"} <= src_tested
+    assert not src_tested & {"description", "license"}
+
+
 def test_scaffold_writes_pii_and_classification_meta(tmp_path: Path):
     schema = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

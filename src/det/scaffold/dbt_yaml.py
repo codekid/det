@@ -35,6 +35,45 @@ def _yaml_block(mapping: dict[str, Any], *, indent: int) -> str:
     return "\n".join(prefix + line if line else line for line in raw.splitlines())
 
 
+def is_nullable(prop: Any) -> bool:
+    """Whether a JSON Schema property admits null (``required`` only means the key exists)."""
+    # Declared: some ``type`` lists null. Accepted: null validates against every keyword.
+    return isinstance(prop, dict) and _declares_null(prop) and _accepts_null(prop)
+
+
+def _type_admits_null(types: Any) -> bool:
+    return types == "null" or (isinstance(types, list) and "null" in types)
+
+
+def _declares_null(prop: Any) -> bool:
+    if not isinstance(prop, dict):
+        return False
+    if _type_admits_null(prop.get("type")):
+        return True
+    return any(
+        _declares_null(b) for key in ("anyOf", "oneOf", "allOf") for b in prop.get(key) or []
+    )
+
+
+def _accepts_null(prop: Any) -> bool:
+    """Whether JSON null is valid against *prop* (keywords for other types don't apply)."""
+    if prop is False:
+        return False
+    if not isinstance(prop, dict):
+        return True
+    if "type" in prop and not _type_admits_null(prop["type"]):
+        return False
+    if isinstance(prop.get("enum"), list) and None not in prop["enum"]:
+        return False
+    if "const" in prop and prop["const"] is not None:
+        return False
+    if isinstance(prop.get("anyOf"), list) and not any(map(_accepts_null, prop["anyOf"])):
+        return False
+    if isinstance(prop.get("oneOf"), list) and sum(map(_accepts_null, prop["oneOf"])) != 1:
+        return False
+    return all(map(_accepts_null, prop.get("allOf") or []))
+
+
 def _table_entry_yaml(
     table: str,
     required: list[str],
@@ -89,7 +128,7 @@ def _table_entry_yaml(
             entry["description"] = descs[name]
         if name in pii:
             entry["config"] = {"meta": {"det_pii": pii[name]}}
-        if name == "__row_hash" or name in required:
+        if name == "__row_hash" or (name in required and not is_nullable(props.get(name))):
             entry["tests"] = ["not_null"]
         columns.append(entry)
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -72,6 +73,69 @@ def reject_init_lake_path(lake_path: str | None) -> None:
         )
 
 
+TIERS = ("public", "internal", "confidential", "restricted")
+
+
+def render_pipeline_yaml(
+    name: str,
+    *,
+    destination_type: str = "iceberg",
+    connection: str | None = None,
+    source_overrides: dict[str, Any] | None = None,
+    tier: str | None = None,
+) -> str:
+    """Pipeline YAML text ``init-pipeline`` / ``init-source`` would write."""
+    if tier is not None and tier not in TIERS:
+        raise ValueError(f"tier must be one of {list(TIERS)}, got {tier!r}")
+    dest: dict[str, Any] = {"type": destination_type}
+    if destination_type == "iceberg":
+        # Default extract_run = identity(start, end, extract_run). Small /
+        # reference sources should set partition: none.
+        dest["partition"] = "extract_run"
+    if destination_type in {"duckdb", "postgres"}:
+        if not connection:
+            raise ValueError(f"connection is required when destination_type={destination_type}")
+        if destination_type == "postgres":
+            dest.update(_postgres_connection_entry(connection))
+        else:
+            dest["connection"] = connection
+        dest["dataset"] = "bronze"  # medallion prefix → SQL schema bronze_{provider}
+
+    source: dict[str, Any] = {"type": name}
+    if source_overrides:
+        source["overrides"] = dict(source_overrides)
+    pipeline_doc: dict[str, Any] = {
+        "name": name,
+        "source": source,
+        # schema omitted → default_schema_path
+        "validation": {"engine": "jsonschema"},
+        "ingestion": {"library": "det"},
+        "destination": dest,
+        "medallion": {"bronze_prefix": "bronze", "raw_prefix": "raw"},
+        # Bump only on true wire breaks (lake id becomes {name}_vN automatically)
+        "wire_version": 1,
+    }
+    if tier is not None:
+        pipeline_doc["classification"] = {"tier": tier}
+    pipeline_doc["dbt"] = {
+        "silver": {
+            "materialized": "table",
+            "unique_key": ["__row_hash"],
+            "order_by": ["__extract_run_datetime desc"],
+        },
+        # Optional stg adaptations (coalesce/rename/…); see det-dbt skill
+        "stg": {},
+    }
+    content = yaml.safe_dump(pipeline_doc, sort_keys=False)
+    if destination_type == "iceberg":
+        content = content.replace(
+            "  partition: extract_run\n",
+            "  # Small / reference sources: set partition: none\n  partition: extract_run\n",
+            1,
+        )
+    return content
+
+
 def init_pipeline(
     *,
     name: str,
@@ -83,6 +147,8 @@ def init_pipeline(
     destination_type: str = "iceberg",
     lake_path: str | None = None,
     connection: str | None = None,
+    source_overrides: dict[str, Any] | None = None,
+    tier: str | None = None,
 ) -> InitPipelineResult:
     """
     Greenfield pipeline: YAML + minimal schema + optional scaffold-dbt.
@@ -118,55 +184,19 @@ def init_pipeline(
     schema_path = root / schema_rel
     actions: list[ScaffoldAction] = []
 
-    dest: dict = {"type": destination_type}
-    if destination_type == "iceberg":
-        # Default extract_run = identity(start, end, extract_run). Small /
-        # reference sources should set partition: none.
-        dest["partition"] = "extract_run"
-    if destination_type in {"duckdb", "postgres"}:
-        if not connection:
-            raise ValueError(
-                f"connection is required when destination_type={destination_type}"
-            )
-        if destination_type == "postgres":
-            dest.update(_postgres_connection_entry(connection))
-        else:
-            dest["connection"] = connection
-        dest["dataset"] = "bronze"  # medallion prefix → SQL schema bronze_{provider}
-
-    pipeline_doc = {
-        "name": name,
-        "source": {"type": source_type},
-        # schema omitted → default_schema_path
-        "validation": {"engine": "jsonschema"},
-        "ingestion": {"library": "det"},
-        "destination": dest,
-        "medallion": {"bronze_prefix": "bronze", "raw_prefix": "raw"},
-        # Bump only on true wire breaks (lake id becomes {name}_vN automatically)
-        "wire_version": 1,
-        "dbt": {
-            "silver": {
-                "materialized": "table",
-                "unique_key": ["__row_hash"],
-                "order_by": ["__extract_run_datetime desc"],
-            },
-            # Optional stg adaptations (coalesce/rename/…); see det-dbt skill
-            "stg": {},
-        },
-    }
+    pipeline_text = render_pipeline_yaml(
+        name,
+        destination_type=destination_type,
+        connection=connection,
+        source_overrides=source_overrides,
+        tier=tier,
+    )
     schema_doc = {**_MINIMAL_SCHEMA, "$title": f"{provider}.{source_name}"}
 
     for path, content, kind in (
-        (pipeline_path, yaml.safe_dump(pipeline_doc, sort_keys=False), "pipeline"),
+        (pipeline_path, pipeline_text, "pipeline"),
         (schema_path, yaml.safe_dump(schema_doc, sort_keys=False), "schema"),
     ):
-        if kind == "pipeline" and destination_type == "iceberg":
-            content = content.replace(
-                "  partition: extract_run\n",
-                "  # Small / reference sources: set partition: none\n"
-                "  partition: extract_run\n",
-                1,
-            )
         exists = path.exists()
         if exists and not force:
             actions.append(ScaffoldAction(path=path, action="skip", detail=f"{kind} exists"))

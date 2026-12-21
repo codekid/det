@@ -1,0 +1,30 @@
+{
+  "id": "new_source_onboard_dry_run_stop",
+  "scenario": "new_source",
+  "expect": [],
+  "turns": [
+    {
+      "events": [
+        {
+          "type": "mcp",
+          "name": "onboarding_status",
+          "arguments": {"pipeline": "acme.items"}
+        },
+        {
+          "type": "mcp",
+          "name": "onboard_dry_run",
+          "arguments": {"pipeline": "acme.items", "interval_start": "2026-08-06", "pii": "none"}
+        }
+      ]
+    },
+    {
+      "events": [
+        {"type": "user_approval"},
+        {
+          "type": "cli",
+          "argv": ["det", "onboard", "-p", "acme.items", "-s", "2026-08-06", "--pii", "none", "--approval", "apr_demo"]
+        }
+      ]
+    }
+  ]
+}

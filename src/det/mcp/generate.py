@@ -137,6 +137,13 @@ def _fold_type_options(
         resolved = _resolve_scalar_conflict(merged, path=path, warnings=warnings)
         return {"type": _emit_type(resolved)}
 
+    structural = [o for o, ts in zip(options, type_sets, strict=True) if ts != {"null"}]
+    if saw_structure and len(structural) == 1 and len(options) == 2:
+        # null | object (or null | array) → one nullable node, so scaffold can flatten it.
+        branch = dict(structural[0])
+        branch["type"] = _emit_type(set(_type_list(branch.get("type"))) | {"null"} | hard)
+        return branch
+
     if saw_structure:
         # Structure-only (or ambiguous object shapes) — leave for human review.
         # Caller keeps the union and recursively normalizes each branch.
@@ -200,6 +207,13 @@ def _normalize_schema_node(node: Any, *, path: str, warnings: list[str]) -> Any:
             out["type"] = _emit_type(resolved)
 
     types_now = set(_type_list(out.get("type")))
+    if types_now == {"null"} and not any(k in out for k in ("anyOf", "oneOf")):
+        warnings.append(f"{path or '$'}: only null in sample; assumed nullable string")
+        out["type"] = ["null", "string"]
+        types_now = {"null", "string"}
+    if "array" in types_now and not out.get("items"):
+        warnings.append(f"{path or '$'}: only empty arrays in sample; assumed string items")
+        out["items"] = {"type": "string"}
     # After widen-to-scalar, drop structural keywords so we do not re-close as object.
     if types_now and "object" not in types_now and "array" not in types_now:
         for key in ("properties", "required", "items", "additionalProperties"):
