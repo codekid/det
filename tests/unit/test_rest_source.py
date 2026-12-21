@@ -112,6 +112,34 @@ def test_rest_source_refuses_token_over_http(api: str, tmp_path: Path, monkeypat
     assert _Handler.seen == []
 
 
+def test_rest_bearer_refuses_a_plain_http_next_link() -> None:
+    import requests  # noqa: PLC0415
+
+    from det.optional_deps import require_dlt_rest  # noqa: PLC0415
+    from det.sources.rest import _https_bearer  # noqa: PLC0415
+
+    _client, rest_auth, _p = require_dlt_rest()
+    auth = _https_bearer(rest_auth, "tok-123")
+    ok = auth(requests.Request("GET", "https://api.example.com/v1?page=2").prepare())
+    assert ok.headers["Authorization"] == "Bearer tok-123"
+    plain = requests.Request("GET", "http://api.example.com/v1?page=2").prepare()
+    with pytest.raises(HttpError, match="plain http"):
+        auth(plain)
+    assert "Authorization" not in plain.headers
+
+
+def test_cli_init_source_rejects_duplicate_params(tmp_path: Path) -> None:
+    out = _invoke(
+        [
+            "init-source", "-n", "acme.items", "--rest", "--base-url", "https://x.example",
+            "--path", "/v1", "--public", "--param", "page=1", "--param", "page=2",
+            "--dry-run", "--project-root", str(tmp_path),
+        ]
+    )  # fmt: skip
+    assert out.exit_code != 0
+    assert "more than once" in str(out.output) + str(out.exception)
+
+
 def test_rest_request_validates_knobs() -> None:
     base, path, params, headers = rest_request(
         {
@@ -389,3 +417,68 @@ def test_cli_onboard_regenerates_models_rendered_from_the_stub(
     assert out.exit_code == 0, out.output
     assert "silver/stg_acme__items.sql" in out.output
     assert {"id", "name"} <= columns()
+
+
+def test_cli_onboard_retry_after_failed_load_still_regenerates_stub_models(
+    tmp_path: Path, api: str, monkeypatch
+) -> None:
+    _fresh_rest_pipeline(tmp_path, api, skip_dbt=False)
+    stg = tmp_path / "dbt" / "models" / "silver" / "stg_acme__items.sql"
+    monkeypatch.setattr("det.cli.onboard_cmd.run_dbt", _fake_dbt(0))
+    args = ["onboard", "-p", "acme.items", "-s", "2026-01-01", "--project-root", str(tmp_path)]
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("load broke")
+
+    with monkeypatch.context() as m:
+        m.setattr(PipelineRunner, "load", boom)
+        failed = _invoke(args)
+    assert failed.exit_code == 1 and "FAILED load" in failed.output
+    assert " name" not in stg.read_text()
+
+    retry = _invoke([*args[:3], "-s", "2026-01-02", *args[5:]])
+    assert retry.exit_code == 0, retry.output
+    assert "[2/5] schema: kept" in retry.output
+    assert " name" in stg.read_text()
+
+
+def test_onboarding_build_step_matches_exact_model_ids(tmp_path: Path) -> None:
+    from det.mcp.onboarding import _build_step  # noqa: PLC0415
+
+    target = tmp_path / "dbt" / "target"
+    target.mkdir(parents=True)
+    models = [tmp_path / f"{p}_acme__items.sql" for p in ("stg", "silver")]
+    for m in models:
+        m.write_text("select 1")
+
+    def write(results: list[str], deps: dict[str, list[str]]) -> None:
+        (target / "run_results.json").write_text(
+            json.dumps(
+                {
+                    "metadata": {"generated_at": "2999-01-01T00:00:00Z"},
+                    "results": [{"unique_id": u, "status": "success"} for u in results],
+                }
+            )
+        )
+        nodes = {u: {"depends_on": {"nodes": d}} for u, d in deps.items()}
+        (target / "manifest.json").write_text(json.dumps({"nodes": nodes}))
+
+    archive = ["model.det.stg_acme__items_archive", "model.det.silver_acme__items_archive"]
+    write(archive, {})
+    assert _build_step("acme.items", "acme__items", models, tmp_path).status == "todo"
+
+    write(["model.det.stg_acme__items"], {})
+    step = _build_step("acme.items", "acme__items", models, tmp_path)
+    assert step.status == "todo" and "silver_acme__items" in step.detail
+
+    mine = ["model.det.stg_acme__items", "model.det.silver_acme__items"]
+    tests = [
+        "test.det.unique_silver_acme__items_id.1",
+        "test.det.unique_silver_acme__items_archive_id.2",
+    ]
+    write(
+        [*mine, *tests],
+        {tests[0]: ["model.det.silver_acme__items"], tests[1]: [archive[1]]},
+    )
+    step = _build_step("acme.items", "acme__items", models, tmp_path)
+    assert step.status == "done" and step.facts["tests"] == 1

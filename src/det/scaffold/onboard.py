@@ -21,6 +21,7 @@ from det.runtime.naming import apply_naming
 from det.runtime.registry import get_source
 from det.scaffold.flatten import flattened_roots, plan_flatten
 from det.sources.base import Interval, merge_source_config
+from det.sources.http_json import stop_at_page_cap
 from det.sources.rest import RestApiSource
 from det.validation.jsonschema_validator import load_json_schema
 from det.validation.pii import PII_KEY, iter_props, suggest_pii
@@ -29,6 +30,7 @@ PiiMode = Literal["none", "suggested"]
 PII_MODES: tuple[PiiMode, ...] = ("none", "suggested")
 # init-pipeline's placeholder schema; a drafted contract replaces it.
 STUB_SCHEMA_DESCRIPTION = "Bronze contract stub"
+DRAFTED_SCHEMA_MARK = "(drafted by det onboard)"
 
 
 @dataclass(frozen=True)
@@ -48,14 +50,31 @@ def schema_is_placeholder(config: PipelineConfig, root: Path) -> bool:
     return STUB_SCHEMA_DESCRIPTION in str(load_json_schema(path).get("description") or "")
 
 
+def models_predate_draft(config: PipelineConfig, root: Path) -> bool:
+    """True when an onboard-drafted schema is newer than an existing stg/silver model.
+
+    Those models were rendered from the stub, so scaffold-dbt must overwrite them.
+    """
+    path = resolve_path(root, config.schema_path)
+    if not path.is_file():
+        return False
+    if DRAFTED_SCHEMA_MARK not in str(load_json_schema(path).get("description") or ""):
+        return False
+    slug = dbt_model_slug(config.name)
+    models = [root / "dbt" / "models" / "silver" / f"{p}_{slug}.sql" for p in ("stg", "silver")]
+    drafted_at = path.stat().st_mtime
+    return any(m.is_file() and m.stat().st_mtime < drafted_at for m in models)
+
+
 def preview_records(
     config: PipelineConfig, root: Path, interval: Interval, *, max_pages: int = 1
 ) -> list[dict[str, Any]]:
     """Run the plugin's extract into a temp dir and parse it back.
 
-    REST plugins fetch one page without following the paginator (the page cap
-    raises rather than stopping). Other plugins see ``max_pages`` only if they read
-    it. Nothing lands in the lake; the temp dir is removed before returning.
+    REST plugins fetch one page without following the paginator. Plugins that page
+    through ``paginate_capped`` stop at ``max_pages`` instead of raising; others see
+    ``max_pages`` only if they read it. Nothing lands in the lake; the temp dir is
+    removed before returning.
     """
     load_plugins()
     source = get_source(config.source.type, project_root=root)
@@ -64,7 +83,7 @@ def preview_records(
     )
     if isinstance(source, RestApiSource):
         effective["paginator"] = "single_page"
-    with tempfile.TemporaryDirectory(prefix="det-onboard-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="det-onboard-") as tmp, stop_at_page_cap():
         part = Path(tmp)
         arts = source.extract_to_raw(config=effective, interval=interval, data_dir=part / "data")
         rows = source.records_from_raw(
@@ -109,7 +128,7 @@ def draft_schema(
             del node[PII_KEY]
         else:
             node[PII_KEY] = {"category": tag["category"]}
-    schema["description"] = f"{config.name} bronze contract (drafted by det onboard)."
+    schema["description"] = f"{config.name} bronze contract {DRAFTED_SCHEMA_MARK}."
     return SchemaDraft(
         schema=schema,
         warnings=list(inferred.warnings),

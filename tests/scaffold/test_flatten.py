@@ -79,6 +79,30 @@ def test_plan_flatten_unwraps_nullable_object_union():
     assert leaves[0].extract_path == "$.spdx_id"
 
 
+def test_plan_flatten_keeps_properties_beside_a_nullable_anyof():
+    schema = {
+        "type": "object",
+        "properties": {
+            "license": {
+                "properties": {"spdx_id": {"type": "string"}},
+                "anyOf": [{"type": "null"}, {"type": "object"}],
+            },
+        },
+    }
+    leaves = plan_flatten(schema, FlattenConfig())
+    assert [leaf.column_name for leaf in leaves] == ["license__spdx_id"]
+
+
+def test_is_nullable_respects_sibling_constraints():
+    from det.scaffold.dbt_yaml import is_nullable  # noqa: PLC0415
+
+    assert is_nullable({"type": ["string", "null"]})
+    assert is_nullable({"anyOf": [{"type": "null"}, {"type": "string"}]})
+    assert not is_nullable({"type": "string", "anyOf": [{"type": "null"}, {"type": "string"}]})
+    assert not is_nullable({"type": ["string", "null"], "enum": ["a", "b"]})
+    assert not is_nullable({"type": "string"})
+
+
 def test_plan_flatten_skips_relation_paths_and_respects_include_exclude():
     schema = _nested_schema()
     leaves = plan_flatten(

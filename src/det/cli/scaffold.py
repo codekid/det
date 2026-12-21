@@ -197,6 +197,9 @@ def _rest_overrides_from_flags(
         key, sep, value = item.partition("=")
         if not sep or not key:
             raise ValueError(f"--param expects KEY=VALUE, got {item!r}")
+        if key in params:
+            # The approval argv sorts params, so a repeat would bind ambiguously.
+            raise ValueError(f"--param {key} given more than once")
         params[key] = value
     return rest_overrides(
         base_url=base_url,

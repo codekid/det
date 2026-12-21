@@ -23,7 +23,12 @@ from det.runtime.ids import (
 )
 from det.runtime.registry import _SOURCE_REGISTRY, _root_key
 from det.scaffold.dbt import ScaffoldAction
-from det.scaffold.init_pipeline import InitPipelineResult, init_pipeline, render_pipeline_yaml
+from det.scaffold.init_pipeline import (
+    TIERS,
+    InitPipelineResult,
+    init_pipeline,
+    render_pipeline_yaml,
+)
 
 logger = get_logger(__name__)
 
@@ -197,6 +202,8 @@ def init_source(
     if rest is not None and skip_pipeline:
         raise ValueError("a rest source keeps its config in pipeline YAML; drop skip_pipeline")
     name = validate_canonical_id(name)
+    if tier is not None and tier not in TIERS:
+        raise ValueError(f"tier must be one of {list(TIERS)}, got {tier!r}")
     root = project_root.resolve()
     provider, source = parse_canonical_id(name)
     plugin_path = project_sources_dir(root) / provider / f"{source}.py"

@@ -6,7 +6,9 @@ SemVer-stable plugin helpers (not re-exported on top-level ``det``). See ``docs/
 from __future__ import annotations
 
 import json
-from collections.abc import Generator, Iterable
+from collections.abc import Generator, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +32,18 @@ __all__ = [
     "write_json_page",
 ]
 
+_STOP_AT_CAP: ContextVar[bool] = ContextVar("det_stop_at_page_cap", default=False)
+
+
+@contextmanager
+def stop_at_page_cap() -> Iterator[None]:
+    """Within this block ``paginate_capped`` ends quietly at the cap (onboarding preview)."""
+    token = _STOP_AT_CAP.set(True)
+    try:
+        yield
+    finally:
+        _STOP_AT_CAP.reset(token)
+
 
 def paginate_capped(
     pages: Iterable[Any],
@@ -49,6 +63,8 @@ def paginate_capped(
     """
     for page_num, page in enumerate(pages, start=1):
         if page_num > max_pages:
+            if _STOP_AT_CAP.get():
+                return
             label = f" ({source_name})" if source_name else ""
             raise RuntimeError(
                 f"pagination cap of {max_pages} pages exceeded{label}; "

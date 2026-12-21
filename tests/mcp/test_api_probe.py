@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 import requests
 
-from det.mcp.api_probe import _probe_url, api_probe_dry_run
+from det.mcp.api_probe import _mask_body, _probe_url, api_probe_dry_run
 from det.runtime.registry import clear_registries
 from det.scaffold.init_source import init_source, rest_overrides
 
@@ -77,6 +77,20 @@ def test_probe_sends_auth_and_masks_response(sent: dict[str, Any]) -> None:
     assert out["record_path"] == "data.orders" and out["record_count"] == 2
     assert out["body"]["data"]["orders"][0]["id"] == "ord_1"
     assert out["body"]["meta"]["next"].startswith("[shape:")
+
+
+def test_probe_masks_tagged_field_in_a_singleton_record() -> None:
+    masked, count = _mask_body(
+        {"id": 7, "full_name": "Alice"},
+        [],
+        envelope_cat="unreviewed",
+        limit=5,
+        pii={("full_name",): "direct"},
+        record_kw={"known": {("id",): False, ("full_name",): False}},
+    )
+    assert count == 1
+    assert masked["id"] == 7
+    assert "Alice" not in json.dumps(masked)
 
 
 def test_probe_caps_records(sent: dict[str, Any]) -> None:

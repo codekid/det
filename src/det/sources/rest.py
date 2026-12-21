@@ -94,6 +94,21 @@ def build_paginator(spec: Any) -> Any:
         raise ValueError(f"paginator {kind!r}: {exc}") from exc
 
 
+def _https_bearer(rest_auth: Any, token: str) -> Any:
+    """Bearer auth that refuses any non-https request, including next-page links."""
+
+    class HttpsBearerTokenAuth(rest_auth.BearerTokenAuth):
+        def __call__(self, request: Any) -> Any:
+            if urllib.parse.urlsplit(str(request.url or "")).scheme != "https":
+                raise HttpError(
+                    "refusing to send a credential over plain http; "
+                    f"the API returned a non-https URL: {str(request.url).split('?')[0]}"
+                )
+            return super().__call__(request)
+
+    return HttpsBearerTokenAuth(token)
+
+
 def _format_path(path: str, path_params: Mapping[str, Any]) -> str:
     if not path.startswith("/"):
         raise ValueError(f"path must start with '/', got {path!r}")
@@ -181,7 +196,7 @@ class RestApiSource:
             raise HttpError("refusing to send a credential over plain http; use an https base_url")
         client = RESTClient(
             base_url=base_url,
-            auth=rest_auth.BearerTokenAuth(token) if token else None,
+            auth=_https_bearer(rest_auth, token) if token else None,
             paginator=build_paginator(config.get("paginator")),
             headers=headers,
         )

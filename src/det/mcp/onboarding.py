@@ -57,11 +57,12 @@ def onboarding_status(pipeline: str, *, root: Path | None = None) -> dict[str, A
     codes = {f.code: f for f in findings if f.severity == "error"}
     name = config.name
 
-    steps = [
-        _plugin_step(config, codes, base),
-        _classification_step(config),
-        _secret_step(config, base),
-    ]
+    plugin = _plugin_step(config, codes, base)
+    steps = [plugin, _classification_step(config)]
+    if plugin.status == "failing":
+        steps.append(Step("secret", "Credential", "unknown", "needs a loadable plugin"))
+    else:
+        steps.append(_secret_step(config, base))
     runs = _last_runs(name, base)
     diff = _safe(lambda: diff_partitions(name, root=base))
     steps.append(_raw_step(name, runs.get("extract"), diff))
@@ -75,7 +76,7 @@ def onboarding_status(pipeline: str, *, root: Path | None = None) -> dict[str, A
         "pipeline": name,
         "done": done,
         "total": len(steps),
-        "complete": nxt is None,
+        "complete": done == len(steps),
         "next_step": None if nxt is None else {"id": nxt.id, "do": nxt.next, "why": nxt.detail},
         "checklist": "\n".join(
             f"{_MARK[s.status]} {i}. {s.label}: {s.detail}" for i, s in enumerate(steps, start=1)
@@ -117,6 +118,8 @@ def _secret_step(config: PipelineConfig, base: Path) -> Step:
     load_plugins()
     source = get_source(config.source.type, project_root=base)
     effective = merge_source_config(source.defaults(), config.source.overrides)
+    if effective.get("fixture_records"):
+        return Step("secret", "Credential", "skipped", "fixture_records set (offline extract)")
     names = source_credential_names(effective, source_name=config.source.type)
     if not names:
         return Step("secret", "Credential", "skipped", "public API (auth_env: null)")
@@ -259,11 +262,26 @@ def _build_step(name: str, slug: str, models: list[Path], base: Path) -> Step:
     if not results_path.is_file():
         return Step("dbt_build", "dbt build", "todo", "no dbt run_results yet", build)
     doc = json.loads(results_path.read_text(encoding="utf-8"))
-    mine = [r for r in doc.get("results") or [] if slug in str(r.get("unique_id") or "")]
-    if not mine:
-        return Step(
-            "dbt_build", "dbt build", "todo", "last dbt run did not include these models", build
-        )
+    results = doc.get("results") or []
+    wanted = {m.stem for m in models}
+    built = [
+        r
+        for r in results
+        if str(r.get("unique_id") or "").startswith("model.")
+        and str(r["unique_id"]).rsplit(".", 1)[-1] in wanted
+    ]
+    missing = wanted - {str(r["unique_id"]).rsplit(".", 1)[-1] for r in built}
+    if missing:
+        detail = f"last dbt run did not include {', '.join(sorted(missing))}"
+        return Step("dbt_build", "dbt build", "todo", detail, build)
+    model_ids = {str(r["unique_id"]) for r in built}
+    deps = _test_dependencies(base / "dbt" / "target" / "manifest.json")
+    mine = built + [
+        r
+        for r in results
+        if str(r.get("unique_id") or "").startswith("test.")
+        and deps.get(str(r["unique_id"]), set()) & model_ids
+    ]
     generated = str((doc.get("metadata") or {}).get("generated_at") or "")
     built_at = _parse_ts(generated)
     if built_at is not None and any(
@@ -287,6 +305,18 @@ def _build_step(name: str, slug: str, models: list[Path], base: Path) -> Step:
         f"{nodes} model(s), {len(tests)} test(s) pass",
         facts=facts,
     )
+
+
+def _test_dependencies(manifest_path: Path) -> dict[str, set[str]]:
+    """Test unique_id → the node ids it depends on (empty without a manifest)."""
+    if not manifest_path.is_file():
+        return {}
+    nodes = json.loads(manifest_path.read_text(encoding="utf-8")).get("nodes") or {}
+    return {
+        uid: set((node.get("depends_on") or {}).get("nodes") or [])
+        for uid, node in nodes.items()
+        if uid.startswith("test.")
+    }
 
 
 def _parse_ts(text: str) -> datetime | None:

@@ -42,6 +42,9 @@ def _object_properties(prop: dict[str, Any]) -> dict[str, Any]:
     return props if isinstance(props, dict) else {}
 
 
+_ANNOTATIONS = frozenset({"description", "title", "$comment", "examples", "default"})
+
+
 def unwrap_nullable(prop: dict[str, Any]) -> dict[str, Any]:
     """``anyOf``/``oneOf`` of ``null`` plus one branch → that branch, typed nullable."""
     for key in ("anyOf", "oneOf"):
@@ -53,7 +56,13 @@ def unwrap_nullable(prop: dict[str, Any]) -> dict[str, Any]:
         rest = [b for b in branches if b.get("type") != "null"]
         if len(rest) != 1 or len(rest) == len(branches):
             return prop
-        branch = dict(rest[0])
+        siblings = {k: v for k, v in prop.items() if k != key}
+        if any(
+            k not in _ANNOTATIONS and siblings[k] != rest[0][k]
+            for k in siblings.keys() & rest[0].keys()
+        ):
+            return prop
+        branch = {**siblings, **rest[0]}
         types = branch.get("type")
         if isinstance(types, str):
             branch["type"] = [types, "null"]

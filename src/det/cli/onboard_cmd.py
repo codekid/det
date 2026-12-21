@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,7 @@ from det.scaffold.onboard import (
     PII_MODES,
     PiiMode,
     draft_schema,
+    models_predate_draft,
     records_from_run,
     schema_is_placeholder,
 )
@@ -51,6 +53,10 @@ class _StepFailed(Exception):
 
 def _step(n: int, name: str, detail: str) -> None:
     typer.echo(f"[{n}/{_STEPS}] {name}: {detail}")
+
+
+def _display(path: Path, root: Path) -> str:
+    return str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
 
 
 def _write_drafted_schema(
@@ -73,9 +79,14 @@ def _write_drafted_schema(
     draft = draft_schema(config, records, pii=pii)
     path = resolve_path(root, config.schema_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(schema_to_yaml(draft.schema), encoding="utf-8")
+    text = (
+        json.dumps(draft.schema, indent=2) + "\n"
+        if path.suffix == ".json"
+        else schema_to_yaml(draft.schema)
+    )
+    path.write_text(text, encoding="utf-8")
     fields = len(draft.schema.get("properties") or {})
-    lines = [f"drafted {path.relative_to(root)} from {draft.rows} rows ({fields} fields)"]
+    lines = [f"drafted {_display(path, root)} from {draft.rows} rows ({fields} fields)"]
     lines += [f"  warning: {w}" for w in draft.warnings]
     applied = "tagged" if pii == "suggested" else "not tagged (--pii none)"
     lines += [f"  pii: {t['path']} looks like {t['category']}, {applied}" for t in draft.pii]
@@ -99,8 +110,7 @@ def _run_chain(
 
     at["step"] = "schema"
     config = load_pipeline_config(pipeline)
-    drafted = schema_is_placeholder(config, root)
-    if drafted:
+    if schema_is_placeholder(config, root):
         _step(2, "schema", _write_drafted_schema(root, settings, pipeline, extracted.raw_dir, pii))
     else:
         _step(2, "schema", f"kept {config.schema_path}")
@@ -117,9 +127,10 @@ def _run_chain(
     at["step"] = "scaffold-dbt"
     config = load_pipeline_config(pipeline)
     with use_settings(settings):
-        # Models that predate the drafted schema were rendered from the stub.
-        scaffolded = scaffold_dbt(config, project_root=root, force=drafted, warn=False)
-    written = [str(Path(p).relative_to(root)) for p in scaffolded.written]
+        # Still true on a retry after a failed load, until scaffold-dbt rewrites them.
+        stale = models_predate_draft(config, root)
+        scaffolded = scaffold_dbt(config, project_root=root, force=stale, warn=False)
+    written = [_display(Path(p), root) for p in scaffolded.written]
     models = [w for w in written if w.endswith(".sql") and "/models/" in f"/{w}"]
     _step(4, "scaffold-dbt", ", ".join(written) if models else "models already present")
 

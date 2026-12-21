@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -73,6 +74,9 @@ def test_server_stdout_is_json_only(tmp_path: Path) -> None:
             "params": {"name": "list_sources", "arguments": {}},
         },
     ]
+    # A hung server is killed, so readline() returns "" instead of blocking forever.
+    watchdog = threading.Timer(60, proc.kill)
+    watchdog.start()
     try:
         for msg in messages:
             proc.stdin.write(json.dumps(msg) + "\n")
@@ -80,9 +84,10 @@ def test_server_stdout_is_json_only(tmp_path: Path) -> None:
         seen: list[dict] = []
         while not any(m.get("id") == 2 for m in seen):
             line = proc.stdout.readline()
-            assert line, "server closed stdout before answering"
+            assert line, "server closed stdout (or hung past 60s) before answering"
             seen.append(json.loads(line))
     finally:
+        watchdog.cancel()
         proc.kill()
         proc.wait(timeout=10)
     assert not next(m for m in seen if m.get("id") == 2)["result"].get("isError")

@@ -39,10 +39,22 @@ def is_nullable(prop: Any) -> bool:
     """Whether a JSON Schema property admits null (``required`` only means the key exists)."""
     if not isinstance(prop, dict):
         return False
+    # Sibling keywords all apply, so any one that rejects null wins.
+    admits = False
     types = prop.get("type")
-    if types == "null" or (isinstance(types, list) and "null" in types):
-        return True
-    return any(is_nullable(b) for key in ("anyOf", "oneOf") for b in prop.get(key) or [])
+    if types is not None:
+        if not (types == "null" or (isinstance(types, list) and "null" in types)):
+            return False
+        admits = True
+    for key in ("anyOf", "oneOf"):
+        branches = prop.get(key)
+        if isinstance(branches, list):
+            if not any(is_nullable(b) for b in branches):
+                return False
+            admits = True
+    if isinstance(prop.get("enum"), list) and None not in prop["enum"]:
+        return False
+    return admits
 
 
 def _table_entry_yaml(

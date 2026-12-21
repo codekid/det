@@ -79,6 +79,9 @@ def _mask_body(
         if depth == len(record_parts) and isinstance(node, list):
             count = len(node)
             return [redact(r, pii, **record_kw) for r in node[:limit]]
+        if depth == len(record_parts) and isinstance(node, dict):
+            count = 1
+            return redact(node, pii, **record_kw)
         if depth < len(record_parts) and isinstance(node, dict):
             return {
                 k: walk(v, depth + 1) if k == record_parts[depth] else _envelope(v, envelope_cat)
