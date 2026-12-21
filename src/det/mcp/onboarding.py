@@ -117,8 +117,10 @@ def _classification_step(config: PipelineConfig) -> Step:
 def _secret_step(config: PipelineConfig, base: Path) -> Step:
     load_plugins()
     source = get_source(config.source.type, project_root=base)
-    effective = merge_source_config(source.defaults(), config.source.overrides)
-    if effective.get("fixture_records") is not None:
+    defaults = source.defaults()
+    effective = merge_source_config(defaults, config.source.overrides)
+    # Only sources that declare a fixture_records default read it (RestApiSource doesn't).
+    if "fixture_records" in defaults and effective.get("fixture_records") is not None:
         return Step("secret", "Credential", "skipped", "fixture_records set (offline extract)")
     names = source_credential_names(effective, source_name=config.source.type)
     if not names:
@@ -276,6 +278,9 @@ def _build_step(name: str, slug: str, models: list[Path], base: Path) -> Step:
         return Step("dbt_build", "dbt build", "todo", detail, build)
     model_ids = {str(r["unique_id"]) for r in built}
     deps = _test_dependencies(base / "dbt" / "target" / "manifest.json")
+    if deps is None:
+        detail = "no dbt/target/manifest.json, so test results can't be tied to these models"
+        return Step("dbt_build", "dbt build", "unknown", detail, build)
     mine = built + [
         r
         for r in results
@@ -308,10 +313,10 @@ def _build_step(name: str, slug: str, models: list[Path], base: Path) -> Step:
     )
 
 
-def _test_dependencies(manifest_path: Path) -> dict[str, set[str]]:
-    """Test unique_id → the node ids it depends on (empty without a manifest)."""
+def _test_dependencies(manifest_path: Path) -> dict[str, set[str]] | None:
+    """Test unique_id → the node ids it depends on (None without a manifest)."""
     if not manifest_path.is_file():
-        return {}
+        return None
     nodes = json.loads(manifest_path.read_text(encoding="utf-8")).get("nodes") or {}
     return {
         uid: set((node.get("depends_on") or {}).get("nodes") or [])

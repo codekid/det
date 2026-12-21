@@ -45,6 +45,19 @@ def _object_properties(prop: dict[str, Any]) -> dict[str, Any]:
 _ANNOTATIONS = frozenset({"description", "title", "$comment", "examples", "default"})
 
 
+def _compatible(key: str, sibling: Any, branch: Any) -> bool:
+    """A sibling keyword the branch can absorb (annotations, a wider ``type``, equal values)."""
+    if key in _ANNOTATIONS or sibling == branch:
+        return True
+    if key == "type":
+
+        def as_set(t: Any) -> set[Any]:
+            return set(t) if isinstance(t, list) else {t}
+
+        return as_set(branch) <= as_set(sibling)
+    return False
+
+
 def unwrap_nullable(prop: dict[str, Any]) -> dict[str, Any]:
     """``anyOf``/``oneOf`` of ``null`` plus one branch → that branch, typed nullable."""
     for key in ("anyOf", "oneOf"):
@@ -58,8 +71,7 @@ def unwrap_nullable(prop: dict[str, Any]) -> dict[str, Any]:
             return prop
         siblings = {k: v for k, v in prop.items() if k != key}
         if any(
-            k not in _ANNOTATIONS and siblings[k] != rest[0][k]
-            for k in siblings.keys() & rest[0].keys()
+            not _compatible(k, siblings[k], rest[0][k]) for k in siblings.keys() & rest[0].keys()
         ):
             return prop
         branch = {**siblings, **rest[0]}

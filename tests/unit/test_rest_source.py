@@ -461,6 +461,9 @@ def test_cli_onboard_interrupted_between_sql_and_yaml_writes_regenerates_on_retr
     assert " name" in (silver / "stg_acme__items.sql").read_text()  # SQL already rewritten
     assert "payload" in sources.read_text()  # YAML still from the stub
     assert pending.is_file()
+    plan = onboard_dry_run("acme.items", interval_start="2026-01-02", root=tmp_path)
+    scaffold = next(s for s in plan["steps"] if s["step"] == "scaffold-dbt")
+    assert plan["schema"]["action"] == "keep" and scaffold["do"].startswith("regenerate")
 
     retry = _invoke([*args[:3], "-s", "2026-01-02", *args[5:]])
     assert retry.exit_code == 0, retry.output
@@ -498,6 +501,28 @@ def test_onboarding_secret_step_skips_an_empty_fixture_list(monkeypatch) -> None
     config = load_pipeline_config(repo / "configs/pipelines/example_api/orders.yaml")
     config.source.overrides["fixture_records"] = []
     assert _secret_step(config, repo).status == "skipped"
+
+
+def test_onboarding_secret_step_ignores_fixture_records_on_rest_sources(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from det.mcp.onboarding import _secret_step  # noqa: PLC0415
+    from det.runtime.config import load_pipeline_config  # noqa: PLC0415
+
+    monkeypatch.setenv("DET_SECRETS_BACKEND", "env")
+    for name in ("ACME_TOKEN", "DET_ACME", "ACME"):
+        monkeypatch.delenv(name, raising=False)
+    init_source(
+        name="acme.items",
+        project_root=tmp_path,
+        rest=rest_overrides(base_url="https://x.example", path="/v1", auth_env="ACME_TOKEN"),
+        skip_dbt=True,
+        destination_type="filesystem",
+    )
+    clear_registries()
+    config = load_pipeline_config(tmp_path / "configs/pipelines/acme/items.yaml")
+    config.source.overrides["fixture_records"] = []
+    assert _secret_step(config, tmp_path).status == "todo"
 
 
 def test_onboarding_build_step_matches_exact_model_ids(tmp_path: Path) -> None:
@@ -549,3 +574,8 @@ def test_onboarding_build_step_matches_exact_model_ids(tmp_path: Path) -> None:
     write(mine, {}, {"model.det.silver_acme__items": "skipped"})
     step = _build_step("acme.items", "acme__items", models, tmp_path)
     assert step.status == "failing" and "silver_acme__items" in step.detail
+
+    write([*mine, tests[0]], {}, {tests[0]: "fail"})
+    (target / "manifest.json").unlink()
+    step = _build_step("acme.items", "acme__items", models, tmp_path)
+    assert step.status == "unknown" and "manifest.json" in step.detail

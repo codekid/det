@@ -18,6 +18,7 @@ from det.scaffold.onboard import (
     dbt_plan,
     draft_schema,
     preview_records,
+    scaffold_pending_path,
     schema_is_placeholder,
 )
 from det.sources.base import Interval
@@ -96,7 +97,8 @@ def onboard_dry_run(
     steps.append({"step": "load", "do": "validate rows against the schema → bronze"})
     plan = dbt_plan(config, schema, base)
     out["dbt"] = plan
-    if out["schema"]["action"] == "write" and any(m["exists"] for m in plan["models"]):
+    regenerate = out["schema"]["action"] == "write" or scaffold_pending_path(config, base).is_file()
+    if regenerate and any(m["exists"] for m in plan["models"]):
         steps.append(
             {
                 "step": "scaffold-dbt",
