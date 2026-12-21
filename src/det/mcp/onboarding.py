@@ -118,7 +118,7 @@ def _secret_step(config: PipelineConfig, base: Path) -> Step:
     load_plugins()
     source = get_source(config.source.type, project_root=base)
     effective = merge_source_config(source.defaults(), config.source.overrides)
-    if effective.get("fixture_records"):
+    if effective.get("fixture_records") is not None:
         return Step("secret", "Credential", "skipped", "fixture_records set (offline extract)")
     names = source_credential_names(effective, source_name=config.source.type)
     if not names:
@@ -288,7 +288,8 @@ def _build_step(name: str, slug: str, models: list[Path], base: Path) -> Step:
         datetime.fromtimestamp(m.stat().st_mtime, UTC) > built_at for m in models
     ):
         return Step("dbt_build", "dbt build", "todo", "models changed since the last build", build)
-    bad = [r for r in mine if r.get("status") not in ("success", "pass", "skipped")]
+    # "skipped" means dbt did not run the node (e.g. an upstream failure).
+    bad = [r for r in mine if r.get("status") not in ("success", "pass")]
     tests = [r for r in mine if str(r.get("unique_id", "")).startswith("test.")]
     nodes = len(mine) - len(tests)
     facts = {"models": nodes, "tests": len(tests), "failed": len(bad), "generated_at": generated}

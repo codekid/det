@@ -442,6 +442,66 @@ def test_cli_onboard_retry_after_failed_load_still_regenerates_stub_models(
     assert " name" in stg.read_text()
 
 
+def test_cli_onboard_scaffold_failure_after_sql_writes_keeps_regeneration_pending(
+    tmp_path: Path, api: str, monkeypatch
+) -> None:
+    from det.cli import onboard_cmd  # noqa: PLC0415
+    from det.runtime.config import load_pipeline_config  # noqa: PLC0415
+    from det.scaffold.onboard import models_predate_draft  # noqa: PLC0415
+
+    _fresh_rest_pipeline(tmp_path, api, skip_dbt=False)
+    monkeypatch.setattr("det.cli.onboard_cmd.run_dbt", _fake_dbt(0))
+    real = onboard_cmd.scaffold_dbt
+
+    def writes_sql_then_fails(*a: Any, **k: Any) -> Any:
+        real(*a, **k)
+        raise OSError("sources.yml is read-only")
+
+    args = ["onboard", "-p", "acme.items", "-s", "2026-01-01", "--project-root", str(tmp_path)]
+    with monkeypatch.context() as m:
+        m.setattr("det.cli.onboard_cmd.scaffold_dbt", writes_sql_then_fails)
+        failed = _invoke(args)
+    assert failed.exit_code == 1 and "FAILED scaffold-dbt" in failed.output
+    config = load_pipeline_config(tmp_path / "configs/pipelines/acme/items.yaml")
+    assert models_predate_draft(config, tmp_path)
+
+    retry = _invoke([*args[:3], "-s", "2026-01-02", *args[5:]])
+    assert retry.exit_code == 0, retry.output
+    assert "silver/stg_acme__items.sql" in retry.output
+    assert not models_predate_draft(config, tmp_path)
+
+
+def test_cli_onboard_writes_json_for_a_non_yaml_schema_suffix(
+    tmp_path: Path, api: str, monkeypatch
+) -> None:
+    from det.validation.jsonschema_validator import load_json_schema  # noqa: PLC0415
+
+    _fresh_rest_pipeline(tmp_path, api)
+    pipeline = tmp_path / "configs/pipelines/acme/items.yaml"
+    doc = yaml.safe_load(pipeline.read_text())
+    doc["schema"] = "schemas/acme/items/items.schema"
+    pipeline.write_text(yaml.safe_dump(doc))
+    monkeypatch.setattr("det.cli.onboard_cmd.run_dbt", _fake_dbt(0))
+    out = _invoke(
+        ["onboard", "-p", "acme.items", "-s", "2026-01-01", "--project-root", str(tmp_path)]
+    )
+    assert out.exit_code == 0, out.output
+    schema = load_json_schema(tmp_path / "schemas/acme/items/items.schema")
+    assert set(schema["properties"]) == {"id", "name"}
+
+
+def test_onboarding_secret_step_skips_an_empty_fixture_list(monkeypatch) -> None:
+    from det.mcp.onboarding import _secret_step  # noqa: PLC0415
+    from det.runtime.config import load_pipeline_config  # noqa: PLC0415
+
+    repo = Path(__file__).resolve().parents[2]
+    monkeypatch.setenv("DET_SECRETS_BACKEND", "env")
+    monkeypatch.delenv("EXAMPLE_API_TOKEN", raising=False)
+    config = load_pipeline_config(repo / "configs/pipelines/example_api/orders.yaml")
+    config.source.overrides["fixture_records"] = []
+    assert _secret_step(config, repo).status == "skipped"
+
+
 def test_onboarding_build_step_matches_exact_model_ids(tmp_path: Path) -> None:
     from det.mcp.onboarding import _build_step  # noqa: PLC0415
 
@@ -451,12 +511,17 @@ def test_onboarding_build_step_matches_exact_model_ids(tmp_path: Path) -> None:
     for m in models:
         m.write_text("select 1")
 
-    def write(results: list[str], deps: dict[str, list[str]]) -> None:
+    def write(
+        results: list[str], deps: dict[str, list[str]], status: dict[str, str] | None = None
+    ) -> None:
         (target / "run_results.json").write_text(
             json.dumps(
                 {
                     "metadata": {"generated_at": "2999-01-01T00:00:00Z"},
-                    "results": [{"unique_id": u, "status": "success"} for u in results],
+                    "results": [
+                        {"unique_id": u, "status": (status or {}).get(u, "success")}
+                        for u in results
+                    ],
                 }
             )
         )
@@ -482,3 +547,7 @@ def test_onboarding_build_step_matches_exact_model_ids(tmp_path: Path) -> None:
     )
     step = _build_step("acme.items", "acme__items", models, tmp_path)
     assert step.status == "done" and step.facts["tests"] == 1
+
+    write(mine, {}, {"model.det.silver_acme__items": "skipped"})
+    step = _build_step("acme.items", "acme__items", models, tmp_path)
+    assert step.status == "failing" and "silver_acme__items" in step.detail

@@ -7,7 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from det.sources.http_json import dig, nest_under_path, paginate_capped, write_json_page
+from det.sources.http_json import (
+    dig,
+    nest_under_path,
+    paginate_capped,
+    stop_at_page_cap,
+    write_json_page,
+)
 
 
 def test_dig_walks_dotted_path():
@@ -44,6 +50,21 @@ def test_paginate_capped_yields_all_within_limit():
     pages = [{"id": i} for i in range(5)]
     result = list(paginate_capped(iter(pages), max_pages=10))
     assert [(n, p) for n, p in result] == [(i + 1, {"id": i}) for i in range(5)]
+
+
+def test_paginate_capped_preview_stops_without_requesting_the_next_page():
+    pulled: list[int] = []
+
+    def pages():
+        for n in range(1, 10):
+            pulled.append(n)
+            yield [n]
+
+    with stop_at_page_cap():
+        assert [p for _, p in paginate_capped(pages(), max_pages=1)] == [[1]]
+    assert pulled == [1]
+    with pytest.raises(RuntimeError, match="pagination cap"):
+        list(paginate_capped(pages(), max_pages=1))
 
 
 def test_paginate_capped_raises_at_limit():

@@ -39,6 +39,7 @@ from det.scaffold.onboard import (
     PII_MODES,
     PiiMode,
     draft_schema,
+    mark_models_stale,
     models_predate_draft,
     records_from_run,
     schema_is_placeholder,
@@ -79,10 +80,11 @@ def _write_drafted_schema(
     draft = draft_schema(config, records, pii=pii)
     path = resolve_path(root, config.schema_path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    # Same rule as load_json_schema: YAML only for .yaml/.yml, JSON otherwise.
     text = (
-        json.dumps(draft.schema, indent=2) + "\n"
-        if path.suffix == ".json"
-        else schema_to_yaml(draft.schema)
+        schema_to_yaml(draft.schema)
+        if path.suffix in (".yaml", ".yml")
+        else json.dumps(draft.schema, indent=2) + "\n"
     )
     path.write_text(text, encoding="utf-8")
     fields = len(draft.schema.get("properties") or {})
@@ -129,7 +131,12 @@ def _run_chain(
     with use_settings(settings):
         # Still true on a retry after a failed load, until scaffold-dbt rewrites them.
         stale = models_predate_draft(config, root)
-        scaffolded = scaffold_dbt(config, project_root=root, force=stale, warn=False)
+        try:
+            scaffolded = scaffold_dbt(config, project_root=root, force=stale, warn=False)
+        except Exception:
+            if stale:
+                mark_models_stale(config, root)
+            raise
     written = [_display(Path(p), root) for p in scaffolded.written]
     models = [w for w in written if w.endswith(".sql") and "/models/" in f"/{w}"]
     _step(4, "scaffold-dbt", ", ".join(written) if models else "models already present")

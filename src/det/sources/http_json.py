@@ -63,14 +63,15 @@ def paginate_capped(
     """
     for page_num, page in enumerate(pages, start=1):
         if page_num > max_pages:
-            if _STOP_AT_CAP.get():
-                return
             label = f" ({source_name})" if source_name else ""
             raise RuntimeError(
                 f"pagination cap of {max_pages} pages exceeded{label}; "
                 "increase max_pages in the pipeline config or check for a runaway paginator"
             )
         yield page_num, page
+        # Stop before advancing *pages*, so the preview never requests page cap+1.
+        if page_num == max_pages and _STOP_AT_CAP.get():
+            return
 
 
 def source_credential_names(config: dict[str, Any], *, source_name: str) -> tuple[str, ...]:

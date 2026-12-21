@@ -7,6 +7,7 @@ decided once, up front, by the person approving the bundle.
 
 from __future__ import annotations
 
+import os
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -60,10 +61,24 @@ def models_predate_draft(config: PipelineConfig, root: Path) -> bool:
         return False
     if DRAFTED_SCHEMA_MARK not in str(load_json_schema(path).get("description") or ""):
         return False
-    slug = dbt_model_slug(config.name)
-    models = [root / "dbt" / "models" / "silver" / f"{p}_{slug}.sql" for p in ("stg", "silver")]
     drafted_at = path.stat().st_mtime
-    return any(m.is_file() and m.stat().st_mtime < drafted_at for m in models)
+    return any(m.is_file() and m.stat().st_mtime < drafted_at for m in _model_paths(config, root))
+
+
+def mark_models_stale(config: PipelineConfig, root: Path) -> None:
+    """Backdate stg/silver models below the schema so ``models_predate_draft`` stays true.
+
+    For a scaffold-dbt that failed after writing the SQL but before its YAML entries.
+    """
+    drafted_at = resolve_path(root, config.schema_path).stat().st_mtime - 1
+    for model in _model_paths(config, root):
+        if model.is_file():
+            os.utime(model, (drafted_at, drafted_at))
+
+
+def _model_paths(config: PipelineConfig, root: Path) -> list[Path]:
+    slug = dbt_model_slug(config.name)
+    return [root / "dbt" / "models" / "silver" / f"{p}_{slug}.sql" for p in ("stg", "silver")]
 
 
 def preview_records(
