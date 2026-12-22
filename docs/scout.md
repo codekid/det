@@ -1,7 +1,7 @@
 # DET Scout
 
 **Status:** design — not implemented. Work is tracked in the
-[DET Scout epic](https://github.com/codekid/det/issues?q=label%3Ascout) and the
+[DET Scout epic (#172)](https://github.com/codekid/det/issues/172) and the
 "DET Scout" GitHub Project.
 
 DET Scout lets a **non-technical user** explore a new REST/JSON source from inside
