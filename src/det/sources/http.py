@@ -82,7 +82,21 @@ def check_url(url: str) -> None:
 
 
 class HttpError(Exception):
-    """Retry exhausted or non-retryable HTTP failure."""
+    """Retry exhausted or non-retryable HTTP failure.
+
+    Not a ``DetError``, so plugin wrapping is unchanged; ``code`` / ``details``
+    follow the same convention and are read by ``det.errors.error_code``.
+    """
+
+    code: str | None = None
+
+    def __init__(
+        self, *args: object, code: str | None = None, details: dict[str, object] | None = None
+    ) -> None:
+        super().__init__(*args)
+        if code is not None:
+            self.code = code
+        self.details: dict[str, object] = dict(details or {})
 
 
 class HttpIntegrityError(HttpError):
@@ -138,6 +152,11 @@ def _raise_or_retry_status(response: requests.Response) -> None:
         retry_after = response.headers.get("Retry-After")
         raise _RetryableStatus(response.status_code, retry_after=retry_after)
     response.raise_for_status()
+
+
+def _status_error(url: str, exc: _RetryableStatus) -> HttpError:
+    code = "rate_limited" if exc.status == 429 else None
+    return HttpError(f"{url}: {exc}", code=code, details={"status": exc.status})
 
 
 class _RetryableStatus(Exception):
@@ -198,7 +217,7 @@ def http_get(
                 _raise_or_retry_status(response)
                 return response
             except _RetryableStatus as exc:
-                last_exc = HttpError(f"{url}: {exc}")
+                last_exc = _status_error(url, exc)
                 retry_after = exc.retry_after
             except requests.RequestException as exc:
                 if isinstance(exc, requests.HTTPError):
@@ -323,7 +342,7 @@ def _http_get_file_local(
                 last_exc = exc
                 retry_after = None
             except _RetryableStatus as exc:
-                last_exc = HttpError(f"{url}: {exc}")
+                last_exc = _status_error(url, exc)
                 retry_after = exc.retry_after
             except requests.RequestException as exc:
                 if isinstance(exc, requests.HTTPError):
@@ -407,7 +426,7 @@ def _http_get_file_remote(
                     last_exc = exc
                     retry_after = None
                 except _RetryableStatus as exc:
-                    last_exc = HttpError(f"{url}: {exc}")
+                    last_exc = _status_error(url, exc)
                     retry_after = exc.retry_after
                 except requests.RequestException as exc:
                     if isinstance(exc, requests.HTTPError):

@@ -9,9 +9,26 @@ from __future__ import annotations
 
 from typing import Any
 
+_HTTP_STATUS_CODES = {401: "auth_rejected", 403: "auth_rejected", 429: "rate_limited"}
+
 
 class DetError(Exception):
-    """Base for DET operational failures."""
+    """Base for DET operational failures.
+
+    ``code`` is a stable machine-readable id (e.g. ``naming_collision``) and
+    ``details`` holds structured context; both are optional. Use ``error_code``
+    to read a code from any exception, including wrapped causes.
+    """
+
+    code: str | None = None
+
+    def __init__(
+        self, *args: Any, code: str | None = None, details: dict[str, Any] | None = None
+    ) -> None:
+        super().__init__(*args)
+        if code is not None:
+            self.code = code
+        self.details: dict[str, Any] = dict(details or {})
 
 
 class DetConfigError(DetError):
@@ -56,3 +73,36 @@ def reraise_as_plugin(
     if isinstance(exc, DetError):
         raise exc
     raise plugin_error(exc, plugin=plugin, action=action) from exc
+
+
+def _causes(exc: BaseException | None) -> list[BaseException]:
+    seen: list[BaseException] = []
+    while exc is not None and not any(exc is s for s in seen):
+        seen.append(exc)
+        exc = exc.__cause__
+    return seen
+
+
+def _own_code(exc: BaseException) -> str | None:
+    code = getattr(exc, "code", None)
+    if isinstance(code, str) and code:
+        return code
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return _HTTP_STATUS_CODES.get(status) if isinstance(status, int) else None
+
+
+def error_code(exc: BaseException) -> str | None:
+    """First stable error code on *exc* or its cause chain (HTTP 401/403/429 included)."""
+    for e in _causes(exc):
+        if code := _own_code(e):
+            return code
+    return None
+
+
+def error_details(exc: BaseException) -> dict[str, Any]:
+    """``details`` of the exception that supplied ``error_code`` (empty if none)."""
+    for e in _causes(exc):
+        if _own_code(e):
+            details = getattr(e, "details", None)
+            return dict(details) if isinstance(details, dict) else {}
+    return {}

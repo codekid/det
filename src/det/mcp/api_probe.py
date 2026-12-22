@@ -14,6 +14,7 @@ from typing import Any
 
 import requests
 
+from det.errors import error_code
 from det.mcp import _helpers as h
 from det.mcp.errors import sanitize_detail
 from det.mcp.inspect import clamp_sample_limit
@@ -146,7 +147,10 @@ def api_probe_dry_run(
     except SecretError as exc:
         return {**out, "error": "secret_lookup_failed", "detail": sanitize_detail(exc)}
     if token and urllib.parse.urlsplit(url).scheme != "https":
-        raise HttpError("refusing to send a credential over plain http; use an https base_url")
+        raise HttpError(
+            "refusing to send a credential over plain http; use an https base_url",
+            code="http_insecure",
+        )
 
     if token:
         # shortcut: Bearer only (every in-tree plugin); add a plugin knob for api-key headers.
@@ -167,6 +171,7 @@ def api_probe_dry_run(
         return {
             **out,
             "error": "request_failed",
+            "code": error_code(exc),
             "detail": _scrub(sanitize_detail(exc), token),
         }
 

@@ -102,7 +102,8 @@ def _https_bearer(rest_auth: Any, token: str) -> Any:
             if urllib.parse.urlsplit(str(request.url or "")).scheme != "https":
                 raise HttpError(
                     "refusing to send a credential over plain http; "
-                    f"the API returned a non-https URL: {str(request.url).split('?')[0]}"
+                    f"the API returned a non-https URL: {str(request.url).split('?')[0]}",
+                    code="http_insecure",
                 )
             return super().__call__(request)
 
@@ -193,7 +194,10 @@ class RestApiSource:
         RESTClient, rest_auth, _paginators = require_dlt_rest()
         token = source_bearer_token(config, source_name=self.name)
         if token and urllib.parse.urlsplit(base_url).scheme != "https":
-            raise HttpError("refusing to send a credential over plain http; use an https base_url")
+            raise HttpError(
+                "refusing to send a credential over plain http; use an https base_url",
+                code="http_insecure",
+            )
         client = RESTClient(
             base_url=base_url,
             auth=_https_bearer(rest_auth, token) if token else None,

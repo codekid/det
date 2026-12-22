@@ -13,6 +13,8 @@ class CoerceError(DetContractError, ValueError):
     quotes it for display only).
     """
 
+    code = "schema_violation"
+
     def __init__(self, *args: object, value: Any = None) -> None:
         super().__init__(*args)
         self.path: list[str | int] = []

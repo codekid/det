@@ -28,6 +28,8 @@ _HELD: ContextVar[str | None] = ContextVar("det_lease_held", default=None)
 class LeaseHeldError(DetConflictError):
     """Another writer holds a live lease for this pipeline+interval."""
 
+    code = "lease_held"
+
     def __init__(self, message: str, *, payload: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.payload = payload or {}

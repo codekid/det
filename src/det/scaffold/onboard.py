@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from det.errors import DetError
 from det.plugins import load_plugins
 from det.runtime.config import PipelineConfig, resolve_path
 from det.runtime.ids import dbt_model_slug
@@ -28,6 +29,12 @@ from det.validation.pii import PII_KEY, iter_props, suggest_pii
 
 PiiMode = Literal["none", "suggested"]
 PII_MODES: tuple[PiiMode, ...] = ("none", "suggested")
+
+
+class EmptyResponseError(DetError, ValueError):
+    """The source returned no records for the requested window."""
+
+    code = "empty_response"
 # init-pipeline's placeholder schema; a drafted contract replaces it.
 STUB_SCHEMA_DESCRIPTION = "Bronze contract stub"
 
@@ -108,7 +115,9 @@ def draft_schema(
 
     named = [apply_naming(r, config.bronze.naming) for r in records]
     if not named:
-        raise ValueError("no records to draft a schema from")
+        raise EmptyResponseError(
+            "no records to draft a schema from", details={"pipeline": config.name}
+        )
     inferred = infer_schema_from_records(named, title=config.canonical_id.replace(".", "_"))
     schema = inferred.schema
     tags = suggest_pii(schema, named)

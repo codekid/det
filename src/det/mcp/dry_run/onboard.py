@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from det.errors import error_code
 from det.mcp import _helpers as h
 from det.mcp.errors import sanitize_detail
 from det.mcp.generate import schema_to_yaml
@@ -74,7 +75,12 @@ def onboard_dry_run(
             records = preview_records(config, base, Interval(start=start, end=end))
             draft = draft_schema(config, records, pii=mode)
         except Exception as exc:  # noqa: BLE001 - report, never echo source values
-            return {**out, "error": "preview_failed", "detail": sanitize_detail(exc)}
+            return {
+                **out,
+                "error": "preview_failed",
+                "code": error_code(exc),
+                "detail": sanitize_detail(exc),
+            }
         schema = draft.schema
         out["schema"] = {
             "action": "write",

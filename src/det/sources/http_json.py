@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from det.errors import DetError
 from det.runtime.ids import parse_canonical_id
 from det.runtime.lake import LakeRef
 from det.runtime.manifest import sha256_file
@@ -24,6 +25,7 @@ DEFAULT_MAX_PAGES: int = 2000
 
 __all__ = [
     "DEFAULT_MAX_PAGES",
+    "PageCapError",
     "dig",
     "nest_under_path",
     "paginate_capped",
@@ -33,6 +35,12 @@ __all__ = [
 ]
 
 _STOP_AT_CAP: ContextVar[bool] = ContextVar("det_stop_at_page_cap", default=False)
+
+
+class PageCapError(DetError, RuntimeError):
+    """A paginating source would fetch more than ``max_pages`` pages."""
+
+    code = "page_cap_reached"
 
 
 @contextmanager
@@ -64,9 +72,10 @@ def paginate_capped(
     for page_num, page in enumerate(pages, start=1):
         if page_num > max_pages:
             label = f" ({source_name})" if source_name else ""
-            raise RuntimeError(
+            raise PageCapError(
                 f"pagination cap of {max_pages} pages exceeded{label}; "
-                "increase max_pages in the pipeline config or check for a runaway paginator"
+                "increase max_pages in the pipeline config or check for a runaway paginator",
+                details={"max_pages": max_pages, "source": source_name or None},
             )
         yield page_num, page
         # Stop before advancing *pages*, so the preview never requests page cap+1.
