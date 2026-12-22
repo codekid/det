@@ -337,9 +337,12 @@ Prerequisites, each a separate PR:
 4. Every failure ends with a plain explanation and a fix, or a partial report.
 5. All of the above is covered by automated tests plus a scripted per-client pass.
 
+## Decisions
+
+- **v1 is macOS only** (#168). Secret backends stay env/file/keychain.
+- **No telemetry in v1** (#170).
+- **One report per source**, covering several endpoints via `requests[]` (#171).
+
 ## Open questions
 
-- macOS only for v1, or Windows/Linux too (secret backends)?
-- First 5–10 templates to ship?
-- Telemetry: none, or opt-in error codes only?
-- One report per source covering several endpoints (recommended)?
+- First 5–10 templates to ship (#169).
