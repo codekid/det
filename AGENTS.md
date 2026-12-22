@@ -106,6 +106,15 @@ trace (inspect/dry-run, then stop) and a bad trace (chain write, skip inspect, o
 invent gold/ops SQL). `user_approval` marks a later turn that may run writing CLI (fixtures are not live
 approval files). Live writes use `--approval <id>` from `det approve`.
 
+## DET Scout (planned)
+
+`det-scout` is a separate MCP server for non-technical users that is still in design. It
+scouts a new source and writes a stack-neutral report for the data team. It may write
+**only** to its session sandbox and report folder, and only after a confirmation in the
+client UI that is recorded as an approval. It never runs production commands or writes
+to the project lake. None of this changes the `det-mcp` rules above. Design:
+[docs/scout.md](docs/scout.md).
+
 ## MCP setup
 
 `uv pip install -e ".[mcp]"`. Cursor: [`.cursor/mcp.json`](.cursor/mcp.json).

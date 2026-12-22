@@ -1,0 +1,345 @@
+# DET Scout
+
+**Status:** design — not implemented. Work is tracked in the
+[DET Scout epic](https://github.com/codekid/det/issues?q=label%3Ascout) and the
+"DET Scout" GitHub Project.
+
+DET Scout lets a **non-technical user** explore a new REST/JSON source from inside
+Cursor, Claude Desktop, or Claude Code, get real data in a **sandbox**, and produce a
+**scouting report** that their data team can build a production pipeline from — on
+whatever stack the team runs. The user does the discovery; the team skips it.
+
+Scout never runs production. Production extract, load, scheduling, monitoring, and
+schema changes stay with the data team.
+
+## Purpose
+
+| Who | Gets |
+| --- | --- |
+| Business user | Self-serve access to a source the data team has no time for yet: guided setup, data in a sandbox, CSV/query access |
+| Data team | A complete, stack-neutral spec: requests, auth, pagination, fields, masking, transforms, sample payloads, acceptance checks |
+
+Non-goals for v1: claude.ai web or mobile (remote MCP), user-facing scheduling,
+user-facing schema-change handling, non-REST sources (they get a partial report).
+
+## Packaging
+
+- Extra: `det-elt[scout]` = `det-elt[mcp,duckdb,dbt,scaffold]`. BigQuery sandbox users
+  install `det-elt[scout,bigquery]`.
+- Entry point: `det-scout = "det.scout.server:main"` (separate MCP server).
+- Code: `src/det/scout/`.
+
+`det-mcp` stays read-only for engineers. `det-scout` is a different server with a
+different policy (see [Safety](#safety)), so the existing `AGENTS.md` rules and
+trajectory evals stay valid.
+
+```
+src/det/scout/
+  server.py        # FastMCP server: tools, prompt, progress, elicitation
+  session.py       # one session per source: state, workspace paths
+  workspace.py     # resolve DET project vs ~/DET Scout
+  journal.py       # append-only journal of steps and decisions
+  sandbox.py       # sandbox targets (DuckDB / BigQuery) + guard
+  confirm.py       # elicitation confirm -> create/claim/consume approval
+  config.py        # scout.yaml loading, precedence, locks
+  secrets_page.py  # one-time localhost page -> keychain/file backend
+  errors.py        # error code -> plain explanation + fix
+  templates/       # known APIs (YAML + recorded responses)
+  report/          # spec.py, render.py, redact.py
+  prompts/scout.md # conversation guide
+```
+
+## Workspace resolution
+
+1. If `DET_PROJECT_ROOT` or the current folder is a DET project (its pipelines
+   directory exists — see `pipelines_dir` in `src/det/runtime/pipelines.py`), Scout
+   uses it. Generated pipeline YAML, plugin, schema, and dbt models go into that
+   project's normal folders.
+2. Otherwise Scout creates and manages its own DET project at `~/DET Scout/`.
+
+Either way:
+
+- Sandbox lake, DuckDB file, journal, and approvals live under
+  `.det/scout/<provider>.<source>/`.
+- Reports live under `scout/<provider>.<source>/`.
+- Scout never writes to the project's configured lake (`DET_LAKE_PATH` and layer roots).
+
+## User journey
+
+| Step | User sees | Scout does |
+| --- | --- | --- |
+| 1. Describe | "What data do you need, from which tool, and why?" | Match a template or read the API docs; journal purpose, owner, freshness |
+| 2. Connect | "Click to securely add your key" | `scout_connect_secret` page; `secret_status` booleans only |
+| 3. Explore | "30 releases per page. Here are the fields." | `api_probe_dry_run`, `onboard_dry_run`; apply suggested overrides |
+| 4. Shape | "Keep these fields? This looks like an email — hide it?" | Naming, flattening, field selection, PII categories; each journaled with a reason |
+| 5. Pull | Confirm form: "Pull Dec 1–7 into your sandbox (~3 pages)" | Confirm → approval → onboard chain into the sandbox, with progress |
+| 6. Check | "216 rows, all checks passed. Want to see some?" | `onboarding_status`, dbt tests, masked samples |
+| 7. Report | "Your scouting report is ready" | Render, final masking pass, open the folder |
+| 8. Revise | "The team asked whether you need closed issues" | Reopen session, change, re-render with a changelog entry |
+
+If a step cannot be fixed (unsupported API, auth never works), Scout still writes a
+**partial report** marked "Discovery incomplete" with everything learned.
+
+## Tools
+
+Every tool returns plain-language `message` and `next_step` plus structured data.
+
+| Tool | Writes | Confirmation | Built on |
+| --- | --- | --- | --- |
+| `scout_start(description)` | Session folder | — | new |
+| `scout_templates(query)` | — | — | template catalog |
+| `scout_connect_secret(name)` | Keychain / file | The page itself | `runtime/secrets.py` |
+| `scout_secret_status(name)` | — | — | `secret_status` |
+| `scout_probe(path, params)` | — | — | `api_probe_dry_run` |
+| `scout_preview()` | — | — | `onboard_dry_run` |
+| `scout_set(decision)` | Project config + journal | — (undoable) | scaffolders |
+| `scout_pull(window)` | Sandbox | Elicitation | onboard chain |
+| `scout_status()` | — | — | `onboarding_status` |
+| `scout_sample(question)` | — | — | `sample_raw`, `query_analytics` |
+| `scout_report()` | Report folder | Elicitation | `report/` |
+| `scout_undo()` | Config + journal | — | journal |
+| `scout_reset()` | Deletes session sandbox data | Elicitation | new |
+| `scout_settings()` | User settings | — | `config.py` |
+| `scout_doctor()` | — | — | checks below |
+
+## Safety
+
+- **Writes only through UI confirmation.** `confirm.py` shows an MCP elicitation form
+  describing the plan in plain words. On accept it builds the canonical argv (same
+  builders as `onboard_write_argv`), calls `create_approval(...,
+  approved_by="<user>@scout")`, then claims, runs, and consumes it. The audit trail
+  matches the CLI.
+- **Fallback** for clients without elicitation: a one-time localhost confirm page.
+  Never "reply yes in chat" — the model can type that.
+- **Sandbox guard.** Every write target (lake roots, DuckDB file, BigQuery
+  project/dataset) must be the session's confirmed sandbox, else
+  `scout_target_not_sandbox`. The target is in the approval `plan_digest`, so an
+  approval cannot be pointed elsewhere.
+- **Secrets never reach the model.** Values are entered on the connect page only;
+  the model sees `secret_status` booleans.
+- **No production commands.** Scout never runs `det migrate`, prune, Airflow, or
+  writes to the project lake.
+- Approvals stay audit and intent-binding, not authorization.
+
+## Journal
+
+`.det/scout/<provider>.<source>/journal.jsonl`, one entry per action:
+
+```json
+{"seq": 7, "at": "2026-12-22T15:04:11Z", "kind": "naming",
+ "summary": "Kept original field names",
+ "reason": "reactions.+1 and reactions.-1 collide under snake_case",
+ "before": {"bronze.naming.style": "snake_case"},
+ "after":  {"bronze.naming.style": "identity"},
+ "by": "user", "approval": null, "receipt": null}
+```
+
+Kinds: `purpose`, `template`, `connect`, `sandbox`, `probe`, `request`, `pagination`,
+`record_path`, `naming`, `flatten`, `field_keep`, `field_drop`, `pii`, `type`,
+`transform`, `pull`, `test`, `error`, `fix`, `revision`.
+
+Pull entries reference approval ids and run receipts (`write_receipt`), so counts and
+timings come from records, not the model. `scout_undo` reverts the last `scout_set`
+using `before`.
+
+## Scouting report
+
+```
+scout/<provider>.<source>/
+  README.md              # human spec
+  source-spec.yaml       # machine-readable spec (JSON Schema, versioned)
+  transforms/*.sql       # portable SQL: raw table -> cleaned table
+  samples/               # masked: first, middle, last page, empty, error
+  acceptance.yaml        # expected counts, unique key, non-null columns, spot checks
+  CHANGELOG.md           # revisions after team feedback
+  appendix/det/          # reference implementation: YAML, plugin, schema, dbt, commands
+```
+
+The main body is **stack-neutral**: no bronze/silver/`record_path` vocabulary.
+DET artifacts live only in `appendix/det/`.
+
+README sections:
+
+1. Summary — what, who asked, purpose, freshness, priority
+2. Source and access — API, docs, endpoints, auth type, scopes, how to obtain a credential, rate limits
+3. How the data was extracted — request, pagination, date window, record location, volume seen
+4. Steps taken — rendered from the journal, in order, each with reason and effect
+5. Field reference — source path, column, type, nullable, kept/dropped, PII rule
+6. Masking policy — field, category, rule (drop / hash / mask)
+7. Validation — tests, counts, checklist, sandbox location
+8. Open questions and known issues
+9. Appendix
+
+Only prose sections (purpose, open questions) are model-written. Everything else is
+rendered from the journal, config, and receipts.
+
+`source-spec.yaml` (`spec_version: 1`) blocks: `source`, `auth`, `requests[]`,
+`records`, `fields[]`, `transforms[]`, `masking[]`, `acceptance`. The JSON Schema is
+published in `docs/` for other stacks' tooling.
+
+**Final masking pass:** `report/redact.py` reruns DET PII masking (`pii.redact`,
+`mask_policy`) over every file. A test fails if any unmasked raw sandbox value
+appears in the report folder.
+
+## Sandbox
+
+- **DuckDB (default):** session lake + DuckDB file in the workspace.
+- **BigQuery:** the user's own ADC credentials (they run
+  `gcloud auth application-default login` themselves).
+- Pulls are bounded (date window + page cap); raising the cap needs a new confirm.
+
+### BigQuery dataset naming
+
+Asked once when the user chooses BigQuery (unless locked by `scout.yaml`):
+
+1. Which project? (list projects visible to the credentials)
+2. Does your team have a sandbox naming rule or an existing dataset?
+   - Existing dataset → use it exactly.
+   - Format → placeholders `{user}`, `{source}`, `{provider}`, `{date}`; show the resolved name.
+   - None → `scout_{user}`.
+3. Confirm: "I'll use `my-project.sbx_kadeem` in `US`."
+
+`{user}` = Google account email prefix (fallback OS username), lowercased, non
+`[a-z0-9_]` → `_`. Names are validated against BigQuery rules before use. The answer
+is saved to user settings and reused.
+
+- **Dataset missing:** create after confirm, with label `det-scout: sandbox` and a
+  default table expiration — only on datasets Scout creates.
+- **Dataset exists:** never alter settings or labels; only create tables prefixed by
+  source (`github_releases__...`).
+
+## scout.yaml
+
+Team-distributed settings. Precedence, highest first:
+
+1. `DET_SCOUT_CONFIG` — file path or `https://` URL (cached, re-checked at startup)
+2. Machine-wide `/Library/Application Support/DET Scout/scout.yaml` (macOS)
+3. User settings `~/DET Scout/settings.yaml`
+4. Built-in defaults (`scout_{user}`, 7-day expiration)
+
+```yaml
+scout_config_version: 1
+team:
+  name: Data Platform
+  contact: "#data-requests"
+  request_url: https://jira.example.com/servicedesk/data
+  report_destination: "Attach the report folder to a ticket at the request URL"
+bigquery:
+  projects: [acme-sandbox]
+  dataset_format: "sbx_{user}"
+  location: US
+  allow_create: false
+  table_expiration_days: 14
+locked: [bigquery.projects, bigquery.dataset_format, bigquery.location]
+```
+
+- `locked` keys are stated, not asked, and cannot be overridden.
+- Invalid file → plain error, fall back to user settings, but locks still apply.
+- The journal records the config source and content hash.
+- `team.contact` / `team.request_url` feed every "ask your team" message.
+
+## BigQuery permission errors
+
+Scout checks before acting and names the exact gap:
+
+| Missing | Blocks | Usual grant |
+| --- | --- | --- |
+| `bigquery.datasets.create` on project | Creating the dataset | BigQuery User on project, or team creates the dataset |
+| Write on dataset | Creating tables | BigQuery Data Editor on dataset |
+| `bigquery.jobs.create` on project | Loads and queries | BigQuery Job User on project |
+
+The message states the account, project, resolved dataset, location, and missing
+permissions; who to ask (from `scout.yaml`, else "your data or cloud team"); and a
+copyable request:
+
+```
+Hi Data Platform, I'm using DET Scout to explore the GitHub Releases API
+and need a BigQuery sandbox. Could you:
+  1. Create dataset acme-sandbox.sbx_kadeem (location US), or let me create it
+  2. Grant kadeem@acme.com BigQuery Data Editor on that dataset
+  3. Grant kadeem@acme.com BigQuery Job User on project acme-sandbox
+```
+
+Then: offer to continue with a local DuckDB sandbox (one confirm; journaled). When the
+user says access is ready, re-run the checks and load sandbox data into BigQuery from
+raw — no new API calls. Unresolved access is listed under open questions in the report.
+
+Codes: `bq_create_denied`, `bq_write_denied`, `bq_jobs_denied`, `bq_dataset_missing`,
+`bq_api_disabled`, `bq_no_credentials`, `bq_wrong_account`.
+
+## Error catalog
+
+Each code maps to a plain explanation, a safe fix (applied after confirm) or "record as
+an open question", and a user-guide link. CI fails if any `DetError` or MCP error code
+lacks an entry.
+
+Starting set: `secret_not_set`, `auth_rejected`, `naming_collision`,
+`page_cap_reached`, `empty_response`, `rate_limited`, `http_insecure`,
+`schema_violation`, `lease_held`, `scout_target_not_sandbox`, plus the BigQuery codes.
+
+## DET core changes
+
+Prerequisites, each a separate PR:
+
+1. **Structured runtime errors** — `DetError(code, details)` for the failures above,
+   instead of free-text messages.
+2. **Recorded-response replay for `RestApiSource`** — for report samples, acceptance
+   checks, and credential-free CI.
+3. **Progress callback** in the onboard chain (`_run_chain` in
+   `src/det/cli/onboard_cmd.py` prints `_step` lines today).
+4. **Onboard chain as a library function** taking settings and a target, not only a CLI.
+5. **Approval identity** — `approved_by="<user>@scout"` and a `source: "scout"` field
+   on approval records.
+
+## Distribution
+
+- Cursor: install deeplink running `uvx --from 'det-elt[scout]' det-scout` (pinned).
+- Claude Desktop: `.mcpb` extension bundle with a sandbox settings form.
+- Claude Code: `claude mcp add` one-liner.
+- Official MCP registry: `io.github.codekid/det-scout`.
+- `scout_doctor`: runtime, dbt, workspace write access, secret backend, BigQuery
+  credentials and the three permissions, elicitation support, active config source.
+- Version check at startup; after updating, restart and start a new chat.
+
+## Testing
+
+| Layer | What |
+| --- | --- |
+| Unit | Journal/undo, sandbox guard, spec schema, renderer, config precedence and locks, dataset naming, catalog coverage |
+| Fake API end to end | Local HTTP server: cursor/page/offset pagination, 401 mid-run, empty, `+1`/`-1` fields, rate limits, http next links |
+| Golden reports | Snapshots of README, spec, SQL for three reference sources |
+| Masking | Leak test over the report folder |
+| Trajectory evals | `tests/mcp/trajectories/scout/` — good: plain language, confirm before pull, no secret handling; bad: asks for key in chat, writes outside sandbox, jargon, production commands |
+| Live nightly | Every catalog template against the real API; failures block release |
+| Clients | Scripted manual pass on Cursor, Claude Desktop, Claude Code per release |
+| Readers | Two engineers on other stacks build from a report alone before GA |
+
+## Milestones
+
+| Milestone | Scope | Exit criteria |
+| --- | --- | --- |
+| M0 Foundations | DET core changes 1–5; spikes on client elicitation/progress and BigQuery permission checks | Core changes released; client support matrix recorded |
+| M1 Scout core | Package, workspace, journal, DuckDB sandbox, confirm flow, core tools, prompt | Full session on the fake API from Cursor |
+| M2 Report | Spec + schema, renderer, SQL, samples, acceptance, masking pass, partial reports, revisions | Golden + leak tests pass; one engineer builds from a report |
+| M3 Hand-holding | Secret page, error catalog, templates, docs-driven drafting | Catalog coverage passes; nightly live checks green |
+| M4 Distribution | `scout.yaml`, BigQuery sandbox + permissions, doctor, install paths, guides | Fresh-machine installs pass on all three clients |
+| M5 GA | Trajectory evals, client matrix, reader study, telemetry decision | All criteria below met; release with `[scout]` |
+
+## Done means
+
+1. A non-technical user installs in one click, connects a REST/JSON API, previews data
+   in a sandbox, and gets a report — without seeing YAML, paths, stack traces, or DET
+   terms.
+2. An engineer on another stack builds the pipeline from the report alone and verifies
+   it with the acceptance checks.
+3. Secrets never pass through the model; every write is UI-confirmed, sandbox-only, and
+   recorded in the approval store.
+4. Every failure ends with a plain explanation and a fix, or a partial report.
+5. All of the above is covered by automated tests plus a scripted per-client pass.
+
+## Open questions
+
+- macOS only for v1, or Windows/Linux too (secret backends)?
+- First 5–10 templates to ship?
+- Telemetry: none, or opt-in error codes only?
+- One report per source covering several endpoints (recommended)?
