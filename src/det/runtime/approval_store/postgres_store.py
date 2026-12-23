@@ -83,9 +83,21 @@ class PostgresApprovalStore:
         psycopg = _import_psycopg()
         with psycopg.connect(self._dsn()) as conn:
             with conn.cursor() as cur:
-                cur.execute(f"CREATE SCHEMA IF NOT EXISTS {quote_ident(self.schema)}")
+                index = quote_ident(self.table + "_status_idx")
+                # Every DDL below checks permissions (and ALTER/CREATE INDEX lock the table)
+                # even as a no-op, and ensure() runs per approval call: probe the catalog
+                # first so non-owner roles with DML grants work once the table is current.
                 cur.execute(
-                    f"""
+                    "SELECT to_regclass(%s) IS NOT NULL, to_regclass(%s) IS NOT NULL,"
+                    " EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass(%s)"
+                    " AND attname = 'source' AND NOT attisdropped)",
+                    (self._qual, f"{quote_ident(self.schema)}.{index}", self._qual),
+                )
+                has_table, has_index, has_source = cur.fetchone() or (False, False, False)
+                if not has_table:
+                    cur.execute(f"CREATE SCHEMA IF NOT EXISTS {quote_ident(self.schema)}")
+                    cur.execute(
+                        f"""
                     CREATE TABLE IF NOT EXISTS {self._qual} (
                         id TEXT PRIMARY KEY,
                         status TEXT NOT NULL,
@@ -104,15 +116,25 @@ class PostgresApprovalStore:
                         runner_ref TEXT,
                         released_at TIMESTAMPTZ,
                         released_by TEXT,
-                        released_from_claim JSONB
+                        released_from_claim JSONB,
+                        source TEXT
                     )
                     """
-                )
-                cur.execute(
-                    f"CREATE INDEX IF NOT EXISTS "
-                    f"{quote_ident(self.table + '_status_idx')} "
-                    f"ON {self._qual} (status)"
-                )
+                    )
+                elif not has_source:
+                    alter = f"ALTER TABLE {self._qual} ADD COLUMN IF NOT EXISTS source TEXT"
+                    try:
+                        cur.execute(alter)
+                    except Exception as exc:
+                        if getattr(exc, "sqlstate", None) != "42501":
+                            raise
+                        raise ApprovalError(
+                            "approval_store_upgrade_required",
+                            f"approval table {self._qual} needs the source column; "
+                            f"run once as the table owner: {alter}",
+                        ) from exc
+                if not has_index:
+                    cur.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {self._qual} (status)")
             conn.commit()
         self._ensured = True
 
@@ -137,6 +159,7 @@ class PostgresApprovalStore:
             "argv": list(argv or []),
             "plan_digest": row["plan_digest"],
             "approved_by": row["approved_by"],
+            "source": row.get("source") or "cli",
             "created_at": _ts(row["created_at"]),
             "expires_at": _ts(row["expires_at"]),
             "consumed_at": _ts(row.get("consumed_at")),
@@ -170,10 +193,10 @@ class PostgresApprovalStore:
                     cur.execute(
                         f"""
                         INSERT INTO {self._qual} (
-                            id, status, command, argv, plan_digest, approved_by,
+                            id, status, command, argv, plan_digest, approved_by, source,
                             created_at, expires_at, consumed_at
                         ) VALUES (
-                            %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s
+                            %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s
                         )
                         """,
                         (
@@ -183,6 +206,7 @@ class PostgresApprovalStore:
                             json.dumps(list(record["argv"])),
                             record["plan_digest"],
                             record["approved_by"],
+                            record.get("source") or "cli",
                             _parse_iso(str(record["created_at"])),
                             _parse_iso(str(record["expires_at"])),
                             None,

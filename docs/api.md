@@ -136,6 +136,10 @@ boundary.** The same shell that runs `det extract --approval` can also run
 - Claiming is atomic (`claim_approval`), so two concurrent runs cannot both
   write against one approval.
 
+Records carry an audit-only `source` (`cli` or `scout`; `create_approval(...,
+source="scout")`). Records written before the field existed read as `cli`; the
+Postgres store adds the nullable column on first use.
+
 **Bound-param lockstep:** mutating Typer flags live in
 `det.runtime.approval_bound.APPROVAL_BOUND_PARAMS` (CLI `_BOUND_PARAMS` is that
 map). Each flag must also be encoded by the matching `*_write_argv` builder in

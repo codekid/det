@@ -46,6 +46,9 @@ ENV_REQUIRE = "DET_REQUIRE_APPROVAL"
 ENV_APPROVED_BY = "DET_APPROVED_BY"
 ENV_TTL = "DET_APPROVAL_TTL_SEC"
 
+# Where the approval was recorded; audit only. Records without one are "cli".
+APPROVAL_SOURCES = ("cli", "scout")
+
 ApprovalStatus = Literal["unused", "claimed", "consumed", "expired"]
 
 # A resolved pipeline identity: provider.source, or a bare stem for flat configs.
@@ -194,12 +197,18 @@ def create_approval(
     ttl_sec: int | None = None,
     now: datetime | None = None,
     settings: Any | None = None,
+    source: str = "cli",
 ) -> dict[str, Any]:
     who = (approved_by or "").strip()
     if not who:
         raise ApprovalError(
             "approval_identity_required",
             f"--approved-by or {ENV_APPROVED_BY} is required",
+        )
+    if source not in APPROVAL_SOURCES:
+        raise ApprovalError(
+            "approval_source_invalid",
+            f"source must be one of {', '.join(APPROVAL_SOURCES)}, got {source!r}",
         )
     plan = make_plan(command, argv)
     stamp = now or utcnow()
@@ -212,6 +221,7 @@ def create_approval(
         "created_at": _iso(stamp),
         "expires_at": _iso(stamp + timedelta(seconds=ttl)),
         "approved_by": who,
+        "source": source,
         "command": plan.command,
         "argv": list(plan.argv),
         "plan_digest": plan.plan_digest,

@@ -46,6 +46,34 @@ def test_create_lands_under_ops_approvals(tmp_path: Path):
         assert loaded["id"] == rec["id"]
 
 
+def test_approval_source_recorded_and_legacy_defaults_to_cli(tmp_path: Path):
+    settings = _settings(tmp_path)
+    argv = prune_write_argv("example_api.events", "2026-08-01")
+    with use_settings(settings):
+        cli = create_approval(tmp_path, command="prune", argv=argv, approved_by="t", now=NOW)
+        scout = create_approval(
+            tmp_path, command="prune", argv=argv, approved_by="kade@scout", source="scout", now=NOW
+        )
+        legacy = tmp_path / "lake" / "approvals" / f"{cli['id']}.json"
+        rec = json.loads(legacy.read_text())
+        del rec["source"]
+        legacy.write_text(json.dumps(rec))
+
+        assert load_approval(tmp_path, cli["id"])["source"] == "cli"
+        claimed = claim_approval(tmp_path, "prune", argv, cli["id"], require=True, now=NOW)
+        assert claimed is not None and claimed["source"] == "cli"
+        assert release_approval(tmp_path, cli["id"], released_by="ops", now=NOW)["source"] == "cli"
+        assert "source" in json.loads(legacy.read_text())
+        assert describe_approval_record(tmp_path, scout["id"], now=NOW)["source"] == "scout"
+        listed = {r["id"]: r["source"] for r in open_approval_store(tmp_path).list(now=NOW)}
+        assert listed == {cli["id"]: "cli", scout["id"]: "scout"}
+        with pytest.raises(ApprovalError) as exc:
+            create_approval(
+                tmp_path, command="prune", argv=argv, approved_by="t", source="mcp", now=NOW
+            )
+        assert exc.value.code == "approval_source_invalid"
+
+
 def test_claim_sets_heartbeat_and_touch_updates(tmp_path: Path):
     settings = _settings(tmp_path)
     with use_settings(settings):
