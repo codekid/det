@@ -22,6 +22,7 @@ from det.runtime.lake import LakeRef, clear_memory_lakes, open_lake
 from det.runtime.lease import LeaseFencedError, LeaseHeldError, pipeline_lease
 from det.runtime.manifest import is_committed_raw_dir
 from det.runtime.meta import resolve_interval
+from det.runtime.naming import NamingCollisionError
 from det.runtime.receipts import (
     ReceiptDraft,
     attempt_window,
@@ -37,6 +38,7 @@ from det.runtime.runner import PipelineRunner
 from det.runtime.secrets import SecretNotSetError
 from det.sources.example_api.events import ExampleApiSource
 from det.sources.http import HttpError, HttpIntegrityError
+from det.sources.http_json import PageCapError
 
 
 @pytest.fixture(autouse=True)
@@ -128,6 +130,8 @@ def _put(
         (FileExistsError("exists"), "raw_exists"),
         (ValueError("yaml"), "config_invalid"),
         (RuntimeError("boom"), "unknown"),
+        (PageCapError("cap"), "plugin_error"),
+        (NamingCollisionError("dup"), "plugin_error"),
     ],
 )
 def test_classify_error_taxonomy(exc, code):

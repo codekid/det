@@ -31,9 +31,11 @@ from det.runtime.coerce import CoerceError
 from det.runtime.lake import LakeRef
 from det.runtime.lease import LeaseFencedError, LeaseHeldError, default_lock_owner
 from det.runtime.meta import to_interval_datetime, to_partition_value
+from det.runtime.naming import NamingCollisionError
 from det.runtime.receipt_types import ReceiptPayload
 from det.runtime.secrets import SecretError, SecretNotSetError
 from det.sources.http import HttpError, HttpIntegrityError
+from det.sources.http_json import PageCapError
 
 logger = get_logger(__name__)
 
@@ -113,6 +115,9 @@ def classify_error(exc: BaseException) -> tuple[str, str, str]:
     if isinstance(exc, DetPluginError) and isinstance(exc.__cause__, BaseException):
         probe = exc.__cause__
 
+    # Coded DetErrors from plugin/load code skip runner wrapping; keep their old class.
+    if isinstance(probe, (PageCapError, NamingCollisionError)):
+        return "plugin_error", error_class, message
     if isinstance(probe, HttpIntegrityError):
         return "integrity_error", error_class, message
     if isinstance(probe, HttpError):

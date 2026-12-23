@@ -21,8 +21,9 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ### Changed
 
-- A page-cap overrun during extract is now a `DetError` (`PageCapError`), so it
-  reaches callers unwrapped instead of as `DetPluginError`.
+- Page-cap overruns (`PageCapError`) and naming collisions (`NamingCollisionError`)
+  are now `DetError`s, so they reach callers unwrapped instead of as
+  `DetPluginError`. Run receipts still classify both as `plugin_error`.
 
 ## [0.15.0] - 2026-12-20
 
