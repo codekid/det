@@ -109,13 +109,21 @@ class PostgresApprovalStore:
                     )
                     """
                 )
-                # Tables created before the source column existed.
-                cur.execute(f"ALTER TABLE {self._qual} ADD COLUMN IF NOT EXISTS source TEXT")
+                # Tables created before the source column existed. Check first: ALTER takes
+                # ACCESS EXCLUSIVE and needs table ownership even when it is a no-op.
                 cur.execute(
-                    f"CREATE INDEX IF NOT EXISTS "
-                    f"{quote_ident(self.table + '_status_idx')} "
-                    f"ON {self._qual} (status)"
+                    "SELECT 1 FROM information_schema.columns"
+                    " WHERE table_schema = %s AND table_name = %s AND column_name = 'source'",
+                    (self.schema, self.table),
                 )
+                if cur.fetchone() is None:
+                    cur.execute(f"ALTER TABLE {self._qual} ADD COLUMN IF NOT EXISTS source TEXT")
+                index = quote_ident(self.table + "_status_idx")
+                # Same for CREATE INDEX (SHARE lock + ownership); skip when present.
+                cur.execute("SELECT to_regclass(%s)", (f"{quote_ident(self.schema)}.{index}",))
+                row = cur.fetchone()
+                if row is None or row[0] is None:
+                    cur.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {self._qual} (status)")
             conn.commit()
         self._ensured = True
 

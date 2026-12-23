@@ -60,6 +60,10 @@ def test_approval_source_recorded_and_legacy_defaults_to_cli(tmp_path: Path):
         legacy.write_text(json.dumps(rec))
 
         assert load_approval(tmp_path, cli["id"])["source"] == "cli"
+        claimed = claim_approval(tmp_path, "prune", argv, cli["id"], require=True, now=NOW)
+        assert claimed is not None and claimed["source"] == "cli"
+        assert release_approval(tmp_path, cli["id"], released_by="ops", now=NOW)["source"] == "cli"
+        assert "source" in json.loads(legacy.read_text())
         assert describe_approval_record(tmp_path, scout["id"], now=NOW)["source"] == "scout"
         listed = {r["id"]: r["source"] for r in open_approval_store(tmp_path).list(now=NOW)}
         assert listed == {cli["id"]: "cli", scout["id"]: "scout"}

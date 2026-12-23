@@ -66,6 +66,7 @@ class LakeApprovalStore:
             raise ApprovalError(
                 "approval_not_found", f"no approval file for {approval_id}"
             ) from exc
+        rec.setdefault("source", "cli")
         return rec, version
 
     def create(self, record: dict[str, Any]) -> dict[str, Any]:
@@ -81,7 +82,6 @@ class LakeApprovalStore:
 
     def load(self, approval_id: str) -> dict[str, Any]:
         rec, _version = self._load_versioned(approval_id)
-        rec.setdefault("source", "cli")
         return rec
 
     def list(

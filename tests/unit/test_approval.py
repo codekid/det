@@ -270,9 +270,11 @@ def test_cli_approve_show_consume_round_trip(tmp_path: Path, monkeypatch):
     shown = _invoke(["approval-show", approval_id, "--project-root", str(tmp_path)])
     assert shown.exit_code == 0, shown.output
     assert json.loads(shown.stdout)["status"] == "unused"
+    assert rec["source"] == json.loads(shown.stdout)["source"] == "cli"
     listed = _invoke(["list-approvals", "--project-root", str(tmp_path)])
     assert listed.exit_code == 0, listed.output
     assert json.loads(listed.stdout)["approvals"][0]["id"] == approval_id
+    assert json.loads(listed.stdout)["approvals"][0]["source"] == "cli"
 
     monkeypatch.setenv("DET_REQUIRE_APPROVAL", "1")
     applied = _invoke(

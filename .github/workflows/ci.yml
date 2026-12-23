@@ -39,6 +39,8 @@ jobs:
       # MCP full-partition migrate dry-run gate; CI only runs det check (no MCP writes).
       DET_ALLOW_FULL_VALIDATE: "1"
       DET_POSTGRES_DSN: postgresql://det:det@localhost:5432/det
+      # Live Postgres approval store tests; backend stays lake unless a test opts in.
+      DET_APPROVAL_PG_DSN: postgresql://det:det@localhost:5432/det
       DET_LAKE_MODE: local
       DET_LAKE_PATH: ${{ github.workspace }}/data/lake
       DET_ANALYTICS_DUCKDB: ${{ github.workspace }}/data/analytics.duckdb

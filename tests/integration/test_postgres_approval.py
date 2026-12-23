@@ -86,3 +86,42 @@ def test_postgres_source_column_added_and_defaulted(tmp_path, monkeypatch):
         )
         assert load_approval(tmp_path, rec["id"])["source"] == "scout"
         assert load_approval(tmp_path, "apr_legacy")["source"] == "cli"
+    with psycopg.connect(_DSN) as conn:
+        conn.execute(f"DROP TABLE {schema}.{table}")
+
+
+def test_postgres_store_usable_by_non_owner_role(tmp_path, monkeypatch):
+    psycopg = pytest.importorskip("psycopg")
+    make_conninfo = pytest.importorskip("psycopg.conninfo").make_conninfo
+
+    schema, table, role = "det_approval_test", "approvals_owned", "det_approval_app"
+    with psycopg.connect(_DSN, autocommit=True) as conn:
+        db = conn.info.dbname
+        conn.execute(f"DROP TABLE IF EXISTS {schema}.{table}")
+        if conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone():
+            conn.execute(f"DROP OWNED BY {role}")
+            conn.execute(f"DROP ROLE {role}")
+        conn.execute(f"CREATE ROLE {role} LOGIN PASSWORD 'app'")
+        conn.execute(f"GRANT CREATE ON DATABASE {db} TO {role}")
+        conn.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+        conn.execute(f"GRANT USAGE, CREATE ON SCHEMA {schema} TO {role}")
+    # Owner (DSN user) creates the current-shape table; the app role only gets DML.
+    monkeypatch.setenv("DET_APPROVAL_BACKEND", "postgres")
+    monkeypatch.setenv("DET_APPROVAL_PG_SCHEMA", schema)
+    monkeypatch.setenv("DET_APPROVAL_PG_TABLE", table)
+    argv = prune_write_argv("example_api.events", "2026-08-01")
+    try:
+        monkeypatch.setenv("DET_APPROVAL_PG_DSN", _DSN)
+        with use_settings(DetSettings.from_env(project_root=tmp_path)):
+            create_approval(tmp_path, command="prune", argv=argv, approved_by="owner")
+        with psycopg.connect(_DSN, autocommit=True) as conn:
+            conn.execute(f"GRANT SELECT, INSERT, UPDATE ON {schema}.{table} TO {role}")
+        monkeypatch.setenv("DET_APPROVAL_PG_DSN", make_conninfo(_DSN, user=role, password="app"))
+        with use_settings(DetSettings.from_env(project_root=tmp_path)):
+            rec = create_approval(tmp_path, command="prune", argv=argv, approved_by="app")
+            assert load_approval(tmp_path, rec["id"])["source"] == "cli"
+    finally:
+        with psycopg.connect(_DSN, autocommit=True) as conn:
+            conn.execute(f"DROP TABLE IF EXISTS {schema}.{table}")
+            conn.execute(f"DROP OWNED BY {role}")
+            conn.execute(f"DROP ROLE {role}")
