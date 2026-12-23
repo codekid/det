@@ -32,7 +32,7 @@ from det.sources.http_json import (
     source_bearer_token,
     write_json_page,
 )
-from det.sources.replay import RecordingSession, ReplaySession, active_fixtures
+from det.sources.replay import RecordingSession, ReplaySession, active_fixtures, staging_dir
 
 logger = get_logger(__name__)
 
@@ -210,7 +210,7 @@ class RestApiSource:
 
                 session = RecordingSession(
                     Client(raise_for_status=False).session,
-                    fixtures.root,
+                    staging_dir(fixtures.root),
                     token=token,
                     record_path=record_path,
                     mask_record=fixtures.mask_record,

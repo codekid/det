@@ -29,9 +29,11 @@ from det.sources.replay import (
     FixtureError,
     RecordingSession,
     ReplayMissError,
+    ReplaySession,
     RestFixtures,
     record_masker,
     rest_fixtures,
+    staging_dir,
 )
 from det.sources.rest import RestApiSource
 
@@ -63,7 +65,8 @@ class _Handler(BaseHTTPRequestHandler):
             port = self.server.server_address[1]
             self.send_header("Link", f'<http://localhost:{port}/v1/items?page=2>; rel="next"')
         self.end_headers()
-        self.wfile.write(json.dumps({"data": {"items": rows}, "total": 3}).encode())
+        meta = {"owner": "ops@example.com", "cursor": "c-2026-01-01"}
+        self.wfile.write(json.dumps({"data": {"items": rows}, "total": 3, "meta": meta}).encode())
 
     def log_message(self, *args: Any) -> None:
         return
@@ -125,6 +128,8 @@ def test_record_then_replay_offline_masks_records_and_keeps_pagination(
     assert "set-cookie" not in {k.lower() for k in first["headers"]}
     body = json.loads((fx_root / "001.json").read_text())
     assert body["total"] == 3
+    # Envelope kept for pagination, but PII-looking strings in it are redacted.
+    assert body["meta"] == {"owner": "[redacted:suspected]", "cursor": "c-2026-01-01"}
     assert body["data"]["items"][0] == {
         "id": 1,
         "Name": "[redacted:direct]",
@@ -237,8 +242,13 @@ def test_cli_extract_records_then_replays_and_stamps_the_manifest(
     replayed = _invoke([*base, "--replay", "fixtures"])
     assert replayed.exit_code == 0, replayed.output
     manifests = sorted(tmp_path.rglob("meta/manifest.json"))
-    stamps = [json.loads(m.read_text()).get("rest_fixtures", {}).get("mode") for m in manifests]
-    assert sorted(stamps) == ["record", "replay"]
+    stamps = sorted(
+        (f["mode"], f["dir"])
+        for m in manifests
+        if (f := json.loads(m.read_text()).get("rest_fixtures"))
+    )
+    # Project-relative, so the raw manifest carries no local home path.
+    assert stamps == [("record", "fixtures/acme.items"), ("replay", "fixtures/acme.items")]
 
     both = _invoke([*base, "--record", "a", "--replay", "b"])
     assert both.exit_code != 0 and "cannot be combined" in both.output
@@ -260,3 +270,97 @@ def test_runner_refuses_fixtures_for_a_non_rest_source(tmp_path: Path) -> None:
     assert error_code(exc.value) == "replay_unsupported"
     with pytest.raises(ValueError, match="cannot be combined"):
         settings.with_overrides(rest_record_dir="other")
+
+
+def test_failed_rerecord_keeps_the_previous_fixtures(server: HTTPServer, tmp_path: Path) -> None:
+    fx_root = tmp_path / "fx"
+    _extract(_config(_url(server)), tmp_path / "live", RestFixtures("record", fx_root))
+    before = {p.name: p.read_text() for p in fx_root.iterdir()}
+    broken = _config(_url(server), path="/v1/missing")
+    with pytest.raises(Exception):  # noqa: B017, PT011
+        _extract(broken, tmp_path / "again", RestFixtures("record", fx_root))
+    assert {p.name: p.read_text() for p in fx_root.iterdir()} == before
+    assert not staging_dir(fx_root).exists()
+
+
+@pytest.mark.parametrize(
+    ("entry", "why"),
+    [
+        ({"request": "GET https://x/", "status": 200, "body": "../secrets.json"}, "body must"),
+        ({"request": "GET https://x/", "status": 200, "body": "/etc/passwd"}, "body must"),
+        ({"request": "GET https://x/", "status": "200"}, "status must"),
+        ({"status": 200}, "missing request"),
+        ({"request": "GET https://x/", "status": 200, "headers": []}, "headers must"),
+    ],
+)
+def test_replay_rejects_unsafe_or_malformed_fixtures(tmp_path: Path, entry, why) -> None:
+    (tmp_path / "secrets.json").write_text('{"leak": true}')
+    fx_root = tmp_path / "fx"
+    fx_root.mkdir()
+    (fx_root / INDEX).write_text(json.dumps({"format": 1, "responses": [entry]}))
+    with pytest.raises(FixtureError, match=why) as exc:
+        ReplaySession(fx_root)
+    assert error_code(exc.value) == "fixture_invalid"
+
+
+def _recorded_project(server: HTTPServer, root: Path) -> list[str]:
+    init_source(
+        name="acme.items",
+        project_root=root,
+        rest=rest_overrides(
+            base_url=_url(server),
+            path="/v1/items",
+            auth_env=None,
+            record_path="data.items",
+            paginator="header_link",
+        ),
+        tier="public",
+        skip_dbt=True,
+        destination_type="filesystem",
+    )
+    clear_registries()
+    base = ["-p", "acme.items", "-s", "2026-01-01", "--project-root", str(root)]
+    assert _invoke(["extract", *base, "--record", "fixtures"]).exit_code == 0
+    server.shutdown()
+    return base
+
+
+def test_onboard_and_run_replay_offline(server: HTTPServer, tmp_path: Path, monkeypatch) -> None:
+    from det.runtime.dbt_runner import DbtRunResult  # noqa: PLC0415
+
+    base = _recorded_project(server, tmp_path)
+    monkeypatch.setattr(
+        "det.scaffold.onboard.run_dbt",
+        lambda **kw: DbtRunResult(
+            command=["dbt", "build"], returncode=0, project_dir=kw["project_root"], select=()
+        ),
+    )
+    onboard = _invoke(["onboard", *base, "--replay", "fixtures"])
+    assert onboard.exit_code == 0, onboard.output
+    assert "[3/5] load: 3 row(s)" in onboard.output
+    run = _invoke(["run", *base, "--replay", "fixtures"])
+    assert run.exit_code == 0, run.output
+    assert "rows=3" in run.output
+
+
+def test_replay_under_a_required_approval(server: HTTPServer, tmp_path: Path, monkeypatch) -> None:
+    from det.cli.common import _approval_lake_kwargs, _settings  # noqa: PLC0415
+    from det.runtime.approval import create_approval  # noqa: PLC0415
+
+    base = _recorded_project(server, tmp_path)
+    lake = _approval_lake_kwargs(_settings(tmp_path))
+    argv = extract_write_argv(
+        "acme.items", "2026-01-01T00:00:00+00:00", "2026-01-02T00:00:00+00:00", **lake
+    )
+    live_ok = create_approval(tmp_path, command="extract", argv=argv, approved_by="t")
+    replay_ok = create_approval(
+        tmp_path,
+        command="extract",
+        argv=[*argv, "--replay", "fixtures"],
+        approved_by="t",
+    )
+    monkeypatch.setenv("DET_REQUIRE_APPROVAL", "1")
+    wrong = _invoke(["extract", *base, "--replay", "fixtures", "--approval", live_ok["id"]])
+    assert wrong.exit_code != 0
+    ok = _invoke(["extract", *base, "--replay", "fixtures", "--approval", replay_ok["id"]])
+    assert ok.exit_code == 0, ok.output

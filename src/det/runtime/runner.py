@@ -301,9 +301,10 @@ class PipelineRunner:
                             },
                         )
                         if fixtures is not None:
+                            base = self.settings.rest_record_dir or self.settings.rest_replay_dir
                             manifest_payload["rest_fixtures"] = {
                                 "mode": fixtures.mode,
-                                "dir": str(fixtures.root),
+                                "dir": Path(str(base), config.name).as_posix(),
                             }
                         assert_lease_held(lease, store=None if lease is None else lease.store)
                         write_manifest(raw_dir, manifest_payload)

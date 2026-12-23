@@ -70,14 +70,23 @@ JSON body per page) while the extract runs normally. Before anything is written:
 - cookies, auth headers, and transfer/encoding headers are dropped, and a non-JSON
   body is not kept (`body_dropped`).
 
-The envelope around the records (cursors, totals, `Link`) is kept so pagination
-replays. Masking uses the schema as it is at record time, so an `onboard --record`
-against a placeholder schema only gets the pattern scan; re-record once the schema
-is tagged. Review fixtures before committing or sharing them.
+The envelope around the records (cursors, totals, `Link`) keeps its structure so
+pagination replays; only its string values matching a personal-data pattern are
+redacted. Request URLs are not masked (replay matches on them), so a query
+parameter carrying personal data is saved as-is. Masking uses the schema as it is
+at record time, so an `onboard --record` against a placeholder schema only gets the
+pattern scan; re-record once the schema is tagged. Review fixtures before
+committing or sharing them.
+
+A recording is written to `DIR/<pipeline>.recording/` and only replaces the
+previous fixtures when the extract succeeds, so a failed re-record keeps the old set.
 
 `--replay` serves the saved responses back by request (method + URL, query order
 ignored) and never opens a connection. A request with no recording fails with
-`replay_miss`; changing the interval, params, or paginator means re-recording. Both
-flags are bound into approvals and stamped on the raw manifest as `rest_fixtures`.
+`replay_miss`; changing the interval, params, or paginator means re-recording.
+Fixtures are treated as untrusted: an index entry with a malformed status or
+headers, or a body that is not a `NNN.json` name beside `index.json`, fails with
+`fixture_invalid`. Both flags are bound into approvals and stamped on the raw
+manifest as `rest_fixtures` (`mode`, and `dir` as passed, e.g. `fixtures/acme.orders`).
 There is deliberately no environment variable, so scheduled runs can't pick replay
 up from their environment.

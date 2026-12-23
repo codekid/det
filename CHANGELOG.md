@@ -14,7 +14,8 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 - `det extract` / `det run` / `det onboard` `--record DIR` / `--replay DIR`: save
   masked `RestApiSource` responses (credential scrubbed, PII-tagged and
-  pattern-matched record values redacted, envelope kept for pagination) and extract
+  pattern-matched record values redacted, envelope structure kept for pagination with
+  its PII-looking strings redacted; a failed re-record keeps the previous set) and extract
   from them later with no network or credential. Flags only (no env var), bound
   into approvals; the raw manifest records `rest_fixtures`. New error codes
   `replay_miss`, `fixture_invalid`, `replay_unsupported`. See

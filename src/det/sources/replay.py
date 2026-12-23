@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import urllib.parse
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterator
@@ -81,11 +82,42 @@ class RestFixtures:
 _ACTIVE: ContextVar[RestFixtures | None] = ContextVar("det_rest_fixtures", default=None)
 
 
+def staging_dir(root: Path) -> Path:
+    """Where a recording is written until the extract succeeds."""
+    return root.with_name(root.name + ".recording")
+
+
+def _clear(root: Path) -> None:
+    for old in root.iterdir():
+        if old.name == INDEX or _BODY_FILE.match(old.name):
+            old.unlink()
+
+
+def _commit(root: Path) -> None:
+    staging = staging_dir(root)
+    if not staging.is_dir():
+        return
+    root.mkdir(parents=True, exist_ok=True)
+    _clear(root)
+    for item in staging.iterdir():
+        item.replace(root / item.name)
+    staging.rmdir()
+
+
 @contextmanager
 def rest_fixtures(fixtures: RestFixtures | None) -> Iterator[None]:
+    """Activate *fixtures*; a recording replaces the old one only if the block succeeds."""
     token = _ACTIVE.set(fixtures)
+    recording = fixtures.root if fixtures is not None and fixtures.mode == "record" else None
     try:
         yield
+    except BaseException:
+        if recording is not None:
+            shutil.rmtree(staging_dir(recording), ignore_errors=True)
+        raise
+    else:
+        if recording is not None:
+            _commit(recording)
     finally:
         _ACTIVE.reset(token)
 
@@ -136,6 +168,17 @@ def request_key(method: str, url: str, token: str | None = None) -> str:
     return f"{method.upper()} {urllib.parse.urlunsplit(parts._replace(query=query))}"
 
 
+def _scan(value: Any) -> Any:
+    """Envelope: keep structure (cursors, totals, links) but redact PII-looking strings."""
+    if isinstance(value, dict):
+        return {k: _scan(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_scan(v) for v in value]
+    if isinstance(value, str) and value_pattern(value):
+        return f"[redacted:{SUSPECTED}]"
+    return value
+
+
 def _mask_body(body: Any, record_path: str | None, mask_record: Callable[[Any], Any]) -> Any:
     def mask_records(node: Any) -> Any:
         if isinstance(node, list):
@@ -150,8 +193,10 @@ def _mask_body(body: Any, record_path: str | None, mask_record: Callable[[Any], 
         if depth == len(keys):
             return mask_records(node)
         if isinstance(node, dict):
-            return {k: walk(v, depth + 1) if k == keys[depth] else v for k, v in node.items()}
-        return node
+            return {
+                k: walk(v, depth + 1) if k == keys[depth] else _scan(v) for k, v in node.items()
+            }
+        return _scan(node)
 
     return walk(body, 0)
 
@@ -175,9 +220,7 @@ class RecordingSession:
         self._mask_record = mask_record
         self._entries: list[dict[str, Any]] = []
         root.mkdir(parents=True, exist_ok=True)
-        for old in root.iterdir():
-            if old.name == INDEX or _BODY_FILE.match(old.name):
-                old.unlink()
+        _clear(root)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -193,7 +236,7 @@ class RecordingSession:
             "request": request_key(request.method or "GET", request.url, self._token),
             "status": response.status_code,
             "headers": {
-                k: _scrub(v, self._token)
+                k: _scan(_scrub(v, self._token))
                 for k, v in response.headers.items()
                 if k.lower() not in _DROP_HEADERS
             },
@@ -214,6 +257,29 @@ class RecordingSession:
         self._entries.append(entry)
         index = {"format": FIXTURE_FORMAT, "responses": self._entries}
         (self._root / INDEX).write_text(json.dumps(index, indent=2) + "\n")
+
+
+def _check_entry(entry: Any, index_path: Path, n: int) -> dict[str, Any]:
+    """Shape-check one index entry; fixtures may come from someone else."""
+
+    def bad(why: str) -> FixtureError:
+        return FixtureError(
+            f"{index_path} response {n}: {why}; re-record",
+            details={"path": str(index_path), "response": n},
+        )
+
+    if not isinstance(entry, dict) or not isinstance(entry.get("request"), str):
+        raise bad("missing request")
+    status = entry.get("status")
+    if isinstance(status, bool) or not isinstance(status, int):
+        raise bad("status must be an integer")
+    if not isinstance(entry.get("headers", {}), dict):
+        raise bad("headers must be an object")
+    body = entry.get("body")
+    # Only NNN.json beside index.json: never a path that escapes the fixture folder.
+    if body is not None and (not isinstance(body, str) or not _BODY_FILE.match(body)):
+        raise bad(f"body must be a NNN.json file name, got {body!r}")
+    return entry
 
 
 class ReplaySession(requests.Session):
@@ -238,8 +304,8 @@ class ReplaySession(requests.Session):
             )
         self._root = root
         self._queue: dict[str, deque[dict[str, Any]]] = defaultdict(deque)
-        for entry in index.get("responses") or []:
-            self._queue[str(entry["request"])].append(entry)
+        for n, entry in enumerate(index.get("responses") or [], start=1):
+            self._queue[_check_entry(entry, index_path, n)["request"]].append(entry)
 
     def send(self, request: Any, **kwargs: Any) -> requests.Response:  # noqa: ARG002
         key = request_key(request.method or "GET", request.url)
