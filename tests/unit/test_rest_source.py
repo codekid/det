@@ -432,6 +432,107 @@ def test_run_onboard_reports_each_step_and_codes_failures(
     assert (load_failed.value.step, error_code(load_failed.value)) == ("load", "naming_collision")
 
 
+def _onboard_kw(root: Path, day: int) -> dict[str, Any]:
+    from det.runtime.settings import DetSettings  # noqa: PLC0415
+
+    return {
+        "project_root": root,
+        "settings": DetSettings.from_env(project_root=root),
+        "interval_start": f"2026-01-{day:02d}",
+        "interval_end": f"2026-01-{day + 1:02d}",
+    }
+
+
+def test_run_onboard_failed_step_gets_no_callback_and_chain_codes(
+    tmp_path: Path, api: str, monkeypatch
+) -> None:
+    import sys  # noqa: PLC0415
+
+    from det.errors import error_code  # noqa: PLC0415
+    from det.runtime.dbt_runner import DbtNotInstalledError  # noqa: PLC0415
+    from det.scaffold.onboard import OnboardStepError, run_onboard  # noqa: PLC0415
+
+    _fresh_rest_pipeline(tmp_path, api)
+    pipeline = tmp_path / "configs/pipelines/acme/items.yaml"
+
+    def fails(day: int) -> tuple[OnboardStepError, list[str]]:
+        seen: list[str] = []
+        with pytest.raises(OnboardStepError) as info:
+            run_onboard(
+                pipeline, on_step=lambda _n, _t, s, _d: seen.append(s), **_onboard_kw(tmp_path, day)
+            )
+        return info.value, seen
+
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, "det.mcp.generate", None)
+        err, seen = fails(1)
+    assert (err.step, error_code(err), seen) == ("schema", "missing_extra", ["extract"])
+
+    with monkeypatch.context() as m:
+        m.setattr("det.scaffold.onboard.records_from_run", lambda *_a, **_k: [])
+        err, _ = fails(2)
+    assert (err.step, error_code(err)) == ("schema", "empty_response")
+
+    def not_installed(**_k: Any) -> None:
+        raise DbtNotInstalledError("dbt missing")
+
+    monkeypatch.setattr("det.scaffold.onboard.run_dbt", not_installed)
+    err, seen = fails(3)
+    assert (err.step, error_code(err)) == ("dbt build", "dbt_not_installed")
+    assert seen == ["extract", "schema", "load", "scaffold-dbt"]
+
+
+def test_run_onboard_survives_a_failing_progress_callback(
+    tmp_path: Path, api: str, monkeypatch
+) -> None:
+    from det.scaffold.onboard import run_onboard  # noqa: PLC0415
+
+    _fresh_rest_pipeline(tmp_path, api)
+    monkeypatch.setattr("det.scaffold.onboard.run_dbt", _fake_dbt(0))
+
+    def broken(*_a: Any) -> None:
+        raise BrokenPipeError("client went away")
+
+    result = run_onboard(
+        tmp_path / "configs/pipelines/acme/items.yaml",
+        on_step=broken,
+        **_onboard_kw(tmp_path, 1),
+    )
+    assert result.load.rows == 3
+
+
+def test_onboard_step_error_pickles() -> None:
+    import pickle  # noqa: PLC0415
+
+    from det.errors import error_code  # noqa: PLC0415
+    from det.scaffold.onboard import OnboardStepError  # noqa: PLC0415
+
+    err = OnboardStepError("load", "boom", code="dbt_failed", details={"returncode": 2})
+    clone = pickle.loads(pickle.dumps(err))  # noqa: S301 - round-trip of our own object
+    assert (clone.step, str(clone), error_code(clone), clone.details) == (
+        "load",
+        "boom",
+        "dbt_failed",
+        {"returncode": 2},
+    )
+
+
+def test_cli_onboard_reports_failures_outside_the_steps(
+    tmp_path: Path, api: str, monkeypatch
+) -> None:
+    _fresh_rest_pipeline(tmp_path, api)
+
+    def bookkeeping(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("approval store unavailable")
+
+    monkeypatch.setattr("det.cli.onboard_cmd._claimed_approval_work", bookkeeping)
+    out = _invoke(
+        ["onboard", "-p", "acme.items", "-s", "2026-01-01", "--project-root", str(tmp_path)]
+    )
+    assert out.exit_code == 1
+    assert "FAILED RuntimeError: approval store unavailable" in out.output
+
+
 def test_cli_onboard_regenerates_models_rendered_from_the_stub(
     tmp_path: Path, api: str, monkeypatch
 ) -> None:

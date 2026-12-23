@@ -220,8 +220,10 @@ failure still reports it. HTTP 401/403 map to `auth_rejected` and 429 to
 | `dbt_not_installed` / `dbt_failed` | `OnboardStepError` — the onboarding dbt build step |
 
 `det.scaffold.onboard.run_onboard(...)` runs the `det onboard` chain as a function
-(callers own approval gating). `on_step(n, total, name, detail)` fires after each
-step; a failure raises `OnboardStepError` with `.step` and the original exception
+(callers own approval gating). Lake writes follow the `settings` passed in; the dbt
+target and analytics database still come from the process environment.
+`on_step(n, total, name, detail)` fires after each step (its errors are logged,
+never fatal); a failure raises `OnboardStepError` with `.step` and the original exception
 as `__cause__`, so `error_code` still reports e.g. `naming_collision`.
 
 MCP `preview_failed` (`onboard_dry_run`) and `request_failed`

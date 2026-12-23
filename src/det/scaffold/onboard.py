@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from det.errors import DetError
+from det.logging import get_logger
 from det.plugins import load_plugins
 from det.runtime.config import PipelineConfig, load_pipeline_config, resolve_path
 from det.runtime.dbt_runner import DbtNotInstalledError, analytics_exclude, run_dbt
@@ -32,6 +33,8 @@ from det.sources.http_json import stop_at_page_cap
 from det.sources.rest import RestApiSource
 from det.validation.jsonschema_validator import load_json_schema
 from det.validation.pii import PII_KEY, iter_props, suggest_pii
+
+logger = get_logger(__name__)
 
 PiiMode = Literal["none", "suggested"]
 PII_MODES: tuple[PiiMode, ...] = ("none", "suggested")
@@ -168,6 +171,9 @@ class OnboardStepError(DetError):
         super().__init__(message, code=code, details=details)
         self.step = step
 
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (type(self), (self.step, *self.args), self.__dict__)
+
 
 @dataclass(frozen=True)
 class OnboardResult:
@@ -237,17 +243,24 @@ def run_onboard(
     """Run extract → schema → load → scaffold-dbt → dbt build for one pipeline.
 
     Writes go where *settings* point (lake roots) and to *project_root* (schema,
-    dbt models). Callers own approval gating: ``det onboard`` claims and consumes
-    its approval around this call. Raises ``OnboardStepError`` at the first
-    failing step, with the original exception as ``__cause__``.
+    dbt models). The dbt target and analytics database still come from the
+    process environment (``DET_DBT_TARGET``, ``DET_ANALYTICS_DUCKDB``, …).
+    Callers own approval gating: ``det onboard`` claims and consumes its approval
+    around this call. Raises ``OnboardStepError`` at the first failing step, with
+    the original exception as ``__cause__``. ``on_step`` errors are logged and
+    never fail the run.
     """
     root = project_root
     total = len(ONBOARD_STEPS)
     step = ONBOARD_STEPS[0]
 
     def done(detail: str) -> None:
-        if on_step is not None:
+        if on_step is None:
+            return
+        try:
             on_step(ONBOARD_STEPS.index(step) + 1, total, step, detail)
+        except Exception as exc:  # noqa: BLE001 - progress must never fail a landed step
+            logger.warning("onboard progress callback failed", step=step, error=repr(exc))
 
     try:
         runner = PipelineRunner(settings=settings)
