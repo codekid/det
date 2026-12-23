@@ -64,7 +64,8 @@ det extract -p acme.orders -s 2026-01-01 --replay fixtures   # offline; no secre
 JSON body per page, in a `gen-*` folder named by `CURRENT`) while the extract runs
 normally. Before anything is written:
 
-- the credential is replaced with `[redacted:secret]` in URLs, headers, and bodies;
+- the credential is replaced with `[redacted:secret]` in URLs, headers, and bodies,
+  including URL-encoded spellings in either letter case (`%2B` or `%2b`);
 - records at `record_path` have schema `x-det-pii` paths redacted and string values
   matching a personal-data pattern (email, phone, card, IPv4) replaced with
   `[redacted:suspected]` — numbers keep their type;
@@ -83,8 +84,11 @@ committing or sharing them.
 
 A recording is staged in `DIR/<pipeline>/.staging-*/` and becomes the live
 generation (an atomic `CURRENT` swap) only after the raw manifest is published, so a
-failed or concurrent re-record never leaves a mixed set. Superseded generations are
-pruned once they are an hour old. A replay loads one generation in full at start.
+failed or concurrent re-record never leaves a mixed set. Commits take an exclusive
+lock on `DIR/<pipeline>/.lock` and keep the new and the previous generation; a replay
+loads one generation in full under a shared lock, so it never sees a deletion.
+Staging folders are only removed by their own run; one left by a crashed process
+is safe to delete once no recording is running.
 
 Replayed raw runs are stamped in their manifest, and `det load` without
 `--extract-run-datetime` skips them so test data is never picked as "latest"

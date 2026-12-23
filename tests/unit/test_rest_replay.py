@@ -474,3 +474,63 @@ def test_pii_suggestions_keep_tags_from_masked_samples() -> None:
         "direct",
         "redacted",
     )
+
+
+def test_lowercase_escaped_credentials_are_scrubbed_and_still_replay(tmp_path: Path) -> None:
+    token = "example+token/value"  # noqa: S105
+    link = "https://x/v1?page=2&token=example%2btoken%2fValue"
+
+    class _Inner:
+        def send(self, request: Any, **_kw: Any) -> requests.Response:
+            resp = requests.Response()
+            resp.status_code = 200
+            resp.headers = requests.structures.CaseInsensitiveDict({"Link": f"<{link}>"})
+            resp._content = json.dumps({"items": [], "next": link}).encode()  # noqa: SLF001
+            return resp
+
+    session = RecordingSession(
+        _Inner(), tmp_path, token=token, record_path="items", mask_record=lambda r: r
+    )
+    session.send(requests.Request("GET", "https://x/v1?token=example%2Btoken%2Fvalue").prepare())
+    written = "".join(p.read_text() for p in tmp_path.iterdir()).lower()
+    assert "example" not in written
+    recorded_link = json.loads((tmp_path / "001.json").read_text())["next"]
+    assert request_key("GET", link, token) == request_key("GET", recorded_link)
+
+
+def test_commit_spares_running_recordings_and_waits_for_replay_loads(tmp_path: Path) -> None:
+    import os  # noqa: PLC0415
+
+    from det.sources.replay import _root_lock  # noqa: PLC0415
+
+    root = tmp_path / "fx"
+
+    def record_one() -> RestFixtures:
+        fx = recording(root)
+        assert fx.staging is not None
+        fx.staging.mkdir(parents=True)
+        (fx.staging / INDEX).write_text(json.dumps({"format": 1, "responses": []}))
+        return fx
+
+    first, second = record_one(), record_one()
+    commit_recording(first)
+    oldest = current_generation(root)
+    slow = record_one()
+    os.utime(slow.staging, (0, 0))  # idle for hours, still running
+    commit_recording(second)
+    previous = current_generation(root)
+
+    third = record_one()
+    with _root_lock(root, shared=True):
+        worker = threading.Thread(target=commit_recording, args=(third,))
+        worker.start()
+        worker.join(0.3)
+        assert worker.is_alive()  # blocked while a replay is loading
+        assert current_generation(root) == previous
+    worker.join(5)
+    gens = sorted(p.name for p in root.glob("gen-*"))
+    assert current_generation(root).name in gens and previous.name in gens
+    assert oldest.name not in gens
+    assert slow.staging is not None and slow.staging.is_dir()
+    commit_recording(slow)
+    assert current_generation(root).name.startswith("gen-")

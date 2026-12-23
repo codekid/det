@@ -15,6 +15,8 @@ leaves a half-written set behind. Recordings stage in a ``.staging-*`` folder.
 
 from __future__ import annotations
 
+import fcntl
+import functools
 import json
 import os
 import re
@@ -45,9 +47,7 @@ SECRET_MARK = "[redacted:secret]"  # noqa: S105
 SUSPECTED_MARK = f"[redacted:{SUSPECTED}]"
 _BODY_FILE = re.compile(r"^\d{3,}\.json$")
 _GENERATION = re.compile(r"^gen-[0-9A-Za-z-]+$")
-# shortcut: superseded generations are pruned only once this old, so a concurrent
-# recorder or reader never loses the set it is using; tighten with a lock if needed.
-_PRUNE_AFTER_SEC = 3600
+_LOCK = ".lock"
 # Bodies are stored decoded, so transfer/encoding headers would lie on replay.
 _DROP_HEADERS = frozenset(
     {
@@ -135,22 +135,49 @@ def current_generation(root: Path) -> Path:
     return gen
 
 
+@contextmanager
+def _root_lock(root: Path, *, shared: bool) -> Iterator[None]:
+    """flock on ``root/.lock``: commits are exclusive, replay loads are shared."""
+    try:
+        fd = os.open(str(root / _LOCK), os.O_CREAT | os.O_RDWR, 0o644)
+    except OSError:
+        if not shared:
+            raise
+        # Read-only fixtures (e.g. a checkout) cannot be committed to either.
+        yield
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
 def commit_recording(fixtures: RestFixtures | None) -> None:
-    """Publish a finished recording as the live generation (no-op otherwise)."""
+    """Publish a finished recording as the live generation (no-op otherwise).
+
+    Keeps the new generation and the one it replaced; older ones are deleted. A
+    replay holds the shared lock while it loads, so it never sees a deletion.
+    Staging folders are never pruned here: one may belong to a running recording.
+    """
     if fixtures is None or fixtures.staging is None or not fixtures.staging.is_dir():
         return
     root = fixtures.root
     stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
     gen = root / f"gen-{stamp}-{uuid.uuid4().hex[:8]}"
-    fixtures.staging.rename(gen)
-    tmp = root / f".{CURRENT}.{uuid.uuid4().hex}"
-    tmp.write_text(gen.name + "\n", encoding="utf-8")
-    os.replace(tmp, root / CURRENT)
-    cutoff = time.time() - _PRUNE_AFTER_SEC
-    for old in root.iterdir():
-        stale = _GENERATION.match(old.name) or old.name.startswith(".staging-")
-        if stale and old != gen and old.is_dir() and old.stat().st_mtime < cutoff:
-            shutil.rmtree(old, ignore_errors=True)
+    with _root_lock(root, shared=False):
+        try:
+            previous = current_generation(root)
+        except FixtureError:
+            previous = None
+        fixtures.staging.rename(gen)
+        tmp = root / f".{CURRENT}.{uuid.uuid4().hex}"
+        tmp.write_text(gen.name + "\n", encoding="utf-8")
+        os.replace(tmp, root / CURRENT)
+        for old in root.iterdir():
+            if _GENERATION.match(old.name) and old not in (gen, previous) and old.is_dir():
+                shutil.rmtree(old, ignore_errors=True)
 
 
 def discard_recording(fixtures: RestFixtures | None) -> None:
@@ -181,10 +208,17 @@ def record_masker(schema: dict[str, Any], *, snake: bool) -> Callable[[Any], Any
     return lambda record: walk(record, ())
 
 
-def _token_forms(token: str) -> list[str]:
-    """The credential as sent plus its URL-encoded spellings, longest first."""
-    forms = {token, urllib.parse.quote(token, safe=""), urllib.parse.quote_plus(token)}
-    return sorted(forms, key=len, reverse=True)
+@functools.lru_cache(maxsize=8)
+def _token_pattern(token: str) -> re.Pattern[str]:
+    """The credential as sent or URL-encoded; case-insensitive so ``%2b`` matches ``%2B``."""
+    forms = {
+        token,
+        urllib.parse.quote(token),
+        urllib.parse.quote(token, safe=""),
+        urllib.parse.quote_plus(token),
+    }
+    alternatives = sorted(forms, key=len, reverse=True)
+    return re.compile("|".join(map(re.escape, alternatives)), re.IGNORECASE)
 
 
 def _scrub(value: Any, token: str | None) -> Any:
@@ -195,9 +229,7 @@ def _scrub(value: Any, token: str | None) -> Any:
     if isinstance(value, list):
         return [_scrub(v, token) for v in value]
     if isinstance(value, str):
-        for form in _token_forms(token):
-            value = value.replace(form, SECRET_MARK)
-        return value
+        return _token_pattern(token).sub(SECRET_MARK, value)
     return value
 
 
@@ -358,7 +390,11 @@ class ReplaySession(requests.Session):
 
     def __init__(self, root: Path) -> None:
         super().__init__()
-        gen = current_generation(root)
+        self._queue: dict[str, deque[tuple[dict[str, Any], bytes]]] = defaultdict(deque)
+        with _root_lock(root, shared=True):
+            self._root = self._load(current_generation(root))
+
+    def _load(self, gen: Path) -> Path:
         index_path = gen / INDEX
         try:
             index = json.loads(_read_inside(gen, INDEX))
@@ -369,13 +405,12 @@ class ReplaySession(requests.Session):
                 f"{index_path} is not fixture format {FIXTURE_FORMAT}; re-record",
                 details={"path": str(index_path)},
             )
-        self._root = gen
-        self._queue: dict[str, deque[tuple[dict[str, Any], bytes]]] = defaultdict(deque)
         for n, entry in enumerate(index.get("responses") or [], start=1):
             _check_entry(entry, index_path, n)
             body = entry.get("body")
             content = _read_inside(gen, body) if body else b""
             self._queue[entry["request"]].append((entry, content))
+        return gen
 
     def send(self, request: Any, **kwargs: Any) -> requests.Response:
         key = request_key(request.method or "GET", request.url)
