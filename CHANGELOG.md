@@ -12,6 +12,11 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ### Added
 
+- Approval records carry an audit-only `source` (`cli` default, `scout`), shown by
+  `det approve` / `list-approvals` / `approval-show` and MCP `list_approvals` /
+  `describe_approval`. Older records read as `cli`; the Postgres approval table
+  gains a nullable `source` column automatically.
+
 - `det.scaffold.onboard.run_onboard`: the `det onboard` chain as a library function
   with an `on_step` progress callback; failures raise `OnboardStepError` (`.step`,
   cause preserved). `det onboard` output is unchanged.

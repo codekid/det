@@ -11,6 +11,7 @@ from det.runtime.approval import (
     claim_approval,
     consume_approval,
     create_approval,
+    load_approval,
     prune_write_argv,
     release_approval,
 )
@@ -50,3 +51,38 @@ def test_postgres_create_claim_consume_release(tmp_path, monkeypatch):
         assert claimed2 is not None
         consumed = consume_approval(tmp_path, rec["id"], now=NOW)
         assert consumed["status"] == "consumed"
+
+
+def test_postgres_source_column_added_and_defaulted(tmp_path, monkeypatch):
+    psycopg = pytest.importorskip("psycopg")
+    schema, table = "det_approval_test", "approvals_src"
+    with psycopg.connect(_DSN) as conn:
+        conn.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+        conn.execute(f"DROP TABLE IF EXISTS {schema}.{table}")
+        # Pre-source-column table with one legacy row.
+        conn.execute(
+            f"CREATE TABLE {schema}.{table} (id TEXT PRIMARY KEY, status TEXT NOT NULL,"
+            " command TEXT NOT NULL, argv JSONB NOT NULL, plan_digest TEXT NOT NULL,"
+            " approved_by TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL,"
+            " expires_at TIMESTAMPTZ NOT NULL, claimed_at TIMESTAMPTZ, claimed_by TEXT,"
+            " consumed_at TIMESTAMPTZ, heartbeat_at TIMESTAMPTZ,"
+            " heartbeat_interval_sec INTEGER, runner_kind TEXT, runner_ref TEXT,"
+            " released_at TIMESTAMPTZ, released_by TEXT, released_from_claim JSONB)"
+        )
+        conn.execute(
+            f"INSERT INTO {schema}.{table} VALUES ('apr_legacy', 'unused', 'prune',"
+            " '[]', 'sha256:x', 'old', now(), now() + interval '1 hour',"
+            " NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"
+        )
+    monkeypatch.setenv("DET_APPROVAL_BACKEND", "postgres")
+    monkeypatch.setenv("DET_APPROVAL_PG_DSN", _DSN)
+    monkeypatch.setenv("DET_APPROVAL_PG_SCHEMA", schema)
+    monkeypatch.setenv("DET_APPROVAL_PG_TABLE", table)
+    settings = DetSettings.from_env(project_root=tmp_path)
+    argv = prune_write_argv("example_api.events", "2026-08-01")
+    with use_settings(settings):
+        rec = create_approval(
+            tmp_path, command="prune", argv=argv, approved_by="kade@scout", source="scout"
+        )
+        assert load_approval(tmp_path, rec["id"])["source"] == "scout"
+        assert load_approval(tmp_path, "apr_legacy")["source"] == "cli"

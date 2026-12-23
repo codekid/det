@@ -81,6 +81,7 @@ class LakeApprovalStore:
 
     def load(self, approval_id: str) -> dict[str, Any]:
         rec, _version = self._load_versioned(approval_id)
+        rec.setdefault("source", "cli")
         return rec
 
     def list(
@@ -100,6 +101,7 @@ class LakeApprovalStore:
                 rec = dict(json.loads(path.read_text(encoding="utf-8")))
             except (OSError, json.JSONDecodeError, UnicodeDecodeError):
                 continue
+            rec.setdefault("source", "cli")
             rec["status"] = effective_status(rec, now=now)
             if wanted is None or rec["status"] in wanted:
                 found.append(rec)

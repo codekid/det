@@ -104,10 +104,13 @@ class PostgresApprovalStore:
                         runner_ref TEXT,
                         released_at TIMESTAMPTZ,
                         released_by TEXT,
-                        released_from_claim JSONB
+                        released_from_claim JSONB,
+                        source TEXT
                     )
                     """
                 )
+                # Tables created before the source column existed.
+                cur.execute(f"ALTER TABLE {self._qual} ADD COLUMN IF NOT EXISTS source TEXT")
                 cur.execute(
                     f"CREATE INDEX IF NOT EXISTS "
                     f"{quote_ident(self.table + '_status_idx')} "
@@ -137,6 +140,7 @@ class PostgresApprovalStore:
             "argv": list(argv or []),
             "plan_digest": row["plan_digest"],
             "approved_by": row["approved_by"],
+            "source": row.get("source") or "cli",
             "created_at": _ts(row["created_at"]),
             "expires_at": _ts(row["expires_at"]),
             "consumed_at": _ts(row.get("consumed_at")),
@@ -170,10 +174,10 @@ class PostgresApprovalStore:
                     cur.execute(
                         f"""
                         INSERT INTO {self._qual} (
-                            id, status, command, argv, plan_digest, approved_by,
+                            id, status, command, argv, plan_digest, approved_by, source,
                             created_at, expires_at, consumed_at
                         ) VALUES (
-                            %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s
+                            %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s
                         )
                         """,
                         (
@@ -183,6 +187,7 @@ class PostgresApprovalStore:
                             json.dumps(list(record["argv"])),
                             record["plan_digest"],
                             record["approved_by"],
+                            record.get("source") or "cli",
                             _parse_iso(str(record["created_at"])),
                             _parse_iso(str(record["expires_at"])),
                             None,
