@@ -14,6 +14,8 @@ from det.errors import DetContractError
 class SchemaValidationError(DetContractError):
     """Raised when one or more records fail strict JSON Schema validation."""
 
+    code = "schema_violation"
+
     def __init__(self, message: str, errors: list[str] | None = None) -> None:
         super().__init__(message)
         self.errors = errors or []

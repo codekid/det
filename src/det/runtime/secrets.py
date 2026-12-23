@@ -70,6 +70,8 @@ class SecretError(DetConfigError):
 class SecretNotSetError(SecretError):
     """No configured store supplied a value for the requested name."""
 
+    code = "secret_not_set"
+
 
 class SecretPayloadError(SecretError):
     """A store supplied a payload DET cannot use."""

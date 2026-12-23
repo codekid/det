@@ -5,8 +5,16 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from det.errors import DetContractError
+
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _NON_ALNUM = re.compile(r"[^a-z0-9]+")
+
+
+class NamingCollisionError(DetContractError, ValueError):
+    """Two source keys map to the same bronze column under the naming style."""
+
+    code = "naming_collision"
 
 
 class BronzeNamingConfig(BaseModel):
@@ -62,7 +70,8 @@ def apply_naming(
 ) -> dict[str, Any]:
     """
     Apply configured key naming recursively through nested objects and arrays
-    of objects. Raises ValueError if two keys in the same object collide.
+    of objects. Raises NamingCollisionError (a ValueError) if two keys in the
+    same object collide.
     """
     out: dict[str, Any] = {}
     for key, value in row.items():
@@ -72,9 +81,10 @@ def apply_naming(
         new_key = raw_key if naming.style == "identity" else to_snake_case(raw_key)
         if new_key in out:
             loc = _path_label(path)
-            raise ValueError(
+            raise NamingCollisionError(
                 f"Naming collision at {loc}: multiple keys map to {new_key!r} "
-                f"(duplicate includes {raw_key!r})"
+                f"(duplicate includes {raw_key!r})",
+                details={"path": loc, "column": new_key, "key": raw_key, "style": naming.style},
             )
         child_path = f"{path}.{new_key}" if path else new_key
         out[new_key] = _rename_value(value, naming, path=child_path)

@@ -10,6 +10,21 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ## [Unreleased]
 
+### Added
+
+- Stable error codes: `DetError` and `HttpError` take optional `code` / `details`;
+  `det.error_code` / `det.error_details` read them through the `__cause__` chain
+  (HTTP 401/403 → `auth_rejected`, 429 → `rate_limited`). New `NamingCollisionError`,
+  `PageCapError`, `EmptyResponseError` keep their old `ValueError` / `RuntimeError`
+  bases. MCP `preview_failed` / `request_failed` include `code`. See
+  [docs/api.md](docs/api.md#errors).
+
+### Changed
+
+- Page-cap overruns (`PageCapError`) and naming collisions (`NamingCollisionError`)
+  are now `DetError`s, so they reach callers unwrapped instead of as
+  `DetPluginError`. Run receipts still classify both as `plugin_error`.
+
 ## [0.15.0] - 2026-12-20
 
 ### Added

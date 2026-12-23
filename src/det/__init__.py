@@ -12,6 +12,8 @@ from det.errors import (
     DetError,
     DetNotFoundError,
     DetPluginError,
+    error_code,
+    error_details,
 )
 from det.logging import (
     configure_logging,
@@ -113,6 +115,8 @@ __all__ = [
     "configure_logging",
     "describe_mappers",
     "drop_secrets",
+    "error_code",
+    "error_details",
     "findings_payload",
     "get_logger",
     "has_errors",

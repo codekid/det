@@ -199,6 +199,27 @@ helpers. The CLI configures logging in its Typer callback as today.
 `SecretError` / `PluginLoadError` / `SchemaValidationError` fold into this tree
 internally; prefer catching the public `Det*` types.
 
+**Error codes.** `DetError` (and `HttpError`) carry an optional stable `code` and
+a `details` dict. `error_code(exc)` / `error_details(exc)` read them from the
+exception or its `__cause__` chain, so a `DetPluginError` wrapping a coded
+failure still reports it. HTTP 401/403 map to `auth_rejected` and 429 to
+`rate_limited`. Codes:
+
+| Code | Raised by |
+| --- | --- |
+| `naming_collision` | `NamingCollisionError` (also a `ValueError`) — two keys map to one bronze column |
+| `page_cap_reached` | `PageCapError` (also a `RuntimeError`) — `paginate_capped` over `max_pages` |
+| `empty_response` | `EmptyResponseError` (also a `ValueError`) — no records to draft a schema from |
+| `auth_rejected` | HTTP 401/403 from the source |
+| `rate_limited` | HTTP 429 after retries |
+| `schema_violation` | `SchemaValidationError`, `CoerceError` |
+| `lease_held` | `LeaseHeldError` |
+| `http_insecure` | `HttpError` — credential refused over plain http |
+| `secret_not_set` | `SecretNotSetError` |
+
+MCP `preview_failed` (`onboard_dry_run`) and `request_failed`
+(`api_probe_dry_run`) include `code` when one is known.
+
 ---
 
 ## Concurrency
