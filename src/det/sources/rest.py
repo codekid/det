@@ -32,7 +32,7 @@ from det.sources.http_json import (
     source_bearer_token,
     write_json_page,
 )
-from det.sources.replay import RecordingSession, ReplaySession, active_fixtures, staging_dir
+from det.sources.replay import RecordingSession, ReplaySession, active_fixtures
 
 logger = get_logger(__name__)
 
@@ -205,12 +205,12 @@ class RestApiSource:
                     "refusing to send a credential over plain http; use an https base_url",
                     code="http_insecure",
                 )
-            if fixtures is not None:
+            if fixtures is not None and fixtures.staging is not None:
                 from dlt.sources.helpers.requests.retry import Client  # noqa: PLC0415
 
                 session = RecordingSession(
                     Client(raise_for_status=False).session,
-                    staging_dir(fixtures.root),
+                    fixtures.staging,
                     token=token,
                     record_path=record_path,
                     mask_record=fixtures.mask_record,

@@ -422,10 +422,13 @@ class DetSettings:
             kwargs["hive_time_format"] = parse_hive_time_format(
                 None if hive_time_format is None else str(hive_time_format)
             )
-        if rest_record_dir is not _MISSING:
-            kwargs["rest_record_dir"] = None if rest_record_dir is None else Path(rest_record_dir)
-        if rest_replay_dir is not _MISSING:
-            kwargs["rest_replay_dir"] = None if rest_replay_dir is None else Path(rest_replay_dir)
+        dirs = (("rest_record_dir", rest_record_dir), ("rest_replay_dir", rest_replay_dir))
+        for key, value in dirs:
+            if value is _MISSING:
+                continue
+            if value is not None and not str(value).strip():
+                raise ValueError(f"{key} needs a directory")
+            kwargs[key] = None if value is None else Path(value)
         out = replace(self, **kwargs)
         if out.rest_record_dir is not None and out.rest_replay_dir is not None:
             raise ValueError("--record and --replay cannot be combined")

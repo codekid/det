@@ -205,13 +205,16 @@ _REPLAY_HELP = "Extract from responses saved by --record in DIR; no network or c
 
 def _fixture_kwargs(root: Path, record: str | None, replay: str | None) -> dict[str, str]:
     """Digest-stable ``record`` / ``replay`` dirs for builders and ``_settings``."""
-    if record and replay:
+    if record is not None and replay is not None:
         raise typer.BadParameter("--record and --replay cannot be combined")
     out: dict[str, str] = {}
-    if record:
-        out["record"] = _schema_for_digest(Path(record), root)
-    if replay:
-        out["replay"] = _schema_for_digest(Path(replay), root)
+    for flag, value in (("record", record), ("replay", replay)):
+        if value is None:
+            continue
+        if not value.strip():
+            # Dropping it would silently run live; fail instead.
+            raise typer.BadParameter(f"--{flag} needs a directory")
+        out[flag] = _schema_for_digest(Path(value), root)
     return out
 
 

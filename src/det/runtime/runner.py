@@ -51,7 +51,14 @@ from det.runtime.receipts import record_attempt, sum_artifact_bytes
 from det.runtime.registry import get_ingestion, get_source
 from det.runtime.settings import DetSettings, use_settings
 from det.sources.base import Interval, merge_source_config
-from det.sources.replay import RestFixtures, record_masker, rest_fixtures
+from det.sources.replay import (
+    RestFixtures,
+    commit_recording,
+    discard_recording,
+    record_masker,
+    recording,
+    rest_fixtures,
+)
 from det.sources.rest import RestApiSource
 from det.validation.jsonschema_validator import load_json_schema
 
@@ -184,7 +191,7 @@ class PipelineRunner:
         schema_file = resolve_path(self.project_root, config.schema_path)
         schema = load_json_schema(schema_file) if schema_file.is_file() else {}
         snake = config.bronze.naming.style == "snake_case"
-        return RestFixtures("record", root, record_masker(schema, snake=snake))
+        return recording(root, record_masker(schema, snake=snake))
 
     def _extract(
         self,
@@ -311,11 +318,15 @@ class PipelineRunner:
                     except LeaseFencedError:
                         # Bytes may still be useful for ops; do not scrub the
                         # prefix when publish was refused by the lease fence.
+                        discard_recording(fixtures)
                         raise
                     except Exception:
+                        discard_recording(fixtures)
                         if not is_committed_raw_dir(raw_dir):
                             raw_dir.rmtree(ignore_errors=True)
                         raise
+                    # Fixtures go live only once the raw run they came from is published.
+                    commit_recording(fixtures)
                     receipt.artifacts = len(artifacts)
                     receipt.raw_bytes = sum_artifact_bytes(artifacts)
                     logger.info(
@@ -554,4 +565,11 @@ class PipelineRunner:
         )
         if not runs:
             raise DetNotFoundError(f"No committed extract runs under {existing[0]}")
-        return runs[-1]
+        # Replayed runs are test data; only a pinned load (run/onboard pin) picks them up.
+        for run in reversed(runs):
+            if read_manifest(run).get("rest_fixtures", {}).get("mode") != "replay":
+                return run
+        raise DetNotFoundError(
+            f"Only replayed extract runs under {existing[0]}; "
+            "pass --extract-run-datetime to load one"
+        )

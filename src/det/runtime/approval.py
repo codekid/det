@@ -532,12 +532,13 @@ def _lake_argv(
 
 
 def _fixture_argv(record: str | None, replay: str | None) -> list[str]:
-    if record and replay:
+    if record is not None and replay is not None:
         raise ApprovalError("approval_plan_invalid", "--record and --replay cannot be combined")
-    if record:
-        return ["--record", record]
-    if replay:
-        return ["--replay", replay]
+    for flag, value in (("--record", record), ("--replay", replay)):
+        if value is not None:
+            if not value.strip():
+                raise ApprovalError("approval_plan_invalid", f"{flag} needs a directory")
+            return [flag, value]
     return []
 
 

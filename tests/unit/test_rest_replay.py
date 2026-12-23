@@ -31,9 +31,13 @@ from det.sources.replay import (
     ReplayMissError,
     ReplaySession,
     RestFixtures,
+    commit_recording,
+    current_generation,
+    discard_recording,
     record_masker,
+    recording,
+    request_key,
     rest_fixtures,
-    staging_dir,
 )
 from det.sources.rest import RestApiSource
 
@@ -107,8 +111,18 @@ SCHEMA = {"properties": {"name": {"type": "string", "x-det-pii": {"category": "d
 
 
 def _extract(config: dict[str, Any], data_dir: Path, fixtures: RestFixtures | None):
-    with rest_fixtures(fixtures):
-        return _Items().extract_to_raw(config=config, interval=DAY, data_dir=data_dir)
+    try:
+        with rest_fixtures(fixtures):
+            out = _Items().extract_to_raw(config=config, interval=DAY, data_dir=data_dir)
+    except Exception:
+        discard_recording(fixtures)
+        raise
+    commit_recording(fixtures)
+    return out
+
+
+def _files(root: Path) -> dict[str, str]:
+    return {str(p.relative_to(root)): p.read_text() for p in root.rglob("*") if p.is_file()}
 
 
 def test_record_then_replay_offline_masks_records_and_keeps_pagination(
@@ -117,16 +131,17 @@ def test_record_then_replay_offline_masks_records_and_keeps_pagination(
     fx_root = tmp_path / "fx" / "acme.items"
     config = _config(_url(server))
     masker = record_masker(SCHEMA, snake=True)
-    live = _extract(config, tmp_path / "live", RestFixtures("record", fx_root, masker))
+    live = _extract(config, tmp_path / "live", recording(fx_root, masker))
     assert len(live) == 2 and _Handler.hits == 2
 
-    index = json.loads((fx_root / INDEX).read_text())
+    gen = current_generation(fx_root)
+    index = json.loads((gen / INDEX).read_text())
     assert [e["body"] for e in index["responses"]] == ["001.json", "002.json"]
     first = index["responses"][0]
     assert "since=2026-01-01" in first["request"]
     assert "link" in {k.lower() for k in first["headers"]}
     assert "set-cookie" not in {k.lower() for k in first["headers"]}
-    body = json.loads((fx_root / "001.json").read_text())
+    body = json.loads((gen / "001.json").read_text())
     assert body["total"] == 3
     # Envelope kept for pagination, but PII-looking strings in it are redacted.
     assert body["meta"] == {"owner": "[redacted:suspected]", "cursor": "c-2026-01-01"}
@@ -151,7 +166,7 @@ def test_replay_misses_on_a_changed_request_and_needs_fixtures(
     server: HTTPServer, tmp_path: Path
 ) -> None:
     fx_root = tmp_path / "fx"
-    _extract(_config(_url(server)), tmp_path / "live", RestFixtures("record", fx_root))
+    _extract(_config(_url(server)), tmp_path / "live", recording(fx_root))
     changed = _config(_url(server), params={"per_page": "50"})
     with pytest.raises(ReplayMissError) as miss:
         _extract(changed, tmp_path / "r1", RestFixtures("replay", fx_root))
@@ -163,7 +178,7 @@ def test_replay_misses_on_a_changed_request_and_needs_fixtures(
 
 def test_replay_needs_no_credential(server: HTTPServer, tmp_path: Path, monkeypatch) -> None:
     fx_root = tmp_path / "fx"
-    _extract(_config(_url(server)), tmp_path / "live", RestFixtures("record", fx_root))
+    _extract(_config(_url(server)), tmp_path / "live", recording(fx_root))
     monkeypatch.delenv("ACME_TOKEN", raising=False)
     monkeypatch.setenv("DET_SECRETS_BACKEND", "env")
     secured = _config(_url(server), auth_env="ACME_TOKEN")
@@ -236,7 +251,7 @@ def test_cli_extract_records_then_replays_and_stamps_the_manifest(
     base = ["extract", "-p", "acme.items", "-s", "2026-01-01", "--project-root", str(tmp_path)]
     recorded = _invoke([*base, "--record", "fixtures"])
     assert recorded.exit_code == 0, recorded.output
-    assert (tmp_path / "fixtures/acme.items" / INDEX).is_file()
+    assert (current_generation(tmp_path / "fixtures/acme.items") / INDEX).is_file()
 
     server.shutdown()
     replayed = _invoke([*base, "--replay", "fixtures"])
@@ -274,13 +289,12 @@ def test_runner_refuses_fixtures_for_a_non_rest_source(tmp_path: Path) -> None:
 
 def test_failed_rerecord_keeps_the_previous_fixtures(server: HTTPServer, tmp_path: Path) -> None:
     fx_root = tmp_path / "fx"
-    _extract(_config(_url(server)), tmp_path / "live", RestFixtures("record", fx_root))
-    before = {p.name: p.read_text() for p in fx_root.iterdir()}
+    _extract(_config(_url(server)), tmp_path / "live", recording(fx_root))
+    before = _files(fx_root)
     broken = _config(_url(server), path="/v1/missing")
     with pytest.raises(Exception):  # noqa: B017, PT011
-        _extract(broken, tmp_path / "again", RestFixtures("record", fx_root))
-    assert {p.name: p.read_text() for p in fx_root.iterdir()} == before
-    assert not staging_dir(fx_root).exists()
+        _extract(broken, tmp_path / "again", recording(fx_root))
+    assert _files(fx_root) == before
 
 
 @pytest.mark.parametrize(
@@ -295,15 +309,21 @@ def test_failed_rerecord_keeps_the_previous_fixtures(server: HTTPServer, tmp_pat
 )
 def test_replay_rejects_unsafe_or_malformed_fixtures(tmp_path: Path, entry, why) -> None:
     (tmp_path / "secrets.json").write_text('{"leak": true}')
-    fx_root = tmp_path / "fx"
-    fx_root.mkdir()
-    (fx_root / INDEX).write_text(json.dumps({"format": 1, "responses": [entry]}))
+    fx_root = _fixture_set(tmp_path / "fx", [entry])
     with pytest.raises(FixtureError, match=why) as exc:
         ReplaySession(fx_root)
     assert error_code(exc.value) == "fixture_invalid"
 
 
-def _recorded_project(server: HTTPServer, root: Path) -> list[str]:
+def _fixture_set(root: Path, entries: list[dict[str, Any]]) -> Path:
+    gen = root / "gen-1"
+    gen.mkdir(parents=True)
+    (gen / INDEX).write_text(json.dumps({"format": 1, "responses": entries}))
+    (root / "CURRENT").write_text("gen-1\n")
+    return root
+
+
+def _recorded_project(server: HTTPServer, root: Path, *, offline: bool = True) -> list[str]:
     init_source(
         name="acme.items",
         project_root=root,
@@ -321,7 +341,8 @@ def _recorded_project(server: HTTPServer, root: Path) -> list[str]:
     clear_registries()
     base = ["-p", "acme.items", "-s", "2026-01-01", "--project-root", str(root)]
     assert _invoke(["extract", *base, "--record", "fixtures"]).exit_code == 0
-    server.shutdown()
+    if offline:
+        server.shutdown()
     return base
 
 
@@ -364,3 +385,92 @@ def test_replay_under_a_required_approval(server: HTTPServer, tmp_path: Path, mo
     assert wrong.exit_code != 0
     ok = _invoke(["extract", *base, "--replay", "fixtures", "--approval", replay_ok["id"]])
     assert ok.exit_code == 0, ok.output
+
+
+def test_replay_refuses_links_out_of_the_fixture_folder(tmp_path: Path) -> None:
+    (tmp_path / "secrets.json").write_text('{"leak": true}')
+    entry = {"request": "GET https://x/", "status": 200, "body": "001.json"}
+    fx_root = _fixture_set(tmp_path / "fx", [entry])
+    (fx_root / "gen-1" / "001.json").symlink_to(tmp_path / "secrets.json")
+    with pytest.raises(FixtureError, match="link"):
+        ReplaySession(fx_root)
+    (fx_root / "CURRENT").write_text("../outside\n")
+    with pytest.raises(FixtureError, match="not a fixture generation"):
+        ReplaySession(fx_root)
+
+
+def test_replay_runs_response_hooks_like_a_live_send(tmp_path: Path) -> None:
+    fx_root = _fixture_set(
+        tmp_path / "fx", [{"request": "GET https://x/v1", "status": 401, "body": None}]
+    )
+    seen: list[int] = []
+    request = requests.Request(
+        "GET", "https://x/v1", hooks={"response": [lambda r, **_kw: seen.append(r.status_code)]}
+    ).prepare()
+    ReplaySession(fx_root).send(request)
+    assert seen == [401]
+
+
+def test_request_key_scrubs_encoded_credentials_and_matches_masked_cursors() -> None:
+    token = "a/b+c="  # noqa: S105
+    for sent in ("a%2Fb%2Bc%3D", "a/b+c="):
+        key = request_key("GET", f"https://x/v1/{sent}?k={sent}", token)
+        assert "a%2Fb" not in key and "a/b" not in key and "a%2Fb%2Bc" not in key
+    live = request_key("GET", "https://x/v1?cursor=ann%40example.com&page=2")
+    replayed = request_key("GET", "https://x/v1?page=2&cursor=%5Bredacted%3Asuspected%5D")
+    assert live == replayed
+
+
+def test_empty_fixture_dirs_fail_instead_of_running_live(tmp_path: Path) -> None:
+    import typer  # noqa: PLC0415
+
+    from det.cli.common import _fixture_kwargs  # noqa: PLC0415
+    from det.runtime.approval import ApprovalError  # noqa: PLC0415
+
+    with pytest.raises(typer.BadParameter, match="needs a directory"):
+        _fixture_kwargs(tmp_path, None, " ")
+    with pytest.raises(ApprovalError, match="needs a directory"):
+        extract_write_argv("acme.items", "2026-01-01", replay="")
+    with pytest.raises(ValueError, match="needs a directory"):
+        DetSettings.from_env(project_root=tmp_path).with_overrides(rest_record_dir="")
+
+
+def test_runner_publishes_fixtures_only_with_the_raw_manifest(
+    server: HTTPServer, tmp_path: Path, monkeypatch
+) -> None:
+    base = _recorded_project(server, tmp_path, offline=False)
+    fx_root = tmp_path / "fixtures/acme.items"
+    before = _files(fx_root)
+
+    def refuse(*_a: Any, **_kw: Any) -> None:
+        raise RuntimeError("manifest refused")
+
+    monkeypatch.setattr("det.runtime.runner.write_manifest", refuse)
+    again = _invoke(["extract", *base, "--record", "fixtures"])
+    assert again.exit_code != 0
+    assert _files(fx_root) == before
+
+
+def test_unpinned_load_skips_replayed_raw_runs(server: HTTPServer, tmp_path: Path) -> None:
+    base = _recorded_project(server, tmp_path)
+    assert _invoke(["extract", *base, "--replay", "fixtures"]).exit_code == 0
+    runner = PipelineRunner(settings=DetSettings.from_env(project_root=tmp_path))
+    config = runner._load_config("acme.items", None)  # noqa: SLF001
+    picked = runner._resolve_raw_dir(  # noqa: SLF001
+        config,
+        interval_start="2026-01-01T00:00:00+00:00",
+        interval_end="2026-01-02T00:00:00+00:00",
+        extract_run_datetime=None,
+    )
+    manifest = json.loads((picked / "meta" / "manifest.json").read_text())
+    assert manifest["rest_fixtures"]["mode"] == "record"
+
+
+def test_pii_suggestions_keep_tags_from_masked_samples() -> None:
+    from det.validation.pii import _value_category  # noqa: PLC0415
+
+    assert _value_category(["[redacted:direct]"] * 3) == ("direct", "redacted")
+    assert _value_category(["[redacted:suspected]", "[redacted:suspected]", "x"]) == (
+        "direct",
+        "redacted",
+    )

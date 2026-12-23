@@ -5,16 +5,23 @@ receives under ``DIR/<pipeline>/``; ``--replay DIR`` serves them back, so pagina
 run unchanged and no credential is needed. Records (at ``record_path``) are masked
 before they are written: schema ``x-det-pii`` paths are redacted and string values
 matching a personal-data pattern become ``[redacted:suspected]``. The envelope
-(cursors, totals, ``Link``) is kept so pagination replays; the credential is
-scrubbed everywhere.
+(cursors, totals, ``Link``) keeps its structure with the same pattern scan; the
+credential is scrubbed everywhere.
+
+Layout: each successful recording is a ``gen-*`` folder; ``CURRENT`` names the
+live one and is replaced atomically, so a failed or concurrent re-record never
+leaves a half-written set behind. Recordings stage in a ``.staging-*`` folder.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import time
 import urllib.parse
+import uuid
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -24,6 +31,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import requests
+from requests.hooks import dispatch_hook
 from requests.structures import CaseInsensitiveDict
 
 from det.errors import DetError
@@ -32,8 +40,14 @@ from det.validation.pii import SUSPECTED, FieldPath, pii_paths, value_pattern
 
 FIXTURE_FORMAT = 1
 INDEX = "index.json"
+CURRENT = "CURRENT"
 SECRET_MARK = "[redacted:secret]"  # noqa: S105
+SUSPECTED_MARK = f"[redacted:{SUSPECTED}]"
 _BODY_FILE = re.compile(r"^\d{3,}\.json$")
+_GENERATION = re.compile(r"^gen-[0-9A-Za-z-]+$")
+# shortcut: superseded generations are pruned only once this old, so a concurrent
+# recorder or reader never loses the set it is using; tighten with a lock if needed.
+_PRUNE_AFTER_SEC = 3600
 # Bodies are stored decoded, so transfer/encoding headers would lie on replay.
 _DROP_HEADERS = frozenset(
     {
@@ -77,53 +91,71 @@ class RestFixtures:
     mode: FixtureMode
     root: Path
     mask_record: Callable[[Any], Any] = field(default=_identity)
+    # Per-attempt folder a recording writes to until commit_recording.
+    staging: Path | None = None
+
+
+def recording(root: Path, mask_record: Callable[[Any], Any] = _identity) -> RestFixtures:
+    return RestFixtures("record", root, mask_record, staging=root / f".staging-{uuid.uuid4().hex}")
 
 
 _ACTIVE: ContextVar[RestFixtures | None] = ContextVar("det_rest_fixtures", default=None)
 
 
-def staging_dir(root: Path) -> Path:
-    """Where a recording is written until the extract succeeds."""
-    return root.with_name(root.name + ".recording")
-
-
-def _clear(root: Path) -> None:
-    for old in root.iterdir():
-        if old.name == INDEX or _BODY_FILE.match(old.name):
-            old.unlink()
-
-
-def _commit(root: Path) -> None:
-    staging = staging_dir(root)
-    if not staging.is_dir():
-        return
-    root.mkdir(parents=True, exist_ok=True)
-    _clear(root)
-    for item in staging.iterdir():
-        item.replace(root / item.name)
-    staging.rmdir()
-
-
 @contextmanager
 def rest_fixtures(fixtures: RestFixtures | None) -> Iterator[None]:
-    """Activate *fixtures*; a recording replaces the old one only if the block succeeds."""
     token = _ACTIVE.set(fixtures)
-    recording = fixtures.root if fixtures is not None and fixtures.mode == "record" else None
     try:
         yield
-    except BaseException:
-        if recording is not None:
-            shutil.rmtree(staging_dir(recording), ignore_errors=True)
-        raise
-    else:
-        if recording is not None:
-            _commit(recording)
     finally:
         _ACTIVE.reset(token)
 
 
 def active_fixtures() -> RestFixtures | None:
     return _ACTIVE.get()
+
+
+def current_generation(root: Path) -> Path:
+    """The live ``gen-*`` folder; refuses names or links that leave *root*."""
+    try:
+        name = (root / CURRENT).read_text(encoding="utf-8").strip()
+    except FileNotFoundError as exc:
+        raise FixtureError(
+            f"no recorded responses at {root}; record first with --record",
+            details={"path": str(root)},
+        ) from exc
+    except OSError as exc:
+        raise FixtureError(f"unreadable {root / CURRENT}: {exc}") from exc
+    gen = root / name
+    if not _GENERATION.match(name) or gen.is_symlink() or not gen.is_dir():
+        raise FixtureError(
+            f"{root / CURRENT} names {name!r}, not a fixture generation; re-record",
+            details={"path": str(root)},
+        )
+    return gen
+
+
+def commit_recording(fixtures: RestFixtures | None) -> None:
+    """Publish a finished recording as the live generation (no-op otherwise)."""
+    if fixtures is None or fixtures.staging is None or not fixtures.staging.is_dir():
+        return
+    root = fixtures.root
+    stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+    gen = root / f"gen-{stamp}-{uuid.uuid4().hex[:8]}"
+    fixtures.staging.rename(gen)
+    tmp = root / f".{CURRENT}.{uuid.uuid4().hex}"
+    tmp.write_text(gen.name + "\n", encoding="utf-8")
+    os.replace(tmp, root / CURRENT)
+    cutoff = time.time() - _PRUNE_AFTER_SEC
+    for old in root.iterdir():
+        stale = _GENERATION.match(old.name) or old.name.startswith(".staging-")
+        if stale and old != gen and old.is_dir() and old.stat().st_mtime < cutoff:
+            shutil.rmtree(old, ignore_errors=True)
+
+
+def discard_recording(fixtures: RestFixtures | None) -> None:
+    if fixtures is not None and fixtures.staging is not None:
+        shutil.rmtree(fixtures.staging, ignore_errors=True)
 
 
 def record_masker(schema: dict[str, Any], *, snake: bool) -> Callable[[Any], Any]:
@@ -143,10 +175,16 @@ def record_masker(schema: dict[str, Any], *, snake: bool) -> Callable[[Any], Any
         if isinstance(value, list):
             return [walk(v, path) for v in value]
         if isinstance(value, str) and value_pattern(value):
-            return f"[redacted:{SUSPECTED}]"
+            return SUSPECTED_MARK
         return value
 
     return lambda record: walk(record, ())
+
+
+def _token_forms(token: str) -> list[str]:
+    """The credential as sent plus its URL-encoded spellings, longest first."""
+    forms = {token, urllib.parse.quote(token, safe=""), urllib.parse.quote_plus(token)}
+    return sorted(forms, key=len, reverse=True)
 
 
 def _scrub(value: Any, token: str | None) -> Any:
@@ -157,15 +195,31 @@ def _scrub(value: Any, token: str | None) -> Any:
     if isinstance(value, list):
         return [_scrub(v, token) for v in value]
     if isinstance(value, str):
-        return value.replace(token, SECRET_MARK)
+        for form in _token_forms(token):
+            value = value.replace(form, SECRET_MARK)
+        return value
     return value
 
 
+def _clean(text: str, token: str | None) -> str:
+    text = _scrub(text, token)
+    return SUSPECTED_MARK if value_pattern(text) else text
+
+
 def request_key(method: str, url: str, token: str | None = None) -> str:
-    """``METHOD url`` with query pairs sorted and the credential scrubbed."""
+    """``METHOD url`` with decoded path segments and query values cleaned the same way.
+
+    The credential and PII-looking values are replaced after decoding, so a masked
+    cursor replayed from a fixture matches the key recorded from the live request.
+    """
     parts = urllib.parse.urlsplit(_scrub(url, token))
-    query = urllib.parse.urlencode(sorted(urllib.parse.parse_qsl(parts.query, True)))
-    return f"{method.upper()} {urllib.parse.urlunsplit(parts._replace(query=query))}"
+    path = "/".join(
+        urllib.parse.quote(_clean(urllib.parse.unquote(seg), token), safe="")
+        for seg in parts.path.split("/")
+    )
+    pairs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    query = urllib.parse.urlencode(sorted((_clean(k, token), _clean(v, token)) for k, v in pairs))
+    return f"{method.upper()} {urllib.parse.urlunsplit(parts._replace(path=path, query=query))}"
 
 
 def _scan(value: Any) -> Any:
@@ -175,7 +229,7 @@ def _scan(value: Any) -> Any:
     if isinstance(value, list):
         return [_scan(v) for v in value]
     if isinstance(value, str) and value_pattern(value):
-        return f"[redacted:{SUSPECTED}]"
+        return SUSPECTED_MARK
     return value
 
 
@@ -220,7 +274,6 @@ class RecordingSession:
         self._mask_record = mask_record
         self._entries: list[dict[str, Any]] = []
         root.mkdir(parents=True, exist_ok=True)
-        _clear(root)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -282,32 +335,49 @@ def _check_entry(entry: Any, index_path: Path, n: int) -> dict[str, Any]:
     return entry
 
 
+def _read_inside(gen: Path, name: str) -> bytes:
+    """Read a fixture file, refusing links (they could point outside the fixtures)."""
+    path = gen / name
+    if path.is_symlink() or path.resolve().parent != gen.resolve():
+        raise FixtureError(
+            f"{path} is a link or leaves the fixture folder; re-record",
+            details={"path": str(path)},
+        )
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        raise FixtureError(f"unreadable fixture file {path}: {exc}") from exc
+
+
 class ReplaySession(requests.Session):
-    """Serves recorded responses by request key; never opens a connection."""
+    """Serves recorded responses by request key; never opens a connection.
+
+    The live generation is read in full up front, so a concurrent re-record
+    cannot swap pages under a replay in progress.
+    """
 
     def __init__(self, root: Path) -> None:
         super().__init__()
-        index_path = root / INDEX
+        gen = current_generation(root)
+        index_path = gen / INDEX
         try:
-            index = json.loads(index_path.read_text(encoding="utf-8"))
-        except FileNotFoundError as exc:
-            raise FixtureError(
-                f"no recorded responses at {root}; record first with --record",
-                details={"path": str(root)},
-            ) from exc
-        except (OSError, ValueError) as exc:
+            index = json.loads(_read_inside(gen, INDEX))
+        except ValueError as exc:
             raise FixtureError(f"unreadable fixture index {index_path}: {exc}") from exc
         if not isinstance(index, dict) or index.get("format") != FIXTURE_FORMAT:
             raise FixtureError(
                 f"{index_path} is not fixture format {FIXTURE_FORMAT}; re-record",
                 details={"path": str(index_path)},
             )
-        self._root = root
-        self._queue: dict[str, deque[dict[str, Any]]] = defaultdict(deque)
+        self._root = gen
+        self._queue: dict[str, deque[tuple[dict[str, Any], bytes]]] = defaultdict(deque)
         for n, entry in enumerate(index.get("responses") or [], start=1):
-            self._queue[_check_entry(entry, index_path, n)["request"]].append(entry)
+            _check_entry(entry, index_path, n)
+            body = entry.get("body")
+            content = _read_inside(gen, body) if body else b""
+            self._queue[entry["request"]].append((entry, content))
 
-    def send(self, request: Any, **kwargs: Any) -> requests.Response:  # noqa: ARG002
+    def send(self, request: Any, **kwargs: Any) -> requests.Response:
         key = request_key(request.method or "GET", request.url)
         if not self._queue.get(key):
             raise ReplayMissError(
@@ -315,13 +385,13 @@ class ReplaySession(requests.Session):
                 "(the interval, params, or paginator may have changed)",
                 details={"request": key, "path": str(self._root)},
             )
-        entry = self._queue[key].popleft()
+        entry, content = self._queue[key].popleft()
         response = requests.Response()
         response.status_code = int(entry["status"])
         response.headers = CaseInsensitiveDict(entry.get("headers") or {})
-        body = entry.get("body")
-        response._content = (self._root / body).read_bytes() if body else b""  # noqa: SLF001
+        response._content = content  # noqa: SLF001
         response.encoding = "utf-8"
         response.url = request.url
         response.request = request
-        return response
+        # Same as a live send: dlt's HTTP-error handler is a response hook.
+        return dispatch_hook("response", request.hooks, response, **kwargs)

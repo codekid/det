@@ -61,7 +61,8 @@ det extract -p acme.orders -s 2026-01-01 --replay fixtures   # offline; no secre
 ```
 
 `--record` saves every response under `DIR/<pipeline>/` (`index.json` plus one
-JSON body per page) while the extract runs normally. Before anything is written:
+JSON body per page, in a `gen-*` folder named by `CURRENT`) while the extract runs
+normally. Before anything is written:
 
 - the credential is replaced with `[redacted:secret]` in URLs, headers, and bodies;
 - records at `record_path` have schema `x-det-pii` paths redacted and string values
@@ -72,21 +73,32 @@ JSON body per page) while the extract runs normally. Before anything is written:
 
 The envelope around the records (cursors, totals, `Link`) keeps its structure so
 pagination replays; only its string values matching a personal-data pattern are
-redacted. Request URLs are not masked (replay matches on them), so a query
-parameter carrying personal data is saved as-is. Masking uses the schema as it is
+redacted. Request keys get the same treatment after URL-decoding: the credential
+(also in its URL-encoded forms) and PII-looking path segments or query values are
+redacted, and replay cleans its requests the same way so a redacted cursor still
+matches. Other personal data in a URL is saved as-is. Masking uses the schema as it is
 at record time, so an `onboard --record` against a placeholder schema only gets the
 pattern scan; re-record once the schema is tagged. Review fixtures before
 committing or sharing them.
 
-A recording is written to `DIR/<pipeline>.recording/` and only replaces the
-previous fixtures when the extract succeeds, so a failed re-record keeps the old set.
+A recording is staged in `DIR/<pipeline>/.staging-*/` and becomes the live
+generation (an atomic `CURRENT` swap) only after the raw manifest is published, so a
+failed or concurrent re-record never leaves a mixed set. Superseded generations are
+pruned once they are an hour old. A replay loads one generation in full at start.
+
+Replayed raw runs are stamped in their manifest, and `det load` without
+`--extract-run-datetime` skips them so test data is never picked as "latest"
+(`run` and `onboard` pin the run they just extracted). Schema drafting treats
+`[redacted:<category>]` values as tagged PII, so onboarding from fixtures keeps tags.
 
 `--replay` serves the saved responses back by request (method + URL, query order
 ignored) and never opens a connection. A request with no recording fails with
 `replay_miss`; changing the interval, params, or paginator means re-recording.
 Fixtures are treated as untrusted: an index entry with a malformed status or
-headers, or a body that is not a `NNN.json` name beside `index.json`, fails with
-`fixture_invalid`. Both flags are bound into approvals and stamped on the raw
+headers, a body that is not a `NNN.json` name beside `index.json`, a symlinked file,
+or a `CURRENT` that does not name a `gen-*` folder fails with `fixture_invalid`.
+Replayed responses run the request's response hooks like a live send, so a recorded
+401 still raises. Both flags are bound into approvals and stamped on the raw
 manifest as `rest_fixtures` (`mode`, and `dir` as passed, e.g. `fixtures/acme.orders`).
 There is deliberately no environment variable, so scheduled runs can't pick replay
 up from their environment.
