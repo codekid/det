@@ -39,3 +39,5 @@ class ManifestPayload(TypedDict, total=False):
     lake_layout: int
     artifacts: list[ManifestArtifact]
     validation: ManifestValidation
+    # Set when the extract recorded or replayed REST fixtures: {"mode", "dir"}.
+    rest_fixtures: dict[str, str]

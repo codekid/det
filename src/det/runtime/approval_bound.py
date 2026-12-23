@@ -13,10 +13,13 @@ LAKE_LAYER_PARAMS: frozenset[str] = frozenset(
     {"lake_path", "lake_path_raw", "lake_path_bronze", "lake_path_ops"}
 )
 
+# REST fixture dirs: --record writes fixtures, --replay changes what lands in raw.
+FIXTURE_PARAMS: frozenset[str] = frozenset({"record", "replay"})
+
 # command → Typer param names that change what/where is written.
 APPROVAL_BOUND_PARAMS: dict[str, frozenset[str]] = {
     "extract": frozenset(
-        {"pipeline", "interval_start", "interval_end", *LAKE_LAYER_PARAMS, "set_"}
+        {"pipeline", "interval_start", "interval_end", *LAKE_LAYER_PARAMS, "set_", *FIXTURE_PARAMS}
     ),
     "load": frozenset(
         {
@@ -29,7 +32,7 @@ APPROVAL_BOUND_PARAMS: dict[str, frozenset[str]] = {
         }
     ),
     "run": frozenset(
-        {"pipeline", "interval_start", "interval_end", *LAKE_LAYER_PARAMS, "set_"}
+        {"pipeline", "interval_start", "interval_end", *LAKE_LAYER_PARAMS, "set_", *FIXTURE_PARAMS}
     ),
     "migrate": frozenset(
         {
@@ -88,7 +91,7 @@ APPROVAL_BOUND_PARAMS: dict[str, frozenset[str]] = {
         }
     ),
     "onboard": frozenset(
-        {"pipeline", "interval_start", "interval_end", "pii", *LAKE_LAYER_PARAMS}
+        {"pipeline", "interval_start", "interval_end", "pii", *LAKE_LAYER_PARAMS, *FIXTURE_PARAMS}
     ),
     "init-source": frozenset(
         {
@@ -181,5 +184,6 @@ CLI_ONLY_BOUND_PARAMS: dict[str, frozenset[str]] = {
 __all__ = [
     "APPROVAL_BOUND_PARAMS",
     "CLI_ONLY_BOUND_PARAMS",
+    "FIXTURE_PARAMS",
     "LAKE_LAYER_PARAMS",
 ]

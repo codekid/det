@@ -58,6 +58,7 @@ _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
 _PHONE = re.compile(r"^\+?[\d\s().-]{7,20}$")
 _IPV4 = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
 _CARD = re.compile(r"^[\d -]{13,23}$")
+_MARKER = re.compile(r"^\[redacted:([\w-]+)\]$")
 _MAX_VALUES = 200
 
 
@@ -195,6 +196,11 @@ def _value_category(values: list[Any]) -> tuple[str, str] | None:
     texts = [str(v).strip() for v in values if isinstance(v, (str, int)) and str(v).strip()]
     if not texts:
         return None
+    # Masked samples (e.g. replay fixtures) keep their tag via the marker.
+    marked = [m.group(1) for t in texts if (m := _MARKER.match(t))]
+    if len(marked) * 2 > len(texts):
+        cat = max(set(marked), key=marked.count)
+        return ("direct" if cat == SUSPECTED else cat), "redacted"
     for cat, name, match in _CHECKS:
         if sum(1 for t in texts if match(t)) * 2 > len(texts):
             return cat, name

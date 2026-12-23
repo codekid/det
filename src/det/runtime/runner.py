@@ -10,7 +10,13 @@ from det.destinations.models import (
     lake_roots_for,
     raw_dataset_dir,
 )
-from det.errors import DetConflictError, DetContractError, DetNotFoundError, reraise_as_plugin
+from det.errors import (
+    DetConflictError,
+    DetContractError,
+    DetError,
+    DetNotFoundError,
+    reraise_as_plugin,
+)
 from det.logging import bound_run_context, get_logger, sanitize_lake_uri, update_run_context
 from det.plugins import load_plugins
 from det.runtime.bronze_land import BronzeLandParams, land_bronze_partition
@@ -45,6 +51,15 @@ from det.runtime.receipts import record_attempt, sum_artifact_bytes
 from det.runtime.registry import get_ingestion, get_source
 from det.runtime.settings import DetSettings, use_settings
 from det.sources.base import Interval, merge_source_config
+from det.sources.replay import (
+    RestFixtures,
+    commit_recording,
+    discard_recording,
+    record_masker,
+    recording,
+    rest_fixtures,
+)
+from det.sources.rest import RestApiSource
 from det.validation.jsonschema_validator import load_json_schema
 
 logger = get_logger(__name__)
@@ -158,6 +173,26 @@ class PipelineRunner:
                 lock_ttl_sec=lock_ttl_sec,
             )
 
+    def _rest_fixtures(self, config: PipelineConfig, source: object) -> RestFixtures | None:
+        record, replay = self.settings.rest_record_dir, self.settings.rest_replay_dir
+        base = record or replay
+        if base is None:
+            return None
+        if not isinstance(source, RestApiSource):
+            # Fail closed: other sources would ignore the flag and hit the network.
+            raise DetError(
+                f"--record/--replay need a RestApiSource pipeline; {config.source.type} is not one",
+                code="replay_unsupported",
+                details={"source": config.source.type},
+            )
+        root = (base if base.is_absolute() else self.project_root / base) / config.name
+        if replay is not None:
+            return RestFixtures("replay", root)
+        schema_file = resolve_path(self.project_root, config.schema_path)
+        schema = load_json_schema(schema_file) if schema_file.is_file() else {}
+        snake = config.bronze.naming.style == "snake_case"
+        return recording(root, record_masker(schema, snake=snake))
+
     def _extract(
         self,
         pipeline: PipelineConfig | Path | str,
@@ -172,6 +207,7 @@ class PipelineRunner:
         config = self._load_config(pipeline, overrides)
         source = get_source(config.source.type, project_root=self.project_root)
         effective = merge_source_config(source.defaults(), config.source.overrides)
+        fixtures = self._rest_fixtures(config, source)
         start_iso, end_iso = resolve_interval(interval_start, interval_end)
         interval = Interval(start=start_iso, end=end_iso)
         roots = self._lake_roots(config.destination)
@@ -246,9 +282,10 @@ class PipelineRunner:
                     )
                     try:
                         try:
-                            artifacts = source.extract_to_raw(
-                                config=effective, interval=interval, data_dir=data_dir
-                            )
+                            with rest_fixtures(fixtures):
+                                artifacts = source.extract_to_raw(
+                                    config=effective, interval=interval, data_dir=data_dir
+                                )
                         except Exception as exc:
                             reraise_as_plugin(exc, plugin=source.name, action="extract_to_raw")
                         check_raw_hygiene(raw_dir, artifacts)
@@ -270,16 +307,26 @@ class PipelineRunner:
                                 "artifacts": artifacts,
                             },
                         )
+                        if fixtures is not None:
+                            base = self.settings.rest_record_dir or self.settings.rest_replay_dir
+                            manifest_payload["rest_fixtures"] = {
+                                "mode": fixtures.mode,
+                                "dir": Path(str(base), config.name).as_posix(),
+                            }
                         assert_lease_held(lease, store=None if lease is None else lease.store)
                         write_manifest(raw_dir, manifest_payload)
                     except LeaseFencedError:
                         # Bytes may still be useful for ops; do not scrub the
                         # prefix when publish was refused by the lease fence.
+                        discard_recording(fixtures)
                         raise
                     except Exception:
+                        discard_recording(fixtures)
                         if not is_committed_raw_dir(raw_dir):
                             raw_dir.rmtree(ignore_errors=True)
                         raise
+                    # Fixtures go live only once the raw run they came from is published.
+                    commit_recording(fixtures)
                     receipt.artifacts = len(artifacts)
                     receipt.raw_bytes = sum_artifact_bytes(artifacts)
                     logger.info(
@@ -518,4 +565,11 @@ class PipelineRunner:
         )
         if not runs:
             raise DetNotFoundError(f"No committed extract runs under {existing[0]}")
-        return runs[-1]
+        # Replayed runs are test data; only a pinned load (run/onboard pin) picks them up.
+        for run in reversed(runs):
+            if read_manifest(run).get("rest_fixtures", {}).get("mode") != "replay":
+                return run
+        raise DetNotFoundError(
+            f"Only replayed extract runs under {existing[0]}; "
+            "pass --extract-run-datetime to load one"
+        )

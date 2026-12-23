@@ -32,6 +32,7 @@ from det.sources.http_json import (
     source_bearer_token,
     write_json_page,
 )
+from det.sources.replay import RecordingSession, ReplaySession, active_fixtures
 
 logger = get_logger(__name__)
 
@@ -192,17 +193,34 @@ class RestApiSource:
 
         check_url(base_url + path)
         RESTClient, rest_auth, _paginators = require_dlt_rest()
-        token = source_bearer_token(config, source_name=self.name)
-        if token and urllib.parse.urlsplit(base_url).scheme != "https":
-            raise HttpError(
-                "refusing to send a credential over plain http; use an https base_url",
-                code="http_insecure",
-            )
+        fixtures = active_fixtures()
+        token: str | None = None
+        session: Any = None
+        if fixtures is not None and fixtures.mode == "replay":
+            session = ReplaySession(fixtures.root)
+        else:
+            token = source_bearer_token(config, source_name=self.name)
+            if token and urllib.parse.urlsplit(base_url).scheme != "https":
+                raise HttpError(
+                    "refusing to send a credential over plain http; use an https base_url",
+                    code="http_insecure",
+                )
+            if fixtures is not None and fixtures.staging is not None:
+                from dlt.sources.helpers.requests.retry import Client  # noqa: PLC0415
+
+                session = RecordingSession(
+                    Client(raise_for_status=False).session,
+                    fixtures.staging,
+                    token=token,
+                    record_path=record_path,
+                    mask_record=fixtures.mask_record,
+                )
         client = RESTClient(
             base_url=base_url,
             auth=_https_bearer(rest_auth, token) if token else None,
             paginator=build_paginator(config.get("paginator")),
             headers=headers,
+            session=session,
         )
         logger.info("Fetching REST pages", source=self.name, path=path, params=params)
         artifacts: list[dict[str, Any]] = []

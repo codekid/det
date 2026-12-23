@@ -531,6 +531,17 @@ def _lake_argv(
     return argv
 
 
+def _fixture_argv(record: str | None, replay: str | None) -> list[str]:
+    if record is not None and replay is not None:
+        raise ApprovalError("approval_plan_invalid", "--record and --replay cannot be combined")
+    for flag, value in (("--record", record), ("--replay", replay)):
+        if value is not None:
+            if not value.strip():
+                raise ApprovalError("approval_plan_invalid", f"{flag} needs a directory")
+            return [flag, value]
+    return []
+
+
 def extract_write_argv(
     pipeline: str,
     interval_start: str,
@@ -541,6 +552,8 @@ def extract_write_argv(
     lake_path_bronze: str | None = None,
     lake_path_ops: str | None = None,
     set_: Sequence[str] | None = None,
+    record: str | None = None,
+    replay: str | None = None,
 ) -> list[str]:
     argv = ["extract", "-p", _norm_pipeline(pipeline), "-s", _require_interval(interval_start)]
     end = _norm_interval(interval_end)
@@ -554,6 +567,7 @@ def extract_write_argv(
             lake_path_ops=lake_path_ops,
         )
     )
+    argv.extend(_fixture_argv(record, replay))
     argv.extend(_set_argv(set_))
     return argv
 
@@ -598,6 +612,8 @@ def run_write_argv(
     lake_path_bronze: str | None = None,
     lake_path_ops: str | None = None,
     set_: Sequence[str] | None = None,
+    record: str | None = None,
+    replay: str | None = None,
 ) -> list[str]:
     argv = ["run", "-p", _norm_pipeline(pipeline), "-s", _require_interval(interval_start)]
     end = _norm_interval(interval_end)
@@ -611,6 +627,7 @@ def run_write_argv(
             lake_path_ops=lake_path_ops,
         )
     )
+    argv.extend(_fixture_argv(record, replay))
     argv.extend(_set_argv(set_))
     return argv
 
@@ -764,6 +781,8 @@ def onboard_write_argv(
     lake_path_raw: str | None = None,
     lake_path_bronze: str | None = None,
     lake_path_ops: str | None = None,
+    record: str | None = None,
+    replay: str | None = None,
 ) -> list[str]:
     argv = ["onboard", "-p", _norm_pipeline(pipeline), "-s", _require_interval(interval_start)]
     end = _norm_interval(interval_end)
@@ -779,6 +798,7 @@ def onboard_write_argv(
             lake_path_ops=lake_path_ops,
         )
     )
+    argv.extend(_fixture_argv(record, replay))
     return argv
 
 
