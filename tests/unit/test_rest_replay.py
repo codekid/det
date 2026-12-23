@@ -31,6 +31,7 @@ from det.sources.replay import (
     ReplayMissError,
     ReplaySession,
     RestFixtures,
+    _scrub,
     commit_recording,
     current_generation,
     discard_recording,
@@ -478,7 +479,7 @@ def test_pii_suggestions_keep_tags_from_masked_samples() -> None:
 
 def test_lowercase_escaped_credentials_are_scrubbed_and_still_replay(tmp_path: Path) -> None:
     token = "example+token/value"  # noqa: S105
-    link = "https://x/v1?page=2&token=example%2btoken%2fValue"
+    link = "https://x/v1?page=2&token=example%2btoken%2fvalue"
 
     class _Inner:
         def send(self, request: Any, **_kw: Any) -> requests.Response:
@@ -534,3 +535,33 @@ def test_commit_spares_running_recordings_and_waits_for_replay_loads(tmp_path: P
     assert slow.staging is not None and slow.staging.is_dir()
     commit_recording(slow)
     assert current_generation(root).name.startswith("gen-")
+
+
+def test_scrub_catches_escaped_unreserved_characters() -> None:
+    token = "example+token/value"  # noqa: S105
+    link = "https://x/v1?page=2&token=%65xample%2Btoken%2fv%61lue"
+    scrubbed = _scrub({"next": link}, token)["next"]
+    assert "xample" not in scrubbed and "lue" not in scrubbed
+    assert request_key("GET", link, token) == request_key("GET", scrubbed)
+
+
+def test_replay_locks_through_a_read_only_lock_file(tmp_path: Path) -> None:
+    import fcntl  # noqa: PLC0415
+    import os  # noqa: PLC0415
+
+    root = _fixture_set(tmp_path / "fx", [])
+    lock = root / ".lock"
+    lock.write_text("")
+    lock.chmod(0o444)
+    fd = os.open(lock, os.O_RDONLY)
+    fcntl.flock(fd, fcntl.LOCK_EX)  # a commit in progress
+    loaded = threading.Event()
+    worker = threading.Thread(target=lambda: (ReplaySession(root), loaded.set()))
+    worker.start()
+    try:
+        assert not loaded.wait(0.3)  # replay waits for the commit
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+    worker.join(5)
+    assert loaded.is_set()

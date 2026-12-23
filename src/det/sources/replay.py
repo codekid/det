@@ -136,19 +136,26 @@ def current_generation(root: Path) -> Path:
 
 
 @contextmanager
-def _root_lock(root: Path, *, shared: bool) -> Iterator[None]:
-    """flock on ``root/.lock``: commits are exclusive, replay loads are shared."""
+def _root_lock(root: Path, *, shared: bool) -> Iterator[bool]:
+    """flock on ``root/.lock``: commits are exclusive, replay loads are shared.
+
+    Yields whether the lock is held. A reader without write access locks through a
+    read-only handle; with no lock file it can open at all, it gets ``False``.
+    """
+    path = str(root / _LOCK)
     try:
-        fd = os.open(str(root / _LOCK), os.O_CREAT | os.O_RDWR, 0o644)
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
     except OSError:
         if not shared:
             raise
-        # Read-only fixtures (e.g. a checkout) cannot be committed to either.
-        yield
-        return
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError:
+            yield False
+            return
     try:
         fcntl.flock(fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
-        yield
+        yield True
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
@@ -210,15 +217,13 @@ def record_masker(schema: dict[str, Any], *, snake: bool) -> Callable[[Any], Any
 
 @functools.lru_cache(maxsize=8)
 def _token_pattern(token: str) -> re.Pattern[str]:
-    """The credential as sent or URL-encoded; case-insensitive so ``%2b`` matches ``%2B``."""
-    forms = {
-        token,
-        urllib.parse.quote(token),
-        urllib.parse.quote(token, safe=""),
-        urllib.parse.quote_plus(token),
-    }
-    alternatives = sorted(forms, key=len, reverse=True)
-    return re.compile("|".join(map(re.escape, alternatives)), re.IGNORECASE)
+    """The credential with any mix of raw and percent-encoded characters (any hex case)."""
+    chars = []
+    for ch in token:
+        encoded = "".join(f"%(?i:{b:02x})" for b in ch.encode())
+        plus = r"|\+" if ch == " " else ""
+        chars.append(f"(?:{re.escape(ch)}|{encoded}{plus})")
+    return re.compile("".join(chars))
 
 
 def _scrub(value: Any, token: str | None) -> Any:
@@ -377,6 +382,8 @@ def _read_inside(gen: Path, name: str) -> bytes:
         )
     try:
         return path.read_bytes()
+    except FileNotFoundError:
+        raise
     except OSError as exc:
         raise FixtureError(f"unreadable fixture file {path}: {exc}") from exc
 
@@ -391,8 +398,16 @@ class ReplaySession(requests.Session):
     def __init__(self, root: Path) -> None:
         super().__init__()
         self._queue: dict[str, deque[tuple[dict[str, Any], bytes]]] = defaultdict(deque)
-        with _root_lock(root, shared=True):
-            self._root = self._load(current_generation(root))
+        with _root_lock(root, shared=True) as locked:
+            for attempt in range(3):
+                try:
+                    self._root = self._load(current_generation(root))
+                    break
+                except FileNotFoundError as exc:
+                    # Unlocked readers can race a commit's prune; reload from CURRENT.
+                    if locked or attempt == 2:
+                        raise FixtureError(f"fixture file missing: {exc.filename}") from exc
+                    self._queue.clear()
 
     def _load(self, gen: Path) -> Path:
         index_path = gen / INDEX

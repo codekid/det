@@ -65,7 +65,7 @@ JSON body per page, in a `gen-*` folder named by `CURRENT`) while the extract ru
 normally. Before anything is written:
 
 - the credential is replaced with `[redacted:secret]` in URLs, headers, and bodies,
-  including URL-encoded spellings in either letter case (`%2B` or `%2b`);
+  including any mix of raw and percent-encoded characters (`%2B`, `%2b`, `%65`);
 - records at `record_path` have schema `x-det-pii` paths redacted and string values
   matching a personal-data pattern (email, phone, card, IPv4) replaced with
   `[redacted:suspected]` — numbers keep their type;
@@ -86,7 +86,8 @@ A recording is staged in `DIR/<pipeline>/.staging-*/` and becomes the live
 generation (an atomic `CURRENT` swap) only after the raw manifest is published, so a
 failed or concurrent re-record never leaves a mixed set. Commits take an exclusive
 lock on `DIR/<pipeline>/.lock` and keep the new and the previous generation; a replay
-loads one generation in full under a shared lock, so it never sees a deletion.
+loads one generation in full under a shared lock (through a read-only handle when
+it can't write the lock file), so it never sees a deletion.
 Staging folders are only removed by their own run; one left by a crashed process
 is safe to delete once no recording is running.
 
