@@ -122,7 +122,17 @@ class PostgresApprovalStore:
                     """
                     )
                 elif not has_source:
-                    cur.execute(f"ALTER TABLE {self._qual} ADD COLUMN IF NOT EXISTS source TEXT")
+                    alter = f"ALTER TABLE {self._qual} ADD COLUMN IF NOT EXISTS source TEXT"
+                    try:
+                        cur.execute(alter)
+                    except Exception as exc:
+                        if getattr(exc, "sqlstate", None) != "42501":
+                            raise
+                        raise ApprovalError(
+                            "approval_store_upgrade_required",
+                            f"approval table {self._qual} needs the source column; "
+                            f"run once as the table owner: {alter}",
+                        ) from exc
                 if not has_index:
                     cur.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {self._qual} (status)")
             conn.commit()
