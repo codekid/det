@@ -501,6 +501,52 @@ def test_run_onboard_survives_a_failing_progress_callback(
     assert result.load.rows == 3
 
 
+def test_run_onboard_resolves_a_relative_pipeline_and_uses_one_lake(
+    tmp_path: Path, api: str, monkeypatch
+) -> None:
+    from det.runtime.settings import get_active_settings  # noqa: PLC0415
+    from det.scaffold.onboard import run_onboard  # noqa: PLC0415
+
+    root = tmp_path / "project"
+    root.mkdir()
+    _fresh_rest_pipeline(root, api)
+    lake = tmp_path / "sandbox-lake"
+    kw = _onboard_kw(root, 1)
+    kw["settings"] = kw["settings"].with_overrides(lake_override=str(lake))
+    dbt_lakes: list[str | None] = []
+
+    def fake_dbt(**kwargs: Any) -> DbtRunResult:
+        active = get_active_settings()
+        dbt_lakes.append(active.lake_override if active else None)
+        assert "lake_path" not in kwargs
+        return _fake_dbt(0)(**kwargs)
+
+    monkeypatch.setattr("det.scaffold.onboard.run_dbt", fake_dbt)
+    monkeypatch.chdir(tmp_path)  # relative ref must not resolve against cwd
+    result = run_onboard(Path("configs/pipelines/acme/items.yaml"), **kw)
+    assert result.load.rows == 3
+    assert str(result.load.partition_dir).startswith(str(lake))
+    assert dbt_lakes == [str(lake)]
+
+
+def test_onboard_step_error_pickle_keeps_the_cause_code() -> None:
+    import pickle  # noqa: PLC0415
+
+    from det.errors import error_code, error_details  # noqa: PLC0415
+    from det.scaffold.onboard import OnboardStepError  # noqa: PLC0415
+
+    cause = NamingCollisionError("dup", details={"column": "a_b"})
+    try:
+        raise OnboardStepError("load", "NamingCollisionError: dup") from cause
+    except OnboardStepError as err:
+        clone = pickle.loads(pickle.dumps(err))  # noqa: S301 - round-trip of our own object
+    assert (clone.step, error_code(clone), error_details(clone)) == (
+        "load",
+        "naming_collision",
+        {"column": "a_b"},
+    )
+
+
 def test_onboard_step_error_pickles() -> None:
     import pickle  # noqa: PLC0415
 

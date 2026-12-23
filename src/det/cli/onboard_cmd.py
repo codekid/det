@@ -117,7 +117,6 @@ def onboard_cmd(
                 interval_start=start_iso,
                 interval_end=end_iso,
                 pii=mode,
-                lake_path=lake_path,
                 on_step=_step,
             )
     except OnboardStepError as exc:

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from det.errors import DetError
+from det.errors import DetError, error_code, error_details
 from det.logging import get_logger
 from det.plugins import load_plugins
 from det.runtime.config import PipelineConfig, load_pipeline_config, resolve_path
@@ -172,7 +172,9 @@ class OnboardStepError(DetError):
         self.step = step
 
     def __reduce__(self) -> tuple[Any, ...]:
-        return (type(self), (self.step, *self.args), self.__dict__)
+        # __cause__ is not pickled; keep the code/details it supplied.
+        state = {**self.__dict__, "code": error_code(self), "details": error_details(self)}
+        return (type(self), (self.step, *self.args), state)
 
 
 @dataclass(frozen=True)
@@ -237,13 +239,13 @@ def run_onboard(
     interval_start: str,
     interval_end: str,
     pii: PiiMode = "none",
-    lake_path: str | None = None,
     on_step: OnStep | None = None,
 ) -> OnboardResult:
     """Run extract → schema → load → scaffold-dbt → dbt build for one pipeline.
 
-    Writes go where *settings* point (lake roots) and to *project_root* (schema,
-    dbt models). The dbt target and analytics database still come from the
+    *pipeline* may be relative to *project_root*. Every step, dbt included, uses
+    the lake roots in *settings* (put CLI lake flags there). Writes also go to
+    *project_root* (schema, dbt models). The dbt target and analytics database still come from the
     process environment (``DET_DBT_TARGET``, ``DET_ANALYTICS_DUCKDB``, …).
     Callers own approval gating: ``det onboard`` claims and consumes its approval
     around this call. Raises ``OnboardStepError`` at the first failing step, with
@@ -251,6 +253,7 @@ def run_onboard(
     never fail the run.
     """
     root = project_root
+    pipeline = resolve_path(root, str(pipeline))
     total = len(ONBOARD_STEPS)
     step = ONBOARD_STEPS[0]
 
@@ -305,7 +308,6 @@ def run_onboard(
                     project_root=root,
                     command="build",
                     exclude=analytics_exclude(None),
-                    lake_path=lake_path,
                     pipeline=pipeline,
                 )
         except DbtNotInstalledError as exc:
