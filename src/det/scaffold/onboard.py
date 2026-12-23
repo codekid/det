@@ -7,19 +7,25 @@ decided once, up front, by the person approving the bundle.
 
 from __future__ import annotations
 
+import json
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from det.errors import DetError
 from det.plugins import load_plugins
-from det.runtime.config import PipelineConfig, resolve_path
+from det.runtime.config import PipelineConfig, load_pipeline_config, resolve_path
+from det.runtime.dbt_runner import DbtNotInstalledError, analytics_exclude, run_dbt
 from det.runtime.ids import dbt_model_slug
+from det.runtime.lease import LeaseHeldError
 from det.runtime.manifest import LakePath, read_manifest
 from det.runtime.naming import apply_naming
 from det.runtime.registry import get_source
+from det.runtime.runner import ExtractResult, PipelineRunner, RunResult
+from det.runtime.settings import DetSettings, use_settings
+from det.scaffold.dbt import scaffold_dbt
 from det.scaffold.flatten import flattened_roots, plan_flatten
 from det.sources.base import Interval, merge_source_config
 from det.sources.http_json import stop_at_page_cap
@@ -135,6 +141,178 @@ def draft_schema(
         warnings=list(inferred.warnings),
         pii=tags,
         rows=len(named),
+    )
+
+
+ONBOARD_STEPS: tuple[str, ...] = ("extract", "schema", "load", "scaffold-dbt", "dbt build")
+
+# on_step(number, total, name, detail) after each step succeeds.
+OnStep = Callable[[int, int, str, str], None]
+
+
+class OnboardStepError(DetError):
+    """An onboarding step failed; ``step`` names it.
+
+    ``code`` is set only for failures this module detects itself, so
+    ``error_code`` otherwise reports the cause's code (e.g. ``naming_collision``).
+    """
+
+    def __init__(
+        self,
+        step: str,
+        message: str,
+        *,
+        code: str | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, code=code, details=details)
+        self.step = step
+
+
+@dataclass(frozen=True)
+class OnboardResult:
+    extract: ExtractResult
+    load: RunResult
+    schema_drafted: bool
+    scaffolded: list[str]
+
+
+def _display(path: Path, root: Path) -> str:
+    return str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
+
+
+def _write_drafted_schema(
+    config: PipelineConfig, root: Path, settings: DetSettings, raw_dir: LakePath, pii: PiiMode
+) -> str:
+    try:
+        from det.mcp.generate import schema_to_yaml  # noqa: PLC0415
+    except ImportError as exc:
+        raise OnboardStepError(
+            "schema",
+            "drafting a schema needs the mcp extra: pip install 'det-elt[mcp]'",
+            code="missing_extra",
+            details={"extra": "mcp"},
+        ) from exc
+    with use_settings(settings):
+        records = records_from_run(config, root, raw_dir)
+    if not records:
+        raise OnboardStepError(
+            "schema",
+            "extract returned no rows, so there is nothing to draft a schema from; "
+            "widen the interval or check source.overrides",
+            code="empty_response",
+        )
+    draft = draft_schema(config, records, pii=pii)
+    pending = scaffold_pending_path(config, root)
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    pending.touch()
+    path = resolve_path(root, config.schema_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Same rule as load_json_schema: YAML only for .yaml/.yml, JSON otherwise.
+    text = (
+        schema_to_yaml(draft.schema)
+        if path.suffix in (".yaml", ".yml")
+        else json.dumps(draft.schema, indent=2) + "\n"
+    )
+    path.write_text(text, encoding="utf-8")
+    fields = len(draft.schema.get("properties") or {})
+    lines = [f"drafted {_display(path, root)} from {draft.rows} rows ({fields} fields)"]
+    lines += [f"  warning: {w}" for w in draft.warnings]
+    applied = "tagged" if pii == "suggested" else "not tagged (--pii none)"
+    lines += [f"  pii: {t['path']} looks like {t['category']}, {applied}" for t in draft.pii]
+    return "\n".join(lines)
+
+
+def run_onboard(
+    pipeline: Path,
+    *,
+    project_root: Path,
+    settings: DetSettings,
+    interval_start: str,
+    interval_end: str,
+    pii: PiiMode = "none",
+    lake_path: str | None = None,
+    on_step: OnStep | None = None,
+) -> OnboardResult:
+    """Run extract → schema → load → scaffold-dbt → dbt build for one pipeline.
+
+    Writes go where *settings* point (lake roots) and to *project_root* (schema,
+    dbt models). Callers own approval gating: ``det onboard`` claims and consumes
+    its approval around this call. Raises ``OnboardStepError`` at the first
+    failing step, with the original exception as ``__cause__``.
+    """
+    root = project_root
+    total = len(ONBOARD_STEPS)
+    step = ONBOARD_STEPS[0]
+
+    def done(detail: str) -> None:
+        if on_step is not None:
+            on_step(ONBOARD_STEPS.index(step) + 1, total, step, detail)
+
+    try:
+        runner = PipelineRunner(settings=settings)
+        extracted = runner.extract(
+            pipeline, interval_start=interval_start, interval_end=interval_end
+        )
+        done(f"{extracted.artifacts} artifact(s) → {extracted.raw_dir}")
+
+        step = "schema"
+        config = load_pipeline_config(pipeline)
+        drafted = schema_is_placeholder(config, root)
+        if drafted:
+            done(_write_drafted_schema(config, root, settings, extracted.raw_dir, pii))
+        else:
+            done(f"kept {config.schema_path}")
+
+        step = "load"
+        loaded = runner.load(
+            pipeline,
+            interval_start=interval_start,
+            interval_end=interval_end,
+            extract_run_datetime=extracted.extract_run_datetime,
+        )
+        done(f"{loaded.rows} row(s) → {loaded.partition_dir}")
+
+        step = "scaffold-dbt"
+        config = load_pipeline_config(pipeline)
+        with use_settings(settings):
+            pending = scaffold_pending_path(config, root)
+            scaffolded = scaffold_dbt(
+                config, project_root=root, force=pending.is_file(), warn=False
+            )
+            pending.unlink(missing_ok=True)
+        written = [_display(Path(p), root) for p in scaffolded.written]
+        models = [w for w in written if w.endswith(".sql") and "/models/" in f"/{w}"]
+        done(", ".join(written) if models else "models already present")
+
+        step = "dbt build"
+        try:
+            with use_settings(settings):
+                result = run_dbt(
+                    project_root=root,
+                    command="build",
+                    exclude=analytics_exclude(None),
+                    lake_path=lake_path,
+                    pipeline=pipeline,
+                )
+        except DbtNotInstalledError as exc:
+            raise OnboardStepError(step, str(exc), code="dbt_not_installed") from exc
+        if result.returncode != 0:
+            raise OnboardStepError(
+                step,
+                f"exited {result.returncode} (output above)",
+                code="dbt_failed",
+                details={"returncode": result.returncode},
+            )
+        done("ok")
+    except OnboardStepError:
+        raise
+    except LeaseHeldError as exc:
+        raise OnboardStepError(step, str(exc)) from exc
+    except Exception as exc:
+        raise OnboardStepError(step, f"{type(exc).__name__}: {exc}") from exc
+    return OnboardResult(
+        extract=extracted, load=loaded, schema_drafted=drafted, scaffolded=written
     )
 
 

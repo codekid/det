@@ -20,6 +20,7 @@ from det.mcp.dry_run.onboard import onboard_dry_run
 from det.mcp.onboarding import onboarding_status
 from det.mcp.rest_suggest import suggest_rest_config
 from det.runtime.dbt_runner import DbtRunResult
+from det.runtime.naming import NamingCollisionError
 from det.runtime.registry import clear_registries, get_source
 from det.runtime.runner import PipelineRunner
 from det.scaffold.init_source import init_source, rest_overrides
@@ -374,7 +375,7 @@ def test_cli_onboard_runs_the_chain_and_prints_the_checklist(
     tmp_path: Path, api: str, monkeypatch
 ) -> None:
     _fresh_rest_pipeline(tmp_path, api)
-    monkeypatch.setattr("det.cli.onboard_cmd.run_dbt", _fake_dbt(0))
+    monkeypatch.setattr("det.scaffold.onboard.run_dbt", _fake_dbt(0))
     args = ["onboard", "-p", "acme.items", "-s", "2026-01-01", "--project-root", str(tmp_path)]
     out = _invoke(args)
     assert out.exit_code == 0, out.output
@@ -387,13 +388,48 @@ def test_cli_onboard_runs_the_chain_and_prints_the_checklist(
     schema = yaml.safe_load((tmp_path / "schemas/acme/items/items.schema.yaml").read_text())
     assert set(schema["properties"]) == {"id", "name"}
 
-    monkeypatch.setattr("det.cli.onboard_cmd.run_dbt", _fake_dbt(2))
+    monkeypatch.setattr("det.scaffold.onboard.run_dbt", _fake_dbt(2))
     again = _invoke([*args, "-s", "2026-01-02"])
     assert again.exit_code == 1
     assert "[2/5] schema: kept schemas/acme/items/items.schema.yaml" in again.output
     assert "[4/5] scaffold-dbt: models already present" in again.output
     assert "FAILED dbt build: exited 2" in again.output
     assert "[x] 6. Load to bronze: 2 bronze run(s)" in again.output
+
+
+def test_run_onboard_reports_each_step_and_codes_failures(
+    tmp_path: Path, api: str, monkeypatch
+) -> None:
+    from det.errors import error_code  # noqa: PLC0415
+    from det.runtime.settings import DetSettings  # noqa: PLC0415
+    from det.scaffold.onboard import OnboardStepError, run_onboard  # noqa: PLC0415
+
+    _fresh_rest_pipeline(tmp_path, api)
+    pipeline = tmp_path / "configs/pipelines/acme/items.yaml"
+    settings = DetSettings.from_env(project_root=tmp_path)
+    kw = {"project_root": tmp_path, "settings": settings, "interval_end": "2026-01-02"}
+    steps: list[tuple[int, int, str]] = []
+    monkeypatch.setattr("det.scaffold.onboard.run_dbt", _fake_dbt(0))
+    def record(n: int, total: int, step: str, _detail: str) -> None:
+        steps.append((n, total, step))
+
+    result = run_onboard(pipeline, interval_start="2026-01-01", on_step=record, **kw)
+    names = ["extract", "schema", "load", "scaffold-dbt", "dbt build"]
+    assert steps == [(i, 5, s) for i, s in enumerate(names, start=1)]
+    assert result.schema_drafted and result.load.rows == 3
+
+    monkeypatch.setattr("det.scaffold.onboard.run_dbt", _fake_dbt(2))
+    with pytest.raises(OnboardStepError) as dbt_failed:
+        run_onboard(pipeline, interval_start="2026-01-02", **{**kw, "interval_end": "2026-01-03"})
+    assert (dbt_failed.value.step, error_code(dbt_failed.value)) == ("dbt build", "dbt_failed")
+
+    def collide(*_a: Any, **_k: Any) -> None:
+        raise NamingCollisionError("dup")
+
+    monkeypatch.setattr(PipelineRunner, "load", collide)
+    with pytest.raises(OnboardStepError) as load_failed:
+        run_onboard(pipeline, interval_start="2026-01-03", **{**kw, "interval_end": "2026-01-04"})
+    assert (load_failed.value.step, error_code(load_failed.value)) == ("load", "naming_collision")
 
 
 def test_cli_onboard_regenerates_models_rendered_from_the_stub(
@@ -410,7 +446,7 @@ def test_cli_onboard_regenerates_models_rendered_from_the_stub(
     plan = onboard_dry_run("acme.items", interval_start="2026-01-01", root=tmp_path)
     scaffold = next(s for s in plan["steps"] if s["step"] == "scaffold-dbt")
     assert scaffold["do"].startswith("regenerate")
-    monkeypatch.setattr("det.cli.onboard_cmd.run_dbt", _fake_dbt(0))
+    monkeypatch.setattr("det.scaffold.onboard.run_dbt", _fake_dbt(0))
     out = _invoke(
         ["onboard", "-p", "acme.items", "-s", "2026-01-01", "--project-root", str(tmp_path)]
     )
@@ -424,7 +460,7 @@ def test_cli_onboard_retry_after_failed_load_still_regenerates_stub_models(
 ) -> None:
     _fresh_rest_pipeline(tmp_path, api, skip_dbt=False)
     stg = tmp_path / "dbt" / "models" / "silver" / "stg_acme__items.sql"
-    monkeypatch.setattr("det.cli.onboard_cmd.run_dbt", _fake_dbt(0))
+    monkeypatch.setattr("det.scaffold.onboard.run_dbt", _fake_dbt(0))
     args = ["onboard", "-p", "acme.items", "-s", "2026-01-01", "--project-root", str(tmp_path)]
 
     def boom(*_a: Any, **_k: Any) -> None:
@@ -449,7 +485,7 @@ def test_cli_onboard_interrupted_between_sql_and_yaml_writes_regenerates_on_retr
     silver = tmp_path / "dbt" / "models" / "silver"
     sources = silver / "sources.yml"
     pending = tmp_path / ".det" / "onboard" / "acme.items.scaffold-pending"
-    monkeypatch.setattr("det.cli.onboard_cmd.run_dbt", _fake_dbt(0))
+    monkeypatch.setattr("det.scaffold.onboard.run_dbt", _fake_dbt(0))
 
     def killed(*_a: Any, **_k: Any) -> None:
         raise KeyboardInterrupt  # not an Exception: no handler in onboard runs
@@ -482,7 +518,7 @@ def test_cli_onboard_writes_json_for_a_non_yaml_schema_suffix(
     doc = yaml.safe_load(pipeline.read_text())
     doc["schema"] = "schemas/acme/items/items.schema"
     pipeline.write_text(yaml.safe_dump(doc))
-    monkeypatch.setattr("det.cli.onboard_cmd.run_dbt", _fake_dbt(0))
+    monkeypatch.setattr("det.scaffold.onboard.run_dbt", _fake_dbt(0))
     out = _invoke(
         ["onboard", "-p", "acme.items", "-s", "2026-01-01", "--project-root", str(tmp_path)]
     )

@@ -216,6 +216,13 @@ failure still reports it. HTTP 401/403 map to `auth_rejected` and 429 to
 | `lease_held` | `LeaseHeldError` |
 | `http_insecure` | `HttpError` — credential refused over plain http |
 | `secret_not_set` | `SecretNotSetError` |
+| `missing_extra` | `OnboardStepError` — schema drafting needs the `mcp` extra |
+| `dbt_not_installed` / `dbt_failed` | `OnboardStepError` — the onboarding dbt build step |
+
+`det.scaffold.onboard.run_onboard(...)` runs the `det onboard` chain as a function
+(callers own approval gating). `on_step(n, total, name, detail)` fires after each
+step; a failure raises `OnboardStepError` with `.step` and the original exception
+as `__cause__`, so `error_code` still reports e.g. `naming_collision`.
 
 MCP `preview_failed` (`onboard_dry_run`) and `request_failed`
 (`api_probe_dry_run`) include `code` when one is known.
