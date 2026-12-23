@@ -565,3 +565,93 @@ def test_replay_locks_through_a_read_only_lock_file(tmp_path: Path) -> None:
         os.close(fd)
     worker.join(5)
     assert loaded.is_set()
+
+
+def _staged(root: Path, entries: list[dict[str, Any]] | None = None) -> RestFixtures:
+    fx = recording(root)
+    assert fx.staging is not None
+    fx.staging.mkdir(parents=True)
+    (fx.staging / INDEX).write_text(json.dumps({"format": 1, "responses": entries or []}))
+    return fx
+
+
+def test_unlocked_replay_retries_when_commits_prune_its_generation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from contextlib import nullcontext  # noqa: PLC0415
+
+    from det.sources import replay  # noqa: PLC0415
+
+    root = tmp_path / "fx"
+    commit_recording(_staged(root))
+    real_lock, real_current = replay._root_lock, replay.current_generation  # noqa: SLF001
+    # Replay cannot open any lock file; commits still lock normally.
+    monkeypatch.setattr(
+        replay,
+        "_root_lock",
+        lambda r, *, shared: nullcontext(False) if shared else real_lock(r, shared=False),
+    )
+    calls = 0
+
+    def racing_current(r: Path) -> Path:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            stale = real_current(r)
+            commit_recording(_staged(root))
+            commit_recording(_staged(root))  # second commit prunes `stale`
+            assert not stale.exists()
+            raise FixtureError(f"{r / 'CURRENT'} names {stale.name!r}, not a fixture generation")
+        return real_current(r)
+
+    monkeypatch.setattr(replay, "current_generation", racing_current)
+    session = ReplaySession(root)
+    assert calls > 1  # first read raced the prune, then reloaded
+    assert session._root == real_current(root)  # noqa: SLF001
+
+
+def test_paginated_replay_offline_with_an_encoded_credential_in_the_link(tmp_path: Path) -> None:
+    from dlt.sources.helpers.rest_client import RESTClient  # noqa: PLC0415
+    from dlt.sources.helpers.rest_client.paginators import JSONLinkPaginator  # noqa: PLC0415
+
+    token = "example+token/value"  # noqa: S105
+    next_link = "https://x/v1?page=2&token=%65xample%2Btoken%2fv%61lue"
+    pages = {
+        "https://x/v1": {"items": [{"id": 1}], "next": next_link},
+        next_link: {"items": [{"id": 2}], "next": None},
+    }
+
+    class _Live:
+        def send(self, request: Any, **_kw: Any) -> requests.Response:
+            resp = requests.Response()
+            resp.status_code = 200
+            resp.headers = requests.structures.CaseInsensitiveDict(
+                {"Content-Type": "application/json"}
+            )
+            key = next_link if "page=2" in request.url else "https://x/v1"
+            resp._content = json.dumps(pages[key]).encode()  # noqa: SLF001
+            resp.request = request
+            return resp
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(requests.Session(), name)
+
+    root = tmp_path / "fx"
+    fx = recording(root)
+    assert fx.staging is not None
+
+    def paginate(session: Any) -> list[list[dict[str, Any]]]:
+        client = RESTClient(
+            base_url="https://x",
+            paginator=JSONLinkPaginator(next_url_path="next"),
+            session=session,
+        )
+        return [list(page) for page in client.paginate("/v1", data_selector="items")]
+
+    live_session = RecordingSession(
+        _Live(), fx.staging, token=token, record_path="items", mask_record=lambda r: r
+    )
+    live = paginate(live_session)
+    commit_recording(fx)
+    assert "xample" not in "".join(p.read_text() for p in current_generation(root).iterdir())
+    assert paginate(ReplaySession(root)) == live == [[{"id": 1}], [{"id": 2}]]

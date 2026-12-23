@@ -403,9 +403,12 @@ class ReplaySession(requests.Session):
                 try:
                     self._root = self._load(current_generation(root))
                     break
-                except FileNotFoundError as exc:
-                    # Unlocked readers can race a commit's prune; reload from CURRENT.
+                except (FileNotFoundError, FixtureError) as exc:
+                    # Unlocked readers can race a commit's prune (CURRENT then names a
+                    # deleted generation, or a file vanishes); reload from CURRENT.
                     if locked or attempt == 2:
+                        if isinstance(exc, FixtureError):
+                            raise
                         raise FixtureError(f"fixture file missing: {exc.filename}") from exc
                     self._queue.clear()
 
