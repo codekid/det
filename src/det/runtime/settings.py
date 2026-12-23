@@ -184,6 +184,10 @@ class DetSettings:
     bq_dataset_prefix: str | None = None
     # Hive partition value encoding for new folders: iso | compact (Windows-safe).
     hive_time_format: str = DEFAULT_HIVE_TIME_FORMAT
+    # REST fixtures (--record / --replay). Flags/embedders only, never env, so a
+    # scheduled run cannot pick up replay from its environment.
+    rest_record_dir: Path | None = None
+    rest_replay_dir: Path | None = None
     _secret_cache: _SecretCache = field(default_factory=_SecretCache, compare=False, repr=False)
 
     @classmethod
@@ -308,6 +312,8 @@ class DetSettings:
         bq_project: Any = _MISSING,
         bq_dataset_prefix: Any = _MISSING,
         hive_time_format: Any = _MISSING,
+        rest_record_dir: Any = _MISSING,
+        rest_replay_dir: Any = _MISSING,
     ) -> DetSettings:
         """Return a copy with CLI/embedder flag overrides applied."""
         kwargs: dict[str, Any] = {}
@@ -416,7 +422,14 @@ class DetSettings:
             kwargs["hive_time_format"] = parse_hive_time_format(
                 None if hive_time_format is None else str(hive_time_format)
             )
-        return replace(self, **kwargs)
+        if rest_record_dir is not _MISSING:
+            kwargs["rest_record_dir"] = None if rest_record_dir is None else Path(rest_record_dir)
+        if rest_replay_dir is not _MISSING:
+            kwargs["rest_replay_dir"] = None if rest_replay_dir is None else Path(rest_replay_dir)
+        out = replace(self, **kwargs)
+        if out.rest_record_dir is not None and out.rest_replay_dir is not None:
+            raise ValueError("--record and --replay cannot be combined")
+        return out
 
     def clear_secret_cache(self) -> None:
         self._secret_cache.clear()

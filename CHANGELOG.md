@@ -12,6 +12,14 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ### Added
 
+- `det extract` / `det run` / `det onboard` `--record DIR` / `--replay DIR`: save
+  masked `RestApiSource` responses (credential scrubbed, PII-tagged and
+  pattern-matched record values redacted, envelope kept for pagination) and extract
+  from them later with no network or credential. Flags only (no env var), bound
+  into approvals; the raw manifest records `rest_fixtures`. New error codes
+  `replay_miss`, `fixture_invalid`, `replay_unsupported`. See
+  [docs/sources/README.md](docs/sources/README.md#recorded-responses-testing-without-a-credential).
+
 - Approval records carry an audit-only `source` (`cli` default, `scout`), shown by
   `det approve` / `list-approvals` / `approval-show` and MCP `list_approvals` /
   `describe_approval`. Older records read as `cli`; the Postgres approval table

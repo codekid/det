@@ -67,11 +67,17 @@ def _settings(
     lake_path_bronze: str | None = None,
     lake_path_ops: str | None = None,
     lock_ttl_sec: int | None = None,
+    record: str | None = None,
+    replay: str | None = None,
 ):
     """Build DetSettings from env, then apply CLI flag overrides."""
 
     settings = DetSettings.from_env(project_root=project_root)
     overrides: dict = {}
+    if record is not None:
+        overrides["rest_record_dir"] = record
+    if replay is not None:
+        overrides["rest_replay_dir"] = replay
     if lake_path is not None:
         overrides["lake_override"] = lake_path
     if lake_path_raw is not None:
@@ -191,6 +197,22 @@ def _schema_for_digest(schema: Path, root: Path) -> str:
         # Outside the project root: bind the absolute path, which is the honest
         # description of what would be read.
         return candidate.resolve().as_posix()
+
+
+_RECORD_HELP = "Save masked REST responses under DIR/<pipeline>/ (live extract; RestApiSource only)"
+_REPLAY_HELP = "Extract from responses saved by --record in DIR; no network or credential"
+
+
+def _fixture_kwargs(root: Path, record: str | None, replay: str | None) -> dict[str, str]:
+    """Digest-stable ``record`` / ``replay`` dirs for builders and ``_settings``."""
+    if record and replay:
+        raise typer.BadParameter("--record and --replay cannot be combined")
+    out: dict[str, str] = {}
+    if record:
+        out["record"] = _schema_for_digest(Path(record), root)
+    if replay:
+        out["replay"] = _schema_for_digest(Path(replay), root)
+    return out
 
 
 def _unbound_params(ctx: typer.Context | None, command: str) -> list[str]:

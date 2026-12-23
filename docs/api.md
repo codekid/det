@@ -222,6 +222,12 @@ failure still reports it. HTTP 401/403 map to `auth_rejected` and 429 to
 | `secret_not_set` | `SecretNotSetError` |
 | `missing_extra` | `OnboardStepError` — schema drafting needs the `mcp` extra |
 | `dbt_not_installed` / `dbt_failed` | `OnboardStepError` — the onboarding dbt build step |
+| `replay_miss` | `ReplayMissError` (also a `LookupError`) — `--replay` got a request with no recording |
+| `fixture_invalid` | `FixtureError` (also a `ValueError`) — `--replay` fixtures missing or another format |
+| `replay_unsupported` | `--record` / `--replay` on a pipeline that is not a `RestApiSource` |
+
+Embedders set fixtures with `settings.with_overrides(rest_record_dir=..., rest_replay_dir=...)`
+(relative to the project root); there is no environment variable for either.
 
 `det.scaffold.onboard.run_onboard(...)` runs the `det onboard` chain as a function
 (callers own approval gating). Lake writes follow the `settings` passed in; the dbt

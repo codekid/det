@@ -48,3 +48,36 @@ Then either step through (extract, schema, load, scaffold-dbt, dbt, each preview
 and approved) or preview everything at once with MCP `onboard_dry_run` and run it
 under one approval with `det onboard -p acme.orders -s <date> --pii none`. Check
 progress at any point with `det status -p acme.orders` (MCP `onboarding_status`).
+
+### Recorded responses (testing without a credential)
+
+`det extract`, `det run`, and `det onboard` take `--record DIR` or `--replay DIR`
+(not both; `RestApiSource` pipelines only, anything else fails with
+`replay_unsupported`).
+
+```bash
+det extract -p acme.orders -s 2026-01-01 --record fixtures   # live; saves responses
+det extract -p acme.orders -s 2026-01-01 --replay fixtures   # offline; no secret needed
+```
+
+`--record` saves every response under `DIR/<pipeline>/` (`index.json` plus one
+JSON body per page) while the extract runs normally. Before anything is written:
+
+- the credential is replaced with `[redacted:secret]` in URLs, headers, and bodies;
+- records at `record_path` have schema `x-det-pii` paths redacted and string values
+  matching a personal-data pattern (email, phone, card, IPv4) replaced with
+  `[redacted:suspected]` — numbers keep their type;
+- cookies, auth headers, and transfer/encoding headers are dropped, and a non-JSON
+  body is not kept (`body_dropped`).
+
+The envelope around the records (cursors, totals, `Link`) is kept so pagination
+replays. Masking uses the schema as it is at record time, so an `onboard --record`
+against a placeholder schema only gets the pattern scan; re-record once the schema
+is tagged. Review fixtures before committing or sharing them.
+
+`--replay` serves the saved responses back by request (method + URL, query order
+ignored) and never opens a connection. A request with no recording fails with
+`replay_miss`; changing the interval, params, or paginator means re-recording. Both
+flags are bound into approvals and stamped on the raw manifest as `rest_fixtures`.
+There is deliberately no environment variable, so scheduled runs can't pick replay
+up from their environment.

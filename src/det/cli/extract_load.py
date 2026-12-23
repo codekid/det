@@ -14,10 +14,13 @@ from det.cli.common import (
     _LAKE_PATH_RAW_HELP,
     _PIPELINE_HELP,
     _PROJECT_ROOT_HELP,
+    _RECORD_HELP,
+    _REPLAY_HELP,
     _REQUIRE_APPROVAL_HELP,
     _approval_lake_kwargs,
     _claimed_approval_work,
     _consume_approval,
+    _fixture_kwargs,
     _gate_approval,
     _project_root,
     _resolve_interval,
@@ -48,6 +51,8 @@ def extract_raw(
         "--lock-ttl-sec",
         help="Lake lease TTL in seconds (default: DET_LOCK_TTL_SEC or 7200)",
     ),
+    record: str | None = typer.Option(None, "--record", metavar="DIR", help=_RECORD_HELP),
+    replay: str | None = typer.Option(None, "--replay", metavar="DIR", help=_REPLAY_HELP),
     approval: str | None = typer.Option(None, "--approval", help=_APPROVAL_HELP),
     require_approval: bool = typer.Option(False, "--require-approval", help=_REQUIRE_APPROVAL_HELP),
 ) -> None:
@@ -58,6 +63,7 @@ def extract_raw(
     # and ISO interval, not the raw ref form the caller happened to type.
     resolved = _resolve_pipeline(pipeline, root)
     start_iso, end_iso = _resolve_interval(interval_start, interval_end)
+    fixtures = _fixture_kwargs(root, record, replay)
     settings = _settings(
         root,
         lake_path=lake_path,
@@ -65,6 +71,7 @@ def extract_raw(
         lake_path_bronze=lake_path_bronze,
         lake_path_ops=lake_path_ops,
         lock_ttl_sec=lock_ttl_sec,
+        **fixtures,
     )
     claimed = _gate_approval(
         root,
@@ -75,6 +82,7 @@ def extract_raw(
             end_iso,
             set_=set_,
             **_approval_lake_kwargs(settings),
+            **fixtures,
         ),
         approval,
         require_approval,
@@ -191,6 +199,8 @@ def run_pipeline(
         "--lock-ttl-sec",
         help="Lake lease TTL in seconds (default: DET_LOCK_TTL_SEC or 7200)",
     ),
+    record: str | None = typer.Option(None, "--record", metavar="DIR", help=_RECORD_HELP),
+    replay: str | None = typer.Option(None, "--replay", metavar="DIR", help=_REPLAY_HELP),
     approval: str | None = typer.Option(None, "--approval", help=_APPROVAL_HELP),
     require_approval: bool = typer.Option(False, "--require-approval", help=_REQUIRE_APPROVAL_HELP),
 ) -> None:
@@ -199,6 +209,7 @@ def run_pipeline(
     root = _project_root(project_root)
     resolved = _resolve_pipeline(pipeline, root)
     start_iso, end_iso = _resolve_interval(interval_start, interval_end)
+    fixtures = _fixture_kwargs(root, record, replay)
     settings = _settings(
         root,
         lake_path=lake_path,
@@ -206,6 +217,7 @@ def run_pipeline(
         lake_path_bronze=lake_path_bronze,
         lake_path_ops=lake_path_ops,
         lock_ttl_sec=lock_ttl_sec,
+        **fixtures,
     )
     claimed = _gate_approval(
         root,
@@ -216,6 +228,7 @@ def run_pipeline(
             end_iso,
             set_=set_,
             **_approval_lake_kwargs(settings),
+            **fixtures,
         ),
         approval,
         require_approval,
