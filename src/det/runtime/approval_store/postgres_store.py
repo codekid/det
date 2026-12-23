@@ -83,9 +83,21 @@ class PostgresApprovalStore:
         psycopg = _import_psycopg()
         with psycopg.connect(self._dsn()) as conn:
             with conn.cursor() as cur:
-                cur.execute(f"CREATE SCHEMA IF NOT EXISTS {quote_ident(self.schema)}")
+                index = quote_ident(self.table + "_status_idx")
+                # Every DDL below checks permissions (and ALTER/CREATE INDEX lock the table)
+                # even as a no-op, and ensure() runs per approval call: probe the catalog
+                # first so non-owner roles with DML grants work once the table is current.
                 cur.execute(
-                    f"""
+                    "SELECT to_regclass(%s) IS NOT NULL, to_regclass(%s) IS NOT NULL,"
+                    " EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass(%s)"
+                    " AND attname = 'source' AND NOT attisdropped)",
+                    (self._qual, f"{quote_ident(self.schema)}.{index}", self._qual),
+                )
+                has_table, has_index, has_source = cur.fetchone() or (False, False, False)
+                if not has_table:
+                    cur.execute(f"CREATE SCHEMA IF NOT EXISTS {quote_ident(self.schema)}")
+                    cur.execute(
+                        f"""
                     CREATE TABLE IF NOT EXISTS {self._qual} (
                         id TEXT PRIMARY KEY,
                         status TEXT NOT NULL,
@@ -108,21 +120,10 @@ class PostgresApprovalStore:
                         source TEXT
                     )
                     """
-                )
-                # Tables created before the source column existed. Check first: ALTER takes
-                # ACCESS EXCLUSIVE and needs table ownership even when it is a no-op.
-                cur.execute(
-                    "SELECT 1 FROM information_schema.columns"
-                    " WHERE table_schema = %s AND table_name = %s AND column_name = 'source'",
-                    (self.schema, self.table),
-                )
-                if cur.fetchone() is None:
+                    )
+                elif not has_source:
                     cur.execute(f"ALTER TABLE {self._qual} ADD COLUMN IF NOT EXISTS source TEXT")
-                index = quote_ident(self.table + "_status_idx")
-                # Same for CREATE INDEX (SHARE lock + ownership); skip when present.
-                cur.execute("SELECT to_regclass(%s)", (f"{quote_ident(self.schema)}.{index}",))
-                row = cur.fetchone()
-                if row is None or row[0] is None:
+                if not has_index:
                     cur.execute(f"CREATE INDEX IF NOT EXISTS {index} ON {self._qual} (status)")
             conn.commit()
         self._ensured = True
