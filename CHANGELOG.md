@@ -12,6 +12,10 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ### Added
 
+- `det.scaffold.onboard.run_onboard`: the `det onboard` chain as a library function
+  with an `on_step` progress callback; failures raise `OnboardStepError` (`.step`,
+  cause preserved). `det onboard` output is unchanged.
+
 - Stable error codes: `DetError` and `HttpError` take optional `code` / `details`;
   `det.error_code` / `det.error_details` read them through the `__cause__` chain
   (HTTP 401/403 → `auth_rejected`, 429 → `rate_limited`). New `NamingCollisionError`,
