@@ -12,6 +12,9 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ### Added
 
+- `det-scout` entry point, `det.scout` package and `scout` extra: the stdio server for
+  [DET Scout](docs/scout.md). It starts but registers no tools yet.
+
 - `det extract` / `det run` / `det onboard` `--record DIR` / `--replay DIR`: save
   masked `RestApiSource` responses (credential scrubbed, PII-tagged and
   pattern-matched record values redacted, envelope structure kept for pagination with
@@ -46,6 +49,12 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 - Page-cap overruns (`PageCapError`) and naming collisions (`NamingCollisionError`)
   are now `DetError`s, so they reach callers unwrapped instead of as
   `DetPluginError`. Run receipts still classify both as `plugin_error`.
+
+### Fixed
+
+- `det-mcp` without the `mcp` extra now exits with an install hint instead of a
+  `ModuleNotFoundError` traceback.
+- `det-mcp` starts without the `iceberg` extra; it used to fail importing `pyiceberg`.
 
 ## [0.15.0] - 2026-12-20
 
