@@ -258,6 +258,19 @@ locked: [bigquery.projects, bigquery.dataset_format, bigquery.location]
 
 ## BigQuery permission errors
 
+**Approach decision (spike #141):** Scout uses `testIamPermissions` up front, not 403 parsing.
+
+- Project-level (`datasets.create`, `jobs.create`): Cloud Resource Manager
+  `projects.testIamPermissions`. Requires the Resource Manager API to be enabled;
+  returns `bq_api_disabled` with an enable link if not. Caller-lacks-permission
+  falls back to treating all project perms as missing.
+- Dataset-level (`tables.create`, `tables.updateData`): BQ `datasets.testIamPermissions`.
+  BQ returns an empty list (not 404) for a missing dataset, so Scout does a
+  `get_dataset` existence check first and returns `bq_dataset_missing` immediately.
+- Dataset check takes two round-trips: ``get_dataset`` (existence) then ``testIamPermissions``.
+  Both are reads. 403 parsing is not used
+  because it requires attempting mutations and can silently succeed on some clients.
+
 Scout checks before acting and names the exact gap:
 
 | Missing | Blocks | Usual grant |
