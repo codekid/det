@@ -72,7 +72,7 @@ async def scout_progress(ctx: Context) -> str:
     total = float(len(steps))
     for i, step in enumerate(steps):
         await ctx.report_progress(progress=float(i + 1), total=total, message=step)
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(3.0)  # slowed for progress-display observation; revert to 0.5 after
     token_note = "progressToken=yes" if has_token else "progressToken=no (notifications dropped)"
     return f"progress_complete ({token_note})"
 
