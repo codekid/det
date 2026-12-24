@@ -11,6 +11,8 @@ from . import checker as _checker
 from .checker import (
     _DATASET_WRITE_PERMS,
     _PROJECT_PERMS,
+    _is_api_disabled,
+    check_all,
     check_dataset_permissions,
     check_project_permissions,
 )
@@ -39,6 +41,23 @@ def _bq_client(granted: list[str] | None = None, get_dataset_exc=None):
     if granted is not None:
         cls.return_value.test_iam_permissions.return_value = {"permissions": granted}
     return cls
+
+
+# ---------------------------------------------------------------------------
+# _is_api_disabled: SERVICE_DISABLED keyword only
+# ---------------------------------------------------------------------------
+
+
+def test_is_api_disabled_service_disabled_keyword():
+    assert _is_api_disabled(Forbidden('403 ... [reason: "SERVICE_DISABLED"]'))
+
+
+def test_is_api_disabled_domain_name_alone_does_not_match():
+    # A 403 that mentions the domain but not SERVICE_DISABLED is a permission
+    # error, not a disabled API — should NOT be classified as bq_api_disabled.
+    assert not _is_api_disabled(
+        Forbidden("403 Permission denied on cloudresourcemanager.googleapis.com")
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -71,7 +90,7 @@ def test_project_missing_datasets_create():
 
 
 def test_project_testiam_itself_forbidden():
-    """Caller can't call testIamPermissions — all project perms treated as missing."""
+    """403 without SERVICE_DISABLED → all project perms treated as missing."""
     with patch(f"{_checker.__name__}.resourcemanager_v3.ProjectsClient") as Cls:
         Cls.return_value.test_iam_permissions.side_effect = Forbidden("denied")
         result = check_project_permissions(PROJECT)
@@ -81,16 +100,23 @@ def test_project_testiam_itself_forbidden():
 
 
 def test_project_resource_manager_api_disabled():
-    """Resource Manager API disabled → bq_api_disabled in errors, missing stays empty."""
-    err_msg = (
-        "403 Cloud Resource Manager API has not been used ... "
-        '[reason: "SERVICE_DISABLED" domain: "googleapis.com"]'
-    )
+    """SERVICE_DISABLED → bq_api_disabled in errors; missing stays empty."""
+    err_msg = '403 Cloud Resource Manager API ... [reason: "SERVICE_DISABLED"]'
     with patch(f"{_checker.__name__}.resourcemanager_v3.ProjectsClient") as Cls:
         Cls.return_value.test_iam_permissions.side_effect = Forbidden(err_msg)
         result = check_project_permissions(PROJECT)
     assert result.missing == []
     assert any("bq_api_disabled" in e for e in result.errors)
+
+
+def test_project_rm_domain_403_not_classified_as_disabled():
+    """A 403 mentioning the RM domain but not SERVICE_DISABLED is a perm error."""
+    err_msg = "403 Permission denied on cloudresourcemanager.googleapis.com"
+    with patch(f"{_checker.__name__}.resourcemanager_v3.ProjectsClient") as Cls:
+        Cls.return_value.test_iam_permissions.side_effect = Forbidden(err_msg)
+        result = check_project_permissions(PROJECT)
+    assert set(result.missing) == set(_PROJECT_PERMS)
+    assert not any("bq_api_disabled" in e for e in result.errors)
 
 
 # ---------------------------------------------------------------------------
@@ -128,6 +154,13 @@ def test_dataset_missing_returns_bq_dataset_missing():
     assert any("bq_dataset_missing" in e for e in result.errors)
 
 
+def test_dataset_get_dataset_forbidden_returns_bq_write_denied():
+    with patch(f"{_checker.__name__}.bigquery.Client", _bq_client(get_dataset_exc=Forbidden("x"))):
+        result = check_dataset_permissions(PROJECT, DATASET)
+    assert result.missing == []
+    assert any("bq_write_denied" in e for e in result.errors)
+
+
 def test_dataset_ref_uses_correct_project():
     with (
         patch(f"{_checker.__name__}.bigquery.Client", _bq_client(granted=_DATASET_WRITE_PERMS)),
@@ -135,3 +168,42 @@ def test_dataset_ref_uses_correct_project():
     ):
         check_dataset_permissions(PROJECT, DATASET)
     Ref.assert_called_once_with(PROJECT, DATASET)
+
+
+# ---------------------------------------------------------------------------
+# check_all routing
+# ---------------------------------------------------------------------------
+
+
+def test_check_all_project_only_skips_dataset():
+    with (
+        patch(f"{_checker.__name__}.resourcemanager_v3.ProjectsClient") as RM,
+        patch(f"{_checker.__name__}.bigquery.Client") as BQ,
+    ):
+        RM.return_value.test_iam_permissions.return_value = _rm_resp(list(_PROJECT_PERMS))
+        results = check_all(PROJECT, dataset_id=None)
+    assert len(results) == 1
+    BQ.assert_not_called()
+
+
+def test_check_all_with_dataset_calls_both():
+    with (
+        patch(f"{_checker.__name__}.resourcemanager_v3.ProjectsClient") as RM,
+        patch(f"{_checker.__name__}.bigquery.Client", _bq_client(granted=_DATASET_WRITE_PERMS)),
+    ):
+        RM.return_value.test_iam_permissions.return_value = _rm_resp(list(_PROJECT_PERMS))
+        results = check_all(PROJECT, dataset_id=DATASET)
+    assert len(results) == 2
+
+
+def test_check_all_empty_string_dataset_runs_dataset_check():
+    """dataset_id='' is a caller bug — it should be caught, not silently skipped."""
+    with (
+        patch(f"{_checker.__name__}.resourcemanager_v3.ProjectsClient") as RM,
+        patch(f"{_checker.__name__}.bigquery.Client", _bq_client(get_dataset_exc=NotFound("x"))),
+    ):
+        RM.return_value.test_iam_permissions.return_value = _rm_resp(list(_PROJECT_PERMS))
+        results = check_all(PROJECT, dataset_id="")
+    # Both checks ran; dataset result has bq_dataset_missing
+    assert len(results) == 2
+    assert any("bq_dataset_missing" in e for e in results[1].errors)

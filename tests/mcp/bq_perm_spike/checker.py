@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from google.api_core.exceptions import ClientError, Forbidden, PermissionDenied
+from google.api_core.exceptions import ClientError, Forbidden, NotFound, PermissionDenied
 from google.cloud import bigquery, resourcemanager_v3
 
 # Permissions that map to the three Scout error codes.
@@ -43,13 +43,9 @@ class PermCheckResult:
         return not self.missing and not self.errors
 
 
-_SERVICE_DISABLED = "SERVICE_DISABLED"
-
-
 def _is_api_disabled(exc: ClientError) -> bool:
-    """True when the error is a googleapis.com SERVICE_DISABLED (403 body)."""
-    msg = str(exc)
-    return "SERVICE_DISABLED" in msg or "cloudresourcemanager.googleapis.com" in msg
+    """True only when googleapis.com reports SERVICE_DISABLED in the error body."""
+    return "SERVICE_DISABLED" in str(exc)
 
 
 def check_project_permissions(project: str) -> PermCheckResult:
@@ -57,8 +53,8 @@ def check_project_permissions(project: str) -> PermCheckResult:
 
     Returns immediately — no mutation, no quota cost.
 
-    Raises ``PermCheckResult.errors`` with code ``bq_api_disabled`` when the
-    Cloud Resource Manager API is not enabled on the project. Enable it at:
+    Appends ``bq_api_disabled`` to ``errors`` when the Cloud Resource Manager API
+    is not enabled on the project. Enable it at:
     https://console.cloud.google.com/apis/library/cloudresourcemanager.googleapis.com
     """
     result = PermCheckResult(project=project, dataset_id=None)
@@ -91,12 +87,11 @@ def check_project_permissions(project: str) -> PermCheckResult:
 def check_dataset_permissions(project: str, dataset_id: str) -> PermCheckResult:
     """Use BQ ``datasets.testIamPermissions`` to probe dataset write perms.
 
-    Returns ``bq_dataset_missing`` in ``errors`` when the dataset does not yet
-    exist. BQ's testIamPermissions returns an empty permission list (not 404)
-    for a missing dataset, so we do an explicit existence check first.
+    Two round-trips: ``get_dataset`` existence check, then ``testIamPermissions``.
+    BQ returns an empty permission list (not 404) for a missing dataset, so the
+    existence check is required to distinguish ``bq_dataset_missing`` from
+    ``bq_write_denied``.
     """
-    from google.api_core.exceptions import NotFound  # noqa: PLC0415
-
     result = PermCheckResult(project=project, dataset_id=dataset_id)
     client = bigquery.Client(project=project)
     dataset_ref = bigquery.DatasetReference(project, dataset_id)
@@ -106,7 +101,8 @@ def check_dataset_permissions(project: str, dataset_id: str) -> PermCheckResult:
         result.errors.append(f"bq_dataset_missing: dataset {project}.{dataset_id} does not exist")
         return result
     except (Forbidden, PermissionDenied) as exc:
-        result.errors.append(f"get_dataset denied: {exc}")
+        # Can't even read the dataset — treat as write denied.
+        result.errors.append(f"bq_write_denied: get_dataset denied: {exc}")
         return result
     try:
         resp = client.test_iam_permissions(dataset_ref, _DATASET_WRITE_PERMS)
@@ -122,6 +118,6 @@ def check_dataset_permissions(project: str, dataset_id: str) -> PermCheckResult:
 
 def check_all(project: str, dataset_id: str | None = None) -> list[PermCheckResult]:
     results = [check_project_permissions(project)]
-    if dataset_id:
+    if dataset_id is not None:
         results.append(check_dataset_permissions(project, dataset_id))
     return results
