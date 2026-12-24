@@ -1,0 +1,73 @@
+"""Minimal FastMCP prototype for spike #140.
+
+Tests two things about each MCP client:
+  1. Form elicitation  – ``scout_confirm`` asks the user to approve a plan.
+  2. Progress notifications – ``scout_progress`` reports 5 steps with a 0.5-s delay.
+
+Usage (manual, in each client under test):
+    uv run python -m tests.mcp.scout_spike.server   # or launch via mcp.json
+
+Expected results:
+  Cursor          elicit → native form card; progress → shown in tool call UI
+  Claude Desktop  elicit → native dialog;    progress → spinner / percentage
+  Claude Code     elicit → TBD;              progress → TBD (record what happens)
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+from mcp.server.elicitation import AcceptedElicitation
+from mcp.server.fastmcp import Context, FastMCP
+from pydantic import BaseModel, Field
+
+mcp = FastMCP("scout-spike", instructions="Spike server for elicitation/progress testing.")
+
+
+class _Confirm(BaseModel):
+    approved: bool = Field(description="Approve this action?")
+    note: str | None = Field(default=None, description="Optional note (leave blank to skip).")
+
+
+@mcp.tool(description="Ask the user to confirm a scouting action via elicitation form.")
+async def scout_confirm(plan: str, ctx: Context) -> str:
+    """Show the user the *plan* and ask them to approve it.
+
+    Returns one of:
+        ``accepted``  – user clicked Approve
+        ``declined``  – user clicked Decline
+        ``cancelled`` – user dismissed without choosing
+        ``unsupported`` – client raised NotImplementedError
+    """
+    try:
+        result = await ctx.elicit(
+            f"Scout action: {plan}\n\nDo you approve?",
+            _Confirm,
+        )
+    except (NotImplementedError, Exception) as exc:
+        if "elicit" in str(exc).lower() or isinstance(exc, NotImplementedError):
+            return f"unsupported: {exc}"
+        raise
+    if isinstance(result, AcceptedElicitation):
+        note = result.data.note or ""
+        return f"accepted (approved={result.data.approved}, note={note!r})"
+    return result.action  # "declined" or "cancelled"
+
+
+@mcp.tool(description="Emit 5 progress notifications with a half-second gap, then return.")
+async def scout_progress(ctx: Context) -> str:
+    """Test whether this client displays MCP progress notifications."""
+    steps = ["connecting", "probing", "sampling", "masking", "done"]
+    total = float(len(steps))
+    for i, step in enumerate(steps):
+        await ctx.report_progress(progress=float(i + 1), total=total, message=step)
+        await asyncio.sleep(0.5)
+    return "progress_complete"
+
+
+def main() -> None:  # pragma: no cover
+    mcp.run()
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()
