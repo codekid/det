@@ -102,6 +102,24 @@ Every tool returns plain-language `message` and `next_step` plus structured data
 | `scout_settings()` | User settings | — | `config.py` |
 | `scout_doctor()` | — | — | checks below |
 
+## Client support matrix
+
+Recorded in spike #140 (PR #177, `tests/mcp/scout_spike/`).
+
+| Client | Form elicitation | Progress notifications | Notes |
+|---|---|---|---|
+| Cursor | ✅ Native form card | ✅ Live step messages shown | Schema: non-null primitive defaults only (`str = ""` not `str \| None = None`) |
+| Claude Desktop | ❌ Not supported | ❌ Not supported | `McpError -32601 METHOD_NOT_FOUND`; no `progressToken` sent; fallback confirm page required |
+| Claude Code | ✅ Native form | ✅ Live step message + percentage | Accept confirmed; decline/cancel untested |
+
+**Design rules from this spike:**
+
+1. **Always put critical status in the tool's return value.** Progress and elicitation are enhancements, not requirements. Claude Desktop needs neither.
+2. **Elicitation schema constraint.** Only primitive types with non-null defaults. `Optional[str] = None` → `"default": null` → Cursor rejects.
+3. **Fallback confirm page is required** for Claude Desktop. The model must never be asked to "reply yes in chat".
+4. **Catch `McpError -32601`** (`METHOD_NOT_FOUND`), not just `NotImplementedError`, for clients that don't implement elicitation.
+5. **Progress gating.** `report_progress` silently no-ops when the client sends no `progressToken`. Always include status in the final return.
+
 ## Safety
 
 - **Writes only through UI confirmation.** `confirm.py` shows an MCP elicitation form
@@ -109,8 +127,8 @@ Every tool returns plain-language `message` and `next_step` plus structured data
   builders as `onboard_write_argv`), calls `create_approval(...,
   approved_by="<user>@scout")`, then claims, runs, and consumes it. The audit trail
   matches the CLI.
-- **Fallback** for clients without elicitation: a one-time localhost confirm page.
-  Never "reply yes in chat" — the model can type that.
+- **Fallback** for clients without elicitation (Claude Desktop): a one-time localhost
+  confirm page. Never "reply yes in chat" — the model can type that.
 - **Sandbox guard.** Every write target (lake roots, DuckDB file, BigQuery
   project/dataset) must be the session's confirmed sandbox, else
   `scout_target_not_sandbox`. The target is in the approval `plan_digest`, so an
