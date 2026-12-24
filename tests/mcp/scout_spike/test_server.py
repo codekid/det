@@ -49,11 +49,32 @@ def test_confirm_cancelled() -> None:
     assert _run(scout_confirm("pull Jan 1–7", _ctx(CancelledElicitation()))) == "cancel"
 
 
-def test_confirm_unsupported_client() -> None:
+def test_confirm_unsupported_notimplemented() -> None:
     ctx = _ctx()
     ctx.elicit = AsyncMock(side_effect=NotImplementedError("elicitation not supported"))
+    assert _run(scout_confirm("pull Jan 1–7", ctx)).startswith("unsupported")
+
+
+def test_confirm_unsupported_method_not_found() -> None:
+    from mcp.shared.exceptions import McpError  # noqa: PLC0415
+    from mcp.types import METHOD_NOT_FOUND, ErrorData  # noqa: PLC0415
+
+    ctx = _ctx()
+    ctx.elicit = AsyncMock(
+        side_effect=McpError(ErrorData(code=METHOD_NOT_FOUND, message="Method not found"))
+    )
     result = _run(scout_confirm("pull Jan 1–7", ctx))
-    assert result.startswith("unsupported")
+    assert result.startswith("unsupported") and "method not found" in result
+
+
+def test_confirm_reraises_non_method_not_found_mcp_errors() -> None:
+    from mcp.shared.exceptions import McpError  # noqa: PLC0415
+    from mcp.types import ErrorData  # noqa: PLC0415
+
+    ctx = _ctx()
+    ctx.elicit = AsyncMock(side_effect=McpError(ErrorData(code=-32600, message="Invalid request")))
+    with pytest.raises(McpError):
+        _run(scout_confirm("pull Jan 1–7", ctx))
 
 
 def test_progress_emits_five_steps() -> None:

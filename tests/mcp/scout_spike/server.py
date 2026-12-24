@@ -19,6 +19,8 @@ import asyncio
 
 from mcp.server.elicitation import AcceptedElicitation
 from mcp.server.fastmcp import Context, FastMCP
+from mcp.shared.exceptions import McpError
+from mcp.types import METHOD_NOT_FOUND
 from pydantic import BaseModel, Field
 
 mcp = FastMCP("scout-spike", instructions="Spike server for elicitation/progress testing.")
@@ -38,17 +40,19 @@ async def scout_confirm(plan: str, ctx: Context) -> str:
         ``accepted``  – user clicked Approve
         ``declined``  – user clicked Decline
         ``cancelled`` – user dismissed without choosing
-        ``unsupported`` – client raised NotImplementedError
+        ``unsupported`` – client raised NotImplementedError or McpError METHOD_NOT_FOUND
     """
     try:
         result = await ctx.elicit(
             f"Scout action: {plan}\n\nDo you approve?",
             _Confirm,
         )
-    except (NotImplementedError, Exception) as exc:
-        if "elicit" in str(exc).lower() or isinstance(exc, NotImplementedError):
-            return f"unsupported: {exc}"
-        raise
+    except NotImplementedError as exc:
+        return f"unsupported: {exc}"
+    except McpError as exc:
+        if exc.error.code != METHOD_NOT_FOUND:
+            raise
+        return "unsupported: method not found (client does not implement elicitation)"
     if isinstance(result, AcceptedElicitation):
         note = result.data.note or ""
         return f"accepted (approved={result.data.approved}, note={note!r})"
