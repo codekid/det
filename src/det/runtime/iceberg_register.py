@@ -22,6 +22,7 @@ from det.ingestion.iceberg_catalog_factory import (
     resolve_iceberg_catalog,
     rest_uri_identity,
 )
+from det.ingestion.iceberg_metadata import resolve_metadata_location
 from det.logging import get_logger
 from det.runtime.approval import ApprovalPlan, _lake_argv, make_plan
 from det.runtime.config import PipelineConfig, load_pipeline_config, resolve_path
@@ -94,9 +95,6 @@ def _metadata_uri_for_table(table_dir: LakeRef) -> str:
     hint_file = table_dir / "metadata" / "version-hint.text"
     if hint_file.exists():
         hint = hint_file.read_text(encoding="utf-8").strip()
-        # Needs pyiceberg; det-mcp imports this module without the iceberg extra.
-        from det.ingestion.iceberg_catalog import resolve_metadata_location  # noqa: PLC0415
-
         return resolve_metadata_location(str(table_dir), hint)
 
     meta_dir = table_dir / "metadata"

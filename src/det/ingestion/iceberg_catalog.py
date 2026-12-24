@@ -40,12 +40,13 @@ from pyiceberg.typedef import (
     Properties as IcebergProperties,
 )
 
+from det.ingestion.iceberg_metadata import META_SUFFIX, resolve_metadata_location
+
 if TYPE_CHECKING:
     import pyarrow as pa
     from pyiceberg.view import View
 
 _HINT = "metadata/version-hint.text"
-_META_SUFFIX = ".metadata.json"
 _GZ_META_SUFFIX = ".gz.metadata.json"
 
 
@@ -58,21 +59,9 @@ def hint_version_from_metadata_location(metadata_location: str) -> str:
     name = metadata_location.rstrip("/").rsplit("/", 1)[-1]
     if name.endswith(_GZ_META_SUFFIX):
         return name[: -len(_GZ_META_SUFFIX)]
-    if name.endswith(_META_SUFFIX):
-        return name[: -len(_META_SUFFIX)]
+    if name.endswith(META_SUFFIX):
+        return name[: -len(META_SUFFIX)]
     return name
-
-
-def resolve_metadata_location(table_location: str, hint: str) -> str:
-    """Map a version-hint value to a metadata file URI PyIceberg FileIO can open."""
-    text = hint.strip()
-    if not text:
-        raise ValueError("empty Iceberg version hint")
-    if "://" in text or text.startswith("/"):
-        return text
-    loc = table_location.rstrip("/")
-    name = text if text.endswith(_META_SUFFIX) else f"{text}{_META_SUFFIX}"
-    return f"{loc}/metadata/{name}"
 
 
 class LakeHadoopCatalog(MetastoreCatalog):
@@ -120,9 +109,7 @@ class LakeHadoopCatalog(MetastoreCatalog):
         with io.new_output(path).create(overwrite=True) as fh:
             fh.write(version.encode("utf-8"))
 
-    def _table_from_metadata(
-        self, identifier: str | Identifier, metadata_location: str
-    ) -> Table:
+    def _table_from_metadata(self, identifier: str | Identifier, metadata_location: str) -> Table:
         io = self._load_file_io(location=metadata_location)
         metadata = FromInputFile.table_metadata(io.new_input(metadata_location))
         namespace, table_name = Catalog.identifier_to_database_and_table(identifier)
