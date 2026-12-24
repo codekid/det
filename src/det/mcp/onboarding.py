@@ -70,7 +70,10 @@ def onboarding_status(pipeline: str, *, root: Path | None = None) -> dict[str, A
     steps.append(_bronze_step(name, runs.get("load"), diff))
     steps.extend(_dbt_steps(config, base))
 
-    nxt = next((s for s in steps if s.status in ("failing", "todo")), None)
+    nxt = next(
+        (s for s in steps if s.status in ("failing", "todo") or (s.status == "unknown" and s.next)),
+        None,
+    )
     done = sum(s.status in ("done", "skipped") for s in steps)
     return {
         "pipeline": name,
@@ -165,12 +168,20 @@ def _run_detail(run: dict[str, Any]) -> str:
     return f"last {run.get('command')} {run.get('status')} for {window}"
 
 
+def _unreadable(step_id: str, label: str, diff: dict[str, Any]) -> Step:
+    """The raw/bronze comparison failed: never report that as zero runs."""
+    detail = f"could not compare raw and bronze runs: {diff['error']}"
+    return Step(step_id, label, "unknown", detail, "fix this error, then check status again")
+
+
 def _raw_step(name: str, run: dict[str, Any] | None, diff: dict[str, Any]) -> Step:
     raw_runs = int(diff.get("only_raw_count") or 0) + int(diff.get("both_count") or 0)
     extract = f"det extract -p {name} -s <YYYY-MM-DD>"
     if run is not None and run.get("status") != "ok":
         code = run.get("error_code") or "error"
         return Step("raw", "Extract to raw", "failing", f"{_run_detail(run)} ({code})", extract)
+    if "error" in diff:
+        return _unreadable("raw", "Extract to raw", diff)
     if raw_runs == 0:
         return Step("raw", "Extract to raw", "todo", "no raw runs", extract)
     facts: dict[str, Any] = {"raw_runs": raw_runs}
@@ -212,6 +223,8 @@ def _bronze_step(name: str, run: dict[str, Any] | None, diff: dict[str, Any]) ->
         return Step("bronze", "Load to bronze", "failing", f"{_run_detail(run)} ({code})", load)
     pending = int(diff.get("only_raw_count") or 0)
     loaded = int(diff.get("only_bronze_count") or 0) + int(diff.get("both_count") or 0)
+    if "error" in diff:
+        return _unreadable("bronze", "Load to bronze", diff)
     if loaded == 0:
         return Step("bronze", "Load to bronze", "todo", "no bronze runs", load)
     detail = f"{loaded} bronze run(s)"

@@ -660,6 +660,15 @@ s3 = [
 scaffold = [
     { name = "jinja2" },
 ]
+scout = [
+    { name = "dbt-core" },
+    { name = "dbt-duckdb" },
+    { name = "dlt", extra = ["filesystem"] },
+    { name = "duckdb" },
+    { name = "genson" },
+    { name = "jinja2" },
+    { name = "mcp" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -668,7 +677,9 @@ requires-dist = [
     { name = "dbt-bigquery", marker = "extra == 'bigquery'", specifier = ">=1.9" },
     { name = "dbt-core", marker = "extra == 'dbt'", specifier = ">=1.10" },
     { name = "dbt-duckdb", marker = "extra == 'dbt'", specifier = ">=1.9" },
+    { name = "det-elt", extras = ["mcp", "duckdb", "dbt", "scaffold"], marker = "extra == 'scout'" },
     { name = "dlt", extras = ["filesystem"], marker = "extra == 'examples'", specifier = ">=1.24.0" },
+    { name = "dlt", extras = ["filesystem"], marker = "extra == 'scout'", specifier = ">=1.24.0" },
     { name = "duckdb", marker = "extra == 'duckdb'", specifier = ">=1.5.1" },
     { name = "gcsfs", marker = "extra == 'gcs'", specifier = ">=2025.12.0" },
     { name = "genson", marker = "extra == 'mcp'", specifier = ">=1.3.0" },
@@ -693,7 +704,7 @@ requires-dist = [
     { name = "structlog", specifier = ">=25.1.0" },
     { name = "typer", specifier = ">=0.15.0" },
 ]
-provides-extras = ["dev", "examples", "duckdb", "scaffold", "dbt", "bigquery", "postgres", "s3", "gcs", "iceberg", "mcp", "otel"]
+provides-extras = ["dev", "examples", "duckdb", "scaffold", "dbt", "bigquery", "postgres", "s3", "gcs", "iceberg", "mcp", "scout", "otel"]
 
 [[package]]
 name = "distro"

@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from det.ingestion.iceberg_catalog import resolve_metadata_location
 from det.ingestion.iceberg_catalog_factory import (
     ENV_CATALOG,
     ENV_REST_URI,
@@ -23,6 +22,7 @@ from det.ingestion.iceberg_catalog_factory import (
     resolve_iceberg_catalog,
     rest_uri_identity,
 )
+from det.ingestion.iceberg_metadata import resolve_metadata_location
 from det.logging import get_logger
 from det.runtime.approval import ApprovalPlan, _lake_argv, make_plan
 from det.runtime.config import PipelineConfig, load_pipeline_config, resolve_path

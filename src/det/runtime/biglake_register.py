@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from det.ingestion.iceberg_catalog import resolve_metadata_location
+from det.ingestion.iceberg_metadata import resolve_metadata_location
 from det.logging import get_logger
 from det.optional_deps import require_bigquery, try_import_bigquery
 from det.runtime.approval import ApprovalPlan, _lake_argv, make_plan

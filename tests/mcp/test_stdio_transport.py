@@ -23,8 +23,8 @@ def _env(root: Path) -> dict[str, str]:
 def test_reserved_channel_ignores_print_structlog_and_children(tmp_path: Path) -> None:
     script = """
 import os, structlog
-from det.mcp.server import _reserve_stdout_for_protocol
-channel = _reserve_stdout_for_protocol()
+from det._mcp_stdio import reserve_stdout_for_protocol
+channel = reserve_stdout_for_protocol()
 print("stray print")
 structlog.get_logger().info("default structlog")
 os.system("echo child process")

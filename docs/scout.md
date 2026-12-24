@@ -1,6 +1,7 @@
 # DET Scout
 
-**Status:** design — not implemented. Work is tracked in the
+**Status:** in progress. The `det-scout` server starts but has no tools yet. Work is
+tracked in the
 [DET Scout epic (#172)](https://github.com/codekid/det/issues/172) and the
 "DET Scout" GitHub Project.
 
@@ -24,8 +25,8 @@ user-facing schema-change handling, non-REST sources (they get a partial report)
 
 ## Packaging
 
-- Extra: `det-elt[scout]` = `det-elt[mcp,duckdb,dbt,scaffold]`. BigQuery sandbox users
-  install `det-elt[scout,bigquery]`.
+- Extra: `det-elt[scout]` = `det-elt[mcp,duckdb,dbt,scaffold]` plus `dlt`, whose HTTP
+  client `RestApiSource` uses. BigQuery sandbox users install `det-elt[scout,bigquery]`.
 - Entry point: `det-scout = "det.scout.server:main"` (separate MCP server).
 - Code: `src/det/scout/`.
 
@@ -368,9 +369,9 @@ Prerequisites, each a separate PR:
 4. Every failure ends with a plain explanation and a fix, or a partial report.
 5. All of the above is covered by automated tests plus a scripted per-client pass.
 
-## Open questions
+## Decisions
 
-- macOS only for v1, or Windows/Linux too (secret backends)?
-- First 5–10 templates to ship?
-- Telemetry: none, or opt-in error codes only?
-- One report per source covering several endpoints (recommended)?
+- macOS only for v1 (#168).
+- First templates: Google Sheets, Airtable, Stripe, Plaid, Linear (#169).
+- No telemetry in v1 (#170).
+- One report per source, covering several endpoints via `requests[]` (#171).
