@@ -56,8 +56,9 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   `ModuleNotFoundError` traceback.
 - `det-mcp` starts without the `iceberg` extra; it used to fail importing `pyiceberg`.
 - A missing Iceberg or Postgres driver no longer looks like empty bronze:
-  `diff_partitions`, `diagnose_pipeline` and `diff_bronze_silver` fail with the install
-  hint, and `onboarding_status` reports raw and bronze as `unknown`.
+  MCP `diff_partitions` and `diagnose_pipeline` fail with the install hint, and
+  `onboarding_status` reports raw and bronze as `unknown` (or `failing` when the last
+  extract or load failed).
 
 ## [0.15.0] - 2026-12-20
 

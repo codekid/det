@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from det.destinations.models import bronze_dataset_dir, raw_dataset_dir
+from det.optional_deps import require_iceberg, require_psycopg
 from det.runtime.bronze_runs import list_bronze_runs
 from det.runtime.config import PipelineConfig
 from det.runtime.ids import sql_names_for_config
@@ -47,6 +48,16 @@ def _raw_run_dir(run: dict[str, Any], root: Path) -> Path | LakeRef:
     return _resolve_lake_run_path(str(path), root=root)
 
 
+def _require_bronze_driver(config: PipelineConfig) -> None:
+    """Raise with an install hint: ``list_bronze_runs`` returns no runs without a driver,
+    which a coverage diff would show as "nothing loaded".
+    """
+    if config.destination.type == "iceberg":
+        require_iceberg()
+    elif config.destination.type == "postgres":
+        require_psycopg()
+
+
 def diff_partitions(
     pipeline: str,
     *,
@@ -58,6 +69,7 @@ def diff_partitions(
     base = _root(root)
     config, _ = _load_pipeline(pipeline, base)
     capped = clamp_list_limit(limit)
+    _require_bronze_driver(config)
 
     raw_dir = raw_dataset_dir(config, base)
     # Oversample slightly so set math is meaningful when both sides are large.

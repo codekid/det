@@ -359,9 +359,9 @@ def test_list_bronze_runs_iceberg(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
         raise ImportError("no pyiceberg")
 
     monkeypatch.setattr("det.ingestion.iceberg_writer.load_iceberg_table", _boom)
-    # A missing driver must not read as "no bronze runs".
-    with pytest.raises(ImportError, match="pyiceberg"):
-        list_bronze_runs(config, root=root, limit=10)
+    runs3, note3 = list_bronze_runs(config, root=root, limit=10)
+    assert runs3 == []
+    assert note3 and "pyiceberg" in note3
 
 
 def test_walk_hive_runs_filters_and_committed(tmp_path: Path) -> None:
@@ -590,9 +590,9 @@ def test_list_bronze_runs_postgres(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
 
     _install_list_runs_psycopg(monkeypatch, missing_import=True)
     monkeypatch.setenv("DET_POSTGRES_DSN", "postgresql://det:secret@db/det")
-    # A missing driver must not read as "no bronze runs".
-    with pytest.raises(ImportError, match="postgres"):
-        list_bronze_runs(config, root=tmp_path, limit=5)
+    no_pg, import_note = list_bronze_runs(config, root=tmp_path, limit=5)
+    assert no_pg == []
+    assert import_note and "postgres" in import_note.lower()
 
 
 def test_list_bronze_runs_iceberg_window(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

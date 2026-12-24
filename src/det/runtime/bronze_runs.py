@@ -214,7 +214,10 @@ def _list_bronze_sql_runs(
         ], None
 
     if dest.type == "postgres":
-        psycopg = require_psycopg()
+        try:
+            psycopg = require_psycopg()
+        except ImportError as exc:
+            return [], str(exc)
         try:
             dsn = postgres_dsn(dest, backend="env")
         except (SecretError, ValueError) as exc:
@@ -271,12 +274,15 @@ def _list_bronze_iceberg_runs(
     if interval_start is not None:
         window = resolve_interval(interval_start, interval_end)
     since = identity_iso(extract_run_since) if extract_run_since else None
-    ice = iceberg_writer.load_iceberg_table(
-        lake=lake_root(config.destination, root),
-        namespace=schema,
-        table=table,
-        table_location=bronze_dataset_dir(config, root),
-    )
+    try:
+        ice = iceberg_writer.load_iceberg_table(
+            lake=lake_root(config.destination, root),
+            namespace=schema,
+            table=table,
+            table_location=bronze_dataset_dir(config, root),
+        )
+    except ImportError as exc:
+        return [], str(exc)
     if ice is None:
         return [], f"Iceberg table not found: {schema}.{table}"
     rows = iceberg_writer.list_iceberg_extract_runs(
@@ -305,11 +311,6 @@ def list_bronze_runs(
     interval_end: str | None = None,
     extract_run_since: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
-    """Bronze extract runs plus an optional note.
-
-    Raises ``ImportError`` (with an install hint) when the destination's driver is
-    missing: an empty list would read as "nothing loaded".
-    """
     dest = config.destination
     if dest.type == "filesystem":
         runs = walk_hive_runs(

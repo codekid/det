@@ -17,6 +17,10 @@ SRC = str(Path(__file__).resolve().parents[2] / "src")
 
 @pytest.fixture
 def iceberg_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    # Drop cached submodules too, or "from pyiceberg.x import" still works.
+    for name in list(sys.modules):
+        if name.split(".")[0] in ("pyiceberg", "pyarrow"):
+            monkeypatch.delitem(sys.modules, name)
     for module in ("pyiceberg", "pyarrow"):
         monkeypatch.setitem(sys.modules, module, None)
     pipe = tmp_path / "configs" / "pipelines" / "acme" / "widgets.yaml"
@@ -33,6 +37,20 @@ def iceberg_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     schema.parent.mkdir(parents=True)
     schema.write_text("type: object\nproperties:\n  id: {type: integer}\n", encoding="utf-8")
     return tmp_path
+
+
+def test_diff_partitions_requires_postgres_driver(
+    iceberg_project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipe = iceberg_project / "configs" / "pipelines" / "acme" / "widgets.yaml"
+    text = pipe.read_text(encoding="utf-8")
+    pipe.write_text(
+        text.replace("{type: iceberg, path: .}", "{type: postgres, connection_env: PG_DSN}"),
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(sys.modules, "psycopg", None)
+    with pytest.raises(ImportError, match=r"det-elt\[postgres\]"):
+        diff_partitions("acme.widgets", root=iceberg_project)
 
 
 def test_diff_partitions_fails_with_install_hint(iceberg_project: Path) -> None:
