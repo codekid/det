@@ -25,8 +25,9 @@ mcp = FastMCP("scout-spike", instructions="Spike server for elicitation/progress
 
 
 class _Confirm(BaseModel):
+    # MCP elicitation allows only primitive types with non-null defaults.
     approved: bool = Field(description="Approve this action?")
-    note: str | None = Field(default=None, description="Optional note (leave blank to skip).")
+    note: str = Field(default="", description="Optional note (leave blank to skip).")
 
 
 @mcp.tool(description="Ask the user to confirm a scouting action via elicitation form.")

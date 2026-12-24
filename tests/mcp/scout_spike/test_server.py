@@ -35,6 +35,10 @@ def test_confirm_accepted() -> None:
         )
     )
     assert result.startswith("accepted") and "looks good" in result
+    # Empty note is the default.
+    assert "note=''" in _run(
+        scout_confirm("x", _ctx(AcceptedElicitation(data=_Confirm(approved=False))))
+    )
 
 
 def test_confirm_declined() -> None:
