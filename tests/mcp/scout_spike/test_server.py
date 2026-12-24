@@ -77,12 +77,27 @@ def test_confirm_reraises_non_method_not_found_mcp_errors() -> None:
         _run(scout_confirm("pull Jan 1–7", ctx))
 
 
-def test_progress_emits_five_steps() -> None:
-    ctx = _ctx()
+def _ctx_with_token(has_token: bool = True):
+    ctx = MagicMock()
+    ctx.report_progress = AsyncMock()
+    meta = MagicMock()
+    meta.progressToken = "tok" if has_token else None
+    ctx.request_context.meta = meta
+    return ctx
+
+
+def test_progress_emits_five_steps_with_token() -> None:
+    ctx = _ctx_with_token(True)
     with patch(f"{_server.__name__}.asyncio.sleep", AsyncMock()):
         result = _run(scout_progress(ctx))
-    assert result == "progress_complete"
+    assert "progress_complete" in result and "progressToken=yes" in result
     assert ctx.report_progress.call_count == 5
-    # last call: progress and total must both be 5.0
     _, kw = ctx.report_progress.call_args
     assert kw["progress"] == pytest.approx(5.0) and kw["total"] == pytest.approx(5.0)
+
+
+def test_progress_reports_no_token() -> None:
+    ctx = _ctx_with_token(False)
+    with patch(f"{_server.__name__}.asyncio.sleep", AsyncMock()):
+        result = _run(scout_progress(ctx))
+    assert "progressToken=no" in result

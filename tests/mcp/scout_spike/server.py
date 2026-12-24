@@ -61,13 +61,20 @@ async def scout_confirm(plan: str, ctx: Context) -> str:
 
 @mcp.tool(description="Emit 5 progress notifications with a half-second gap, then return.")
 async def scout_progress(ctx: Context) -> str:
-    """Test whether this client displays MCP progress notifications."""
+    """Test whether this client displays MCP progress notifications.
+
+    Returns ``progress_complete`` with a note on whether the client sent a
+    ``progressToken``. Without a token, notifications are silently dropped by
+    the SDK and never reach the client UI.
+    """
+    has_token = bool(ctx.request_context.meta and ctx.request_context.meta.progressToken)
     steps = ["connecting", "probing", "sampling", "masking", "done"]
     total = float(len(steps))
     for i, step in enumerate(steps):
         await ctx.report_progress(progress=float(i + 1), total=total, message=step)
         await asyncio.sleep(0.5)
-    return "progress_complete"
+    token_note = "progressToken=yes" if has_token else "progressToken=no (notifications dropped)"
+    return f"progress_complete ({token_note})"
 
 
 def main() -> None:  # pragma: no cover
