@@ -7,10 +7,16 @@ Tests two things about each MCP client:
 Usage (manual, in each client under test):
     uv run python -m tests.mcp.scout_spike.server   # or launch via mcp.json
 
-Expected results:
-  Cursor          elicit → native form card; progress → shown in tool call UI
-  Claude Desktop  elicit → native dialog;    progress → spinner / percentage
-  Claude Code     elicit → TBD;              progress → TBD (record what happens)
+Observed results:
+  Cursor          elicit → native form card (approved + note fields);
+                  progress → live step message shown in tool call UI (token sent)
+  Claude Desktop  elicit → not supported (McpError -32601 METHOD_NOT_FOUND);
+                  progress → not supported (no progressToken sent; notifications dropped)
+  Claude Code     elicit → native form (accept confirmed; decline/cancel untested);
+                  progress → live step message + percentage shown (token sent)
+
+Design rule: always put critical status in the tool's return value. Progress and
+elicitation are progressive enhancements; Claude Desktop needs neither.
 """
 
 from __future__ import annotations
@@ -56,7 +62,7 @@ async def scout_confirm(plan: str, ctx: Context) -> str:
     if isinstance(result, AcceptedElicitation):
         note = result.data.note or ""
         return f"accepted (approved={result.data.approved}, note={note!r})"
-    return result.action  # "declined" or "cancelled"
+    return result.action  # "decline" or "cancel"
 
 
 @mcp.tool(description="Emit 5 progress notifications with a half-second gap, then return.")
@@ -72,7 +78,7 @@ async def scout_progress(ctx: Context) -> str:
     total = float(len(steps))
     for i, step in enumerate(steps):
         await ctx.report_progress(progress=float(i + 1), total=total, message=step)
-        await asyncio.sleep(3.0)  # slowed for progress-display observation; revert to 0.5 after
+        await asyncio.sleep(0.5)
     token_note = "progressToken=yes" if has_token else "progressToken=no (notifications dropped)"
     return f"progress_complete ({token_note})"
 
