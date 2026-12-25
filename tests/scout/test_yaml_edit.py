@@ -80,12 +80,12 @@ def test_comment_after_an_inline_list() -> None:
 
 
 def test_refuses_to_save_what_det_would_read_differently(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("det.scout.yaml_edit._quoted", lambda text: text)
+    monkeypatch.setattr("det.scout.yaml_edit._inline", str)
     doc = YamlDoc("a: 1\n")
-    doc.set("a", "no")
     with pytest.raises(DetError) as err:
-        doc.dump()
+        doc.set("a", "no")
     assert err.value.code == "scout_yaml_edit_failed"
+    assert doc.dump() == "a: 1\n"
 
 
 @pytest.mark.parametrize("value", [["z"], [], "one", {"a": {"b": 1}}, None])
@@ -196,13 +196,6 @@ def test_file_with_only_comments() -> None:
     assert doc.dump() == "# just a comment\na: 1\n"
 
 
-def test_refuses_to_lose_a_comment() -> None:
-    doc = YamlDoc("a: [\n  x, # one\n  y\n]\nb: 1\n")
-    doc.set("b", 2)
-    with pytest.raises(DetError, match="losing comments"):
-        doc.dump()
-
-
 @pytest.mark.parametrize("key", ["x.p", "y.p", "y.q.r"])
 def test_refuses_shared_sections(key: str) -> None:
     doc = YamlDoc("x: &x\n  p: 1\n  q: {r: 1}\ny: *x\n")
@@ -222,3 +215,55 @@ def test_hash_inside_a_value_is_not_a_comment() -> None:
     doc.set("a", 1)
     doc.set("b", 2)
     assert doc.dump() == "a: 1\nb: 2\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "key", "value", "expected"),
+    [
+        ("l:\n  # first\n  - x\nb: 1\n", "l", ["z"], "l:\n  - z\nb: 1\n"),
+        ("a:\n    b: 1\n    # hi\n    c: 2\n", "a.b", 5, "a:\n    b: 5\n    # hi\n    c: 2\n"),
+        ("a:\n    b: 1\n", "a.c.d", 5, "a:\n    b: 1\n    c:\n        d: 5\n"),
+        ("a: [\n  x, # c\n  y,\n]\nb: 1\n", "b", 2, "a: [\n  x, # c\n  y,\n]\nb: 2\n"),
+        ("q: 1\nq: 2\nb: { x: 1 }\n", "q", 3, "q: 1\nq: 3\nb: { x: 1 }\n"),
+        ("a:\n  200: x\n", "a.200", "y", "a:\n  200: y\n"),
+        ("a: 1\r\nb: 2 # c\r\n", "n.m", [1], "a: 1\r\nb: 2 # c\r\nn:\r\n  m:\r\n  - 1\r\n"),
+        ("a: 1", "b", 2, "a: 1\nb: 2"),
+        ("a: { b: 1 }  # n\n", "a.c", [1], "a: { b: 1, c: [1] }  # n\n"),
+        ("a:   1   # n\n", "a", 2, "a:   2   # n\n"),
+        ("a: 1  # n\nb: 2\n", "a", [1], "a:  # n\n- 1\nb: 2\n"),
+        ("a:  # n\n  - 1  # one\nb: 2\n", "a", 1, "a: 1  # n\nb: 2\n"),
+        ("a: |\n  x\n  y\n\n# n\nb: 2\n", "a", 1, "a: 1\n\n# n\nb: 2\n"),
+        ("x: &x 1\ny: *x  # n\nz: 1\n", "y", 2, "x: &x 1\ny: 2  # n\nz: 1\n"),
+        ('"a b": 1\n', "a b", 2, '"a b": 2\n'),
+        ("{}\n", "a", 1, "a: 1\n"),
+        ("a: 1\n...\n", "b", 1, "a: 1\nb: 1\n...\n"),
+    ],
+)
+def test_only_the_edited_part_changes(text: str, key: str, value: object, expected: str) -> None:
+    doc = YamlDoc(text)
+    doc.set(key, value)
+    assert doc.dump() == expected
+
+
+def test_lists_follow_the_files_indentation() -> None:
+    doc = YamlDoc("a:\n  l:\n    - x\n")
+    doc.set("a.m", ["y", {"k": ["z"]}])
+    assert doc.dump() == "a:\n  l:\n    - x\n  m:\n    - y\n    - k:\n        - z\n"
+
+
+def test_override_of_a_merged_value() -> None:
+    text = "x: &x\n  b: 1\n  s: {t: 1}\na:\n  <<: *x\n  c: 1\n"
+    doc = YamlDoc(text)
+    assert doc.get("a.b") == (False, None)
+    doc.set("a.b", 2)
+    assert yaml.safe_load(doc.dump())["a"] == {"b": 2, "s": {"t": 1}, "c": 1}
+    doc.delete("a.b")
+    assert doc.dump() == text
+    with pytest.raises(DetError, match="shared"):
+        doc.set("a.s.t", 2)
+
+
+def test_invalid_yaml_has_a_code() -> None:
+    with pytest.raises(DetError) as err:
+        YamlDoc("a: [1\n")
+    assert err.value.code == "scout_yaml_invalid"

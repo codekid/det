@@ -21,7 +21,6 @@ _REQUIRED_MODULES = (
     "dbt.cli",
     "dbt.adapters.duckdb",
     "dlt",
-    "ruamel.yaml",
 )
 
 _INSTRUCTIONS = (

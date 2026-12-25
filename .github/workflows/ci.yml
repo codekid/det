@@ -166,7 +166,7 @@ jobs:
           --extra dev --extra mcp --extra dbt --extra postgres
           --extra iceberg --extra s3 --extra gcs
           --extra examples --extra duckdb --extra scaffold
-          --extra bigquery --extra scout
+          --extra bigquery
       - name: Lint
         run: uv run ruff check .
       - name: Structure check
@@ -210,7 +210,7 @@ jobs:
         run: >
           uv sync --extra duckdb --extra iceberg --extra postgres
           --extra scaffold --extra examples --extra mcp --extra dbt
-          --extra bigquery --extra scout
+          --extra bigquery
       - name: Narrow pyright on public modules
         run: uvx --from basedpyright basedpyright
 

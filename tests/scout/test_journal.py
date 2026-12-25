@@ -359,3 +359,48 @@ def test_rejects_one_file_under_two_names(journal: Journal) -> None:
     files = {PIPELINE: {"a": 1}, PIPELINE.replace("acme/", "./acme/"): {"a": 2}}
     with pytest.raises(ValueError, match="listed twice"):
         journal.change("naming", "x", reason="y", files=files)
+
+
+@pytest.mark.parametrize(
+    ("text", "values"),
+    [
+        ("l:\n  - x # why x\n  - y\n", {"l": ["z"]}),
+        ("a: 1\r\nb: 2\r\n", {"a": 3}),
+        ("a: { b: 1 }\nc:\n", {"a": 2, "c.d": 1}),
+        ("x: &x\n  b: 1\na:\n  <<: *x\n", {"a.b": 2}),
+    ],
+    ids=["inner_comment", "crlf", "spacing", "merge"],
+)
+def test_undo_restores_the_file_byte_for_byte(journal: Journal, text: str, values: dict) -> None:
+    path = journal.session.workspace.root / PIPELINE
+    path.write_bytes(text.encode())
+    _change(journal, values)
+    assert path.read_bytes() != text.encode()
+    journal.undo()
+    assert path.read_bytes() == text.encode()
+
+
+def test_undo_keeps_later_edits_by_the_user(journal: Journal) -> None:
+    path = journal.session.workspace.root / PIPELINE
+    path.write_text("x: &x\n  b: 1\na:\n  <<: *x\n  c: 1\n")
+    _change(journal, {"a.b": 2, "n": 1})
+    path.write_text(path.read_text().replace("n: 1", "n: 1  # mine") + "# added\nmore: 1\n")
+    journal.undo()
+    assert path.read_text() == "x: &x\n  b: 1\na:\n  <<: *x\n  c: 1\n# added\nmore: 1\n"
+
+
+def test_missing_files_have_codes(journal: Journal) -> None:
+    with pytest.raises(DetNotFoundError) as missing:
+        journal.change("type", "x", reason="y", files={"schemas/new.yaml": {"a": 1}})
+    assert missing.value.code == "scout_file_not_found"
+    _change(journal, {"wire_version": 2})
+    (journal.session.workspace.root / PIPELINE).unlink()
+    with pytest.raises(DetConflictError) as gone:
+        journal.undo()
+    assert gone.value.code == "scout_undo_conflict"
+
+
+def test_a_pull_cannot_skip_its_approval(journal: Journal) -> None:
+    with pytest.raises(ValueError, match="approval"):
+        journal.change("pull", "x", reason="y", files={PIPELINE: {"wire_version": 2}})
+    assert journal.entries() == [] and _doc(journal) == DOC

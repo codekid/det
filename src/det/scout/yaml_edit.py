@@ -1,26 +1,19 @@
-"""Edit values in a project's YAML files without losing the comments around them.
+"""Change values in a project's YAML files, leaving every other line as it was.
 
-ruamel.yaml keeps comments but reads YAML 1.2, while DET reads files with PyYAML (1.1,
-where a bare ``no`` is false). So values are read with PyYAML, edits are applied to both
-documents, and the result is rejected unless PyYAML reads it back as intended.
+PyYAML reports where each key and value sits in the text, so an edit replaces only that
+part: comments, spacing and line endings elsewhere cannot change. Each edit is read back
+with PyYAML, which is what DET uses, and refused unless it did exactly what was asked.
 """
 
 from __future__ import annotations
 
-import io
-import re
-from collections import Counter
-from collections.abc import Iterable
+import copy
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Any, Literal
 
 import yaml
-from ruamel.yaml import YAML, CommentToken
-from ruamel.yaml.comments import CommentedMap, CommentedSeq
-from ruamel.yaml.error import CommentMark
-from ruamel.yaml.representer import RoundTripRepresenter
-from ruamel.yaml.scalarstring import SingleQuotedScalarString
-from ruamel.yaml.util import load_yaml_guess_indent
 
 from det.errors import DetError
 
@@ -50,262 +43,361 @@ def refuse_overlap(keys: Iterable[str]) -> None:
             raise ValueError(f"overlapping config paths: {join_key(*first)}, {join_key(*second)}")
 
 
-class _Representer(RoundTripRepresenter):
-    """Writes ``null`` rather than leaving the value blank."""
+def same(a: Any, b: Any) -> bool:
+    """Equal with equal types: ``True`` is not ``1``, and the key ``200`` is not ``"200"``."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        typed = {(type(k), k): v for k, v in b.items()}
+        return len(a) == len(b) and all(
+            (type(k), k) in typed and same(v, typed[type(k), k]) for k, v in a.items()
+        )
+    if isinstance(a, list):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b, strict=True))
+    return repr(a) == repr(b)
 
-
-_Representer.add_representer(
-    type(None), lambda rep, _: rep.represent_scalar("tag:yaml.org,2002:null", "null")
-)
-# PyYAML reads ruamel's ``1e+20`` as text; its own spelling is ``1.0e+20``.
-_Representer.add_representer(
-    float,
-    lambda rep, value: rep.represent_scalar(
-        "tag:yaml.org,2002:float", yaml.safe_dump(value).split("\n")[0]
-    ),
-)
-
-
-# Everything up to a ``---`` line: ruamel drops comments there, so it is kept as text.
-_HEADER = re.compile(r"\A(?:[ \t]*(?:[#%].*)?\n)*---[ \t]*(?:#.*)?\n")
-_COMMENT = re.compile(r"(?:^|(?<=\s))#.*", re.MULTILINE)
 
 Created = Literal["missing", "blank"]
+
+
+@dataclass
+class _Node:
+    """A YAML value and where its text starts and ends (no trailing comment or newline)."""
+
+    kind: Literal["map", "list", "scalar", "alias"]
+    start: int
+    end: int
+    inline: bool = False  # {a: b} / [a, b]
+    anchor: str | None = None  # the name it defines, or refers to for an alias
+    pairs: list[tuple[_Node, _Node]] = field(default_factory=list)
+    items: list[_Node] = field(default_factory=list)
 
 
 class YamlDoc:
     """One YAML mapping being edited."""
 
     def __init__(self, text: str) -> None:
-        self._text = text
-        self._plain = yaml.safe_load(text)
-        header = _HEADER.match(text)
-        self._header = header.group() if header else ""
-        if self._plain is None:
-            self._plain = {}
-            if text.strip() and not header:  # nothing but comments
-                self._header = text.rstrip("\n") + "\n"
-        if not isinstance(self._plain, dict):
-            raise ValueError("not a YAML mapping")
-        body = text[len(self._header) :]
-        _, sequence, offset = load_yaml_guess_indent(body)
-        self._yaml = YAML()
-        self._yaml.Representer = _Representer
-        self._yaml.preserve_quotes = True
-        self._yaml.width = 4096  # never re-wrap long lines
-        if sequence:
-            self._yaml.indent(mapping=2, sequence=sequence, offset=offset or 0)
-        # Wrapped, so the document itself has a parent like every other section.
-        self._rich = CommentedMap({"": self._yaml.load(body) or CommentedMap()})
-        # Comments inside values that were replaced: the only ones allowed to go.
-        self._dropped: Counter[str] = Counter()
+        self._newline = "\r\n" if "\r\n" in text else "\n"
+        self._load(text)
 
     def get(self, key: str) -> tuple[bool, Any]:
-        """``(found, value)`` as DET reads it."""
-        node: Any = self._plain
+        """``(found, value)`` as DET reads it.
+
+        A value inherited through a merge (``<<: *x``) is not found: the section itself
+        doesn't set it.
+        """
+        node, plain = self._root, self._plain
         for part in split_key(key):
-            if not isinstance(node, dict) or part not in node:
+            pair = self._own(node, part)
+            if pair is None:
                 return False, None
-            node = node[part]
-        return True, node
+            node, plain = pair[1], plain[self._key(pair[0])]
+            if node.kind == "alias":
+                node = self._anchors[node.anchor or ""]
+        return True, plain
 
     def set(self, key: str, value: Any) -> dict[str, Created]:
         """Set *key*; return the parent sections this had to start, outermost first."""
-        self._refuse_shared(key)
-        *parents, leaf = split_key(key)
+        parts = split_key(key)
+        path, plain, expected = self._walk(key, parts[:-1])
+        depth = len(path) - 1
         created: dict[str, Created] = {}
-        node = self._plain
-        for depth, part in enumerate(parents, start=1):
-            if node.get(part) is None:  # absent, or a bare "overrides:"
-                created[join_key(*parents[:depth])] = "blank" if part in node else "missing"
-                node[part] = {}
-                self._put(parents[: depth - 1], part, {})
-            node = node[part]
-            if not isinstance(node, dict):
-                raise ValueError(f"can't set {key}: {part} is not a mapping")
-        node[leaf] = value
-        self._put(parents, leaf, value)
+        for missing in range(depth, len(parts) - 1):
+            created[join_key(*parts[: missing + 1])] = "missing"
+        for part in reversed(parts[depth + 1 :]):
+            value = {part: value}
+        leaf = parts[depth]
+        section = path[-1]
+        if section.kind == "scalar" and depth:  # a bare "overrides:"
+            created = {join_key(*parts[:depth]): "blank", **created}
+
+        pair = self._own(section, leaf)
+        plain[leaf if pair is None else self._key(pair[0])] = value
+        inline = any(n.inline and n.pairs for n in path)
+        if pair is not None:
+            text = self._replace(*pair, value, inline)
+        elif section.pairs:
+            text = self._insert(section, leaf, value, inline)
+        elif depth:
+            owner = self._own(path[-2], parts[depth - 1])
+            assert owner is not None  # noqa: S101 - _walk went through it
+            text = self._replace(*owner, {leaf: value}, inline)
+        else:
+            text = self._start_document({leaf: value})
+        self._accept(text, expected)
         return created
 
     def delete(self, key: str) -> None:
         if not self.get(key)[0]:
             return
-        self._refuse_shared(key)
-        *parents, leaf = split_key(key)
-        node = self._plain
-        for part in parents:
-            node = node[part]
-        del node[leaf]
-
-        holder, name, inline = self._section(parents)
-        section = holder[name]
-        following = "" if inline else _detach(*_last(section, leaf))
-        self._drop(section[leaf])
-        names = list(section)
-        previous = names[names.index(leaf) - 1] if names[0] != leaf else None
-        del section[leaf]
-        if not section:
-            holder[name] = _inline_if_empty(CommentedMap())
-        _attach(*(_last(section, previous) if previous is not None else (holder, name)), following)
+        parts = split_key(key)
+        path, plain, expected = self._walk(key, parts[:-1])
+        section = path[-1]
+        pair = self._own(section, parts[-1])
+        assert pair is not None  # noqa: S101 - get() found it
+        del plain[self._key(pair[0])]
+        inline = any(n.inline for n in path)
+        if len(section.pairs) > 1:
+            text = self._remove(section, section.pairs.index(pair))
+        elif len(path) > 1:
+            owner = self._own(path[-2], parts[-2])
+            assert owner is not None  # noqa: S101 - _walk went through it
+            text = self._replace(*owner, {}, inline)
+        else:
+            text = self._text[: section.start] + "{}" + self._text[section.end :]
+        merges = any(self._key(k) == "<<" for k, _ in section.pairs)
+        self._accept(text, expected, inherited=parts if merges else None)
 
     def dump(self) -> str:
-        text = self._header + self._render(self._rich[""])
+        return self._text
+
+    # Reading -------------------------------------------------------------------------
+
+    def _load(self, text: str) -> None:
         try:
-            intact = repr(yaml.safe_load(text)) == repr(self._plain)  # repr: True is not 1
-        except yaml.YAMLError:
+            plain = yaml.safe_load(text)
+            events = [e for e in yaml.parse(text, Loader=yaml.SafeLoader)]
+        except yaml.YAMLError as exc:
+            raise DetError(f"not valid YAML: {exc}", code="scout_yaml_invalid") from exc
+        if plain is not None and not isinstance(plain, dict):
+            raise ValueError("not a YAML mapping")
+        self._text, self._plain = text, plain if plain is not None else {}
+        self._anchors: dict[str, _Node] = {}
+        self._aliased: set[str] = set()
+        nodes = (e for e in events if isinstance(e, yaml.NodeEvent | yaml.CollectionEndEvent))
+        first = next(nodes, None)
+        self._root = (
+            _Node("scalar", len(text), len(text)) if first is None else self._node(first, nodes)
+        )
+
+    def _node(self, event: Any, events: Iterator[Any]) -> _Node:
+        start, end = event.start_mark.index, event.end_mark.index
+        if isinstance(event, yaml.AliasEvent):
+            self._aliased.add(event.anchor)
+            return _Node("alias", start, end, anchor=event.anchor)
+        if isinstance(event, yaml.ScalarEvent):
+            if event.style in ("|", ">"):
+                end = start + len(self._text[start:end].rstrip())
+            node = _Node("scalar", start, end, anchor=event.anchor)
+        else:
+            kind = "map" if isinstance(event, yaml.MappingStartEvent) else "list"
+            node = _Node(kind, start, end, inline=bool(event.flow_style), anchor=event.anchor)
+        if event.anchor:
+            self._anchors[event.anchor] = node
+        if node.kind == "scalar":
+            return node
+        children: list[_Node] = []
+        for child in events:
+            if isinstance(child, yaml.CollectionEndEvent):
+                node.end = child.end_mark.index if node.inline else children[-1].end
+                break
+            children.append(self._node(child, events))
+        if node.kind == "map":
+            node.pairs = list(zip(children[::2], children[1::2], strict=True))
+        else:
+            node.items = children
+        return node
+
+    def _key(self, node: _Node) -> Any:
+        text = self._text[node.start : node.end]
+        # "<<" merges another section in, and can't be read outside a mapping.
+        return text if text == "<<" or node.kind == "alias" else yaml.safe_load(text)
+
+    def _own(self, section: _Node, part: str) -> tuple[_Node, _Node] | None:
+        """The pair written in *section* for *part*, which may spell a key like ``200``."""
+        spelled = None
+        for pair in reversed(section.pairs):  # of duplicate keys, the last one counts
+            key = self._key(pair[0]) if pair[0].kind == "scalar" else None
+            if key == part:
+                return pair
+            if not isinstance(key, str) and self._text[pair[0].start : pair[0].end] == part:
+                spelled = spelled or pair
+        return spelled
+
+    def _walk(self, key: str, parents: list[str]) -> tuple[list[_Node], dict, dict]:
+        """Follow *parents* as far as they exist.
+
+        Returns the sections passed through, and a copy of the values to update: the
+        innermost section and the whole document.
+        """
+        expected = copy.deepcopy(self._plain)
+        path, plain = [self._root], expected
+        for part in parents:
+            pair = self._own(path[-1], part)
+            if pair is None:
+                if part in plain:
+                    raise _shared(key, part)  # inherited through a merge
+                break
+            name, node = self._key(pair[0]), pair[1]
+            if node.kind == "alias" or node.anchor in self._aliased:
+                raise _shared(key, part)
+            if plain[name] is None:
+                plain[name] = {}
+            if not isinstance(plain[name], dict):
+                raise ValueError(f"can't set {key}: {part} is not a mapping")
+            path.append(node)
+            plain = plain[name]
+        return path, plain, expected
+
+    # Writing: each returns the whole new text ----------------------------------------
+
+    def _replace(self, key: _Node, old: _Node, value: Any, inline: bool) -> str:
+        text = self._text
+        colon = text.index(":", key.end) + 1
+        new = self._value(value, self._column(key.start), inline)
+        below = "\n" in text[colon : old.start]
+        if below:
+            # The old value sits on its own lines; keep a comment beside the key.
+            rest = text[self._line_end(colon) : self._line_end(old.end)]
+            tail = text[self._line_end(colon) + len(rest) :]
+            beside = text[colon : self._line_end(colon)]
+        elif not new.startswith("\n") and old.end > old.start:
+            return text[: old.start] + new + text[old.end :]
+        else:
+            beside = text[old.end : self._line_end(old.end)]
+            tail = text[self._line_end(old.end) :]
+        if new.startswith("\n"):
+            return text[:colon] + beside + self._lines(new) + tail
+        return f"{text[:colon]} {new}{beside}{tail}"
+
+    def _insert(self, section: _Node, leaf: str, value: Any, inline: bool) -> str:
+        last = section.pairs[-1][1]
+        if inline:
+            pair = f", {_inline(leaf)}: {self._value(value, 0, True)}"
+            return self._text[: last.end] + pair + self._text[last.end :]
+        column = self._column(section.pairs[0][0].start)
+        at = self._line_end(last.end)
+        return self._text[:at] + self._lines(self._pair(leaf, value, column)) + self._text[at:]
+
+    def _start_document(self, value: dict[str, Any]) -> str:
+        """The first setting of a file that is blank, ``{}``, or only comments."""
+        lines = "".join(self._pair(k, v, 0) for k, v in value.items())[1:]
+        if self._root.kind == "map":
+            return (
+                self._text[: self._root.start] + self._lines(lines) + self._text[self._root.end :]
+            )
+        gap = "" if not self._text or self._text.endswith("\n") else "\n"
+        return self._text + self._lines(gap + lines + "\n")
+
+    def _remove(self, section: _Node, index: int) -> str:
+        text, (key, value) = self._text, section.pairs[index]
+        if section.inline:
+            if index:
+                return text[: section.pairs[index - 1][1].end] + text[value.end :]
+            return text[: key.start] + text[section.pairs[1][0].start :]
+        start = key.start - self._column(key.start)
+        end = self._line_end(value.end)
+        if end < len(text):
+            return text[:start] + text[end + len(self._newline) :]
+        return text[: start - len(self._newline)]
+
+    def _pair(self, key: str, value: Any, column: int) -> str:
+        new = self._value(value, column, False)
+        gap = "" if new.startswith("\n") else " "
+        return f"\n{' ' * column}{_inline(key)}:{gap}{new}"
+
+    def _value(self, value: Any, column: int, inline: bool) -> str:
+        """*value* as text: on one line, or starting with a newline when it is a block."""
+        if inline or not value or not isinstance(value, dict | list):
+            return _inline(value)
+        step, list_offset = self._style()
+        block = yaml.dump(
+            value,
+            Dumper=_IndentedLists if list_offset else _Dumper,
+            sort_keys=False,
+            allow_unicode=True,
+            default_flow_style=False,
+            width=_NO_WRAP,
+            indent=step,
+        )
+        prefix = " " * (column + (step if isinstance(value, dict) else list_offset))
+        return "".join(f"\n{prefix}{line}" for line in block.splitlines())
+
+    def _style(self) -> tuple[int, int]:
+        """How far this file indents nested sections, and lists under their key."""
+        step = list_offset = None
+        stack = [self._root]
+        while stack:
+            node = stack.pop()
+            for key, value in node.pairs:
+                child = value.pairs[0][0] if value.pairs else value
+                offset = self._column(child.start) - self._column(key.start)
+                if not node.inline and not value.inline and value.kind == "map":
+                    step = step or max(offset, 0)
+                elif not node.inline and not value.inline and value.kind == "list":
+                    list_offset = offset if list_offset is None else list_offset
+                stack.append(value)
+        return step or 2, max(list_offset or 0, 0)
+
+    def _lines(self, text: str) -> str:
+        return text.replace("\n", self._newline)
+
+    def _column(self, index: int) -> int:
+        return index - (self._text.rfind("\n", 0, index) + 1)
+
+    def _line_end(self, index: int) -> int:
+        end = self._text.find(self._newline, index)
+        return len(self._text) if end < 0 else end
+
+    def _accept(self, text: str, expected: dict, inherited: list[str] | None = None) -> None:
+        """Take the new text only if DET reads it as *expected*."""
+        try:
+            new = yaml.safe_load(text)
+            if inherited:  # removing an override brings the merged value back
+                was, now = expected, new
+                for part in inherited[:-1]:
+                    was, now = was[part], now[part]
+                if inherited[-1] in now:
+                    was[inherited[-1]] = now[inherited[-1]]
+            intact = same(new, expected)
+        except (yaml.YAMLError, KeyError, TypeError):
             intact = False
         if not intact:
             raise DetError(
                 "Scout could not save this change without altering other settings.",
                 code="scout_yaml_edit_failed",
             )
-        if _comments(self._text) - _comments(text) - self._dropped:
-            raise DetError(
-                "Scout could not save this change without losing comments in the file.",
-                code="scout_yaml_edit_failed",
-            )
-        return text
-
-    def _render(self, node: Any) -> str:
-        out = io.StringIO()
-        self._yaml.dump(node, out)
-        return out.getvalue()
-
-    def _drop(self, node: Any) -> None:
-        if isinstance(node, CommentedMap | CommentedSeq):
-            self._dropped += _comments(self._render(CommentedMap({"": node})))
-
-    def _refuse_shared(self, key: str) -> None:
-        """An aliased section (``&x`` / ``*x``) is one object: an edit shows up twice."""
-        uses: Counter[int] = Counter()
-
-        def count(node: Any) -> None:
-            if isinstance(node, dict | list):
-                uses[id(node)] += 1
-                if uses[id(node)] == 1:
-                    for child in node.values() if isinstance(node, dict) else node:
-                        count(child)
-
-        count(self._plain)
-        node: Any = self._plain
-        for part in split_key(key)[:-1]:
-            node = node.get(part) if isinstance(node, dict) else None
-            if uses[id(node)] > 1:
-                raise DetError(
-                    f"Can't change {key}: {part} is shared with another section of the file.",
-                    code="scout_yaml_shared_section",
-                    details={"key": key},
-                )
-
-    def _section(self, parents: list[str]) -> tuple[Any, str, bool]:
-        """The mapping at *parents*, as (its parent, its key, whether it is inline)."""
-        holder, name, inline = self._rich, "", _is_inline(self._rich[""])
-        for part in parents:
-            holder, name = holder[name], part
-            inline = inline or _is_inline(holder[name])
-        return holder, name, inline
-
-    def _put(self, parents: list[str], leaf: str, value: Any) -> None:
-        holder, name, inline = self._section(parents)
-        section = holder[name]
-        if leaf in section:
-            old = _last(section, leaf)
-            following = "" if inline else _detach(*old)
-            self._drop(section[leaf])
-        else:
-            # Comments above the next setting hang off whatever comes last before it.
-            following = "" if inline else _detach(*_last(holder, name))
-        if not section and not inline:
-            section.fa.set_block_style()
-        section[_quoted(leaf)] = _rich(value, inline=inline)
-        _attach(*_last(section, leaf), following)
+        self._load(text)
 
 
-def _comments(text: str) -> Counter[str]:
-    chars = list(text)
-    for token in yaml.scan(text):
-        if isinstance(token, yaml.ScalarToken):  # a "#" inside a value is not a comment
-            start, end = token.start_mark.index, token.end_mark.index
-            chars[start:end] = "_" * (end - start)
-    return Counter(c.rstrip() for c in _COMMENT.findall("".join(chars)))
+def _shared(key: str, part: str) -> DetError:
+    return DetError(
+        f"Can't change {key}: {part} is shared with another section of the file.",
+        code="scout_yaml_shared_section",
+        details={"key": key},
+    )
 
 
-def _quoted(text: str) -> str:
-    """Quote text PyYAML would read as something else (``no``, ``on``, ``1_0``)."""
-    try:
-        same = yaml.safe_load(text) == text
-    except yaml.YAMLError:
-        same = False
-    return text if same else SingleQuotedScalarString(text)
+_NO_WRAP = 1_000_000
 
 
-def _rich(value: Any, *, inline: bool = False) -> Any:
-    """*value* as ruamel nodes; inside an inline section everything must be inline."""
-    if isinstance(value, dict):
-        node = CommentedMap(
-            (_quoted(k) if isinstance(k, str) else k, _rich(v, inline=inline))
-            for k, v in value.items()
-        )
-    elif isinstance(value, list | tuple):
-        node = CommentedSeq(_rich(v, inline=inline) for v in value)
-    else:
-        return _quoted(value) if isinstance(value, str) else value
-    if inline:
-        node.fa.set_flow_style()
-    return _inline_if_empty(node)
+class _Dumper(yaml.SafeDumper):
+    def ignore_aliases(self, data: Any) -> bool:
+        return True
 
 
-def _inline_if_empty(node: Any) -> Any:
-    """``{}`` / ``[]``: an empty block breaks the file when a comment follows its name."""
-    if not node:
-        node.fa.set_flow_style()
-    return node
+class _IndentedLists(_Dumper):
+    def increase_indent(self, flow: bool = False, indentless: bool = False) -> None:
+        super().increase_indent(flow, False)
 
 
-def _is_inline(node: Any) -> bool:
-    """Written as ``{a: b}`` / ``[a, b]``. An empty one can still become a block."""
-    return bool(node) and node.fa.flow_style() is True
+def _represent_str(dumper: yaml.SafeDumper, text: str) -> yaml.ScalarNode:
+    # Text with line breaks stays on one line, as "a\nb".
+    style = '"' if any(c in text for c in "\n\r\x85\u2028\u2029") else None
+    return dumper.represent_scalar("tag:yaml.org,2002:str", text, style=style)
 
 
-def _is_block(node: Any) -> bool:
-    return isinstance(node, CommentedMap | CommentedSeq) and bool(node) and not _is_inline(node)
+_Dumper.add_representer(str, _represent_str)
 
 
-def _last(container: Any, key: Any) -> tuple[Any, Any]:
-    """Where the text of ``container[key]`` ends: its innermost last item.
-
-    Inline ``[a, b]`` / ``{a: b}`` count as one item: comments come after the bracket.
-    """
-    while _is_block(container[key]):
-        container = container[key]
-        key = len(container) - 1 if isinstance(container, CommentedSeq) else list(container)[-1]
-    return container, key
-
-
-def _slot(container: Any) -> int:
-    return 0 if isinstance(container, CommentedSeq) else 2
-
-
-def _detach(container: Any, key: Any) -> str:
-    """Take the lines after an item (comments, blanks), leaving its same-line comment."""
-    tokens = container.ca.items.get(key)
-    token = tokens[_slot(container)] if tokens else None
-    if token is None:
-        return ""
-    same_line, _, following = token.value.partition("\n")
-    if same_line:
-        token.value = same_line + "\n"
-    else:
-        tokens[_slot(container)] = None
-    return following
-
-
-def _attach(container: Any, key: Any, following: str) -> None:
-    if not following:
-        return
-    tokens = container.ca.items.setdefault(key, [None, None, None, None])
-    token = tokens[_slot(container)]
-    if token is None:
-        tokens[_slot(container)] = CommentToken("\n" + following, CommentMark(0), None)
-    else:
-        token.value += following
+def _inline(value: Any) -> str:
+    # In a list, so the text is also safe inside {...} and [...].
+    text = yaml.dump(
+        [value],
+        Dumper=_Dumper,
+        sort_keys=False,
+        allow_unicode=True,
+        default_flow_style=True,
+        width=_NO_WRAP,
+    )
+    return text.strip()[1:-1]

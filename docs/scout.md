@@ -26,8 +26,7 @@ user-facing schema-change handling, non-REST sources (they get a partial report)
 ## Packaging
 
 - Extra: `det-elt[scout]` = `det-elt[mcp,duckdb,dbt,scaffold]` plus `dlt`, whose HTTP
-  client `RestApiSource` uses, and `ruamel.yaml`, which keeps comments when Scout edits
-  a file. BigQuery sandbox users install `det-elt[scout,bigquery]`.
+  client `RestApiSource` uses. BigQuery sandbox users install `det-elt[scout,bigquery]`.
 - Entry point: `det-scout = "det.scout.server:main"` (separate MCP server).
 - Code: `src/det/scout/`.
 
@@ -40,7 +39,7 @@ src/det/scout/
   server.py        # FastMCP server: tools, prompt, progress, elicitation
   session.py       # one session per source: state, workspace paths
   workspace.py     # resolve DET project vs ~/DET Scout
-  yaml_edit.py     # change YAML values, keep comments
+  yaml_edit.py     # change YAML values, leave other lines alone
   journal.py       # append-only journal of steps and decisions
   sandbox.py       # sandbox targets (DuckDB / BigQuery) + guard
   confirm.py       # elicitation confirm -> create/claim/consume approval
@@ -161,7 +160,7 @@ Recorded in spike #140 (PR #177, `tests/mcp/scout_spike/`).
    {"file": "configs/pipelines/github/releases.yaml",
     "before": {"bronze.naming.style": "snake_case"},
     "after":  {"bronze.naming.style": "identity"},
-    "created": {}}],
+    "created": {}, "original": "name: github.releases\n...", "result": "9f2c..."}],
  "by": "user", "approval": null, "receipts": [], "undoes": null}
 ```
 
@@ -169,7 +168,9 @@ Recorded in spike #140 (PR #177, `tests/mcp/scout_spike/`).
 entry and one undo. `before` / `after` map config paths in `file` to values. A path missing from one side did
 not exist there. Dots inside a field name are escaped (`properties.a\.b`). `created` lists
 the parent sections the change had to start, so undo leaves no trace of them. Values JSON can't
-hold exactly (dates, numeric keys) are stored as `{"$yaml": "..."}`.
+hold exactly (dates, numeric keys) are stored as `{"$yaml": "..."}`. `original` is the file
+before the change and `result` a hash of it afterwards: if nobody edited the file since,
+undo restores the original text exactly; otherwise it reverts only these values.
 
 Kinds: `purpose`, `template`, `connect`, `sandbox`, `probe`, `request`, `pagination`,
 `record_path`, `naming`, `flatten`, `field_keep`, `field_drop`, `pii`, `type`,

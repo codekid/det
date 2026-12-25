@@ -7,12 +7,13 @@ edited or removed: undo restores the old values and appends an entry that says s
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import shutil
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Literal, get_args
@@ -21,7 +22,7 @@ import yaml
 
 from det.errors import DetConflictError, DetError, DetNotFoundError
 from det.scout.session import Session
-from det.scout.yaml_edit import YamlDoc, refuse_overlap
+from det.scout.yaml_edit import YamlDoc, refuse_overlap, same
 
 Kind = Literal[
     "purpose",
@@ -63,6 +64,10 @@ class FileChange:
     before: dict[str, Any]
     after: dict[str, Any]
     created: dict[str, str] = field(default_factory=dict)
+    # The file before the change, and a hash of it after: while the hash still matches,
+    # undo puts the original text back exactly, comments included.
+    original: str | None = None
+    result: str | None = None
 
 
 @dataclass(frozen=True)
@@ -139,6 +144,8 @@ class Journal:
         files change or none do. When every value is already set, only the decision is
         recorded and there is nothing to undo.
         """
+        if kind == "pull":
+            raise ValueError("record a pull with append(), which checks its approval")
         if not reason.strip():
             raise ValueError("a change needs a reason")
         paths = {file: self._project_file(file) for file in files}
@@ -150,11 +157,15 @@ class Journal:
             changes: list[FileChange] = []
             texts: dict[Path, str] = {}
             for file, values in files.items():
-                doc = YamlDoc(paths[file].read_text(encoding="utf-8"))
+                original = _read(paths[file])
+                if original is None:
+                    raise DetNotFoundError(f"{file} does not exist.", code="scout_file_not_found")
+                doc = YamlDoc(original)
                 change = _apply(doc, file, values)
                 if change.after:
-                    changes.append(change)
-                    texts[paths[file]] = doc.dump()
+                    text = doc.dump()
+                    changes.append(replace(change, original=original, result=_digest(text)))
+                    texts[paths[file]] = text
             start = fh.seek(0, os.SEEK_END)
             with _staged(texts) as swap:
                 # Recorded just before the files are swapped in: undo copes with an entry
@@ -192,9 +203,20 @@ class Journal:
             texts: dict[Path, str] = {}
             for change in last.changes:
                 path = self._project_file(change.file)
-                doc = YamlDoc(path.read_text(encoding="utf-8"))
-                _revert(doc, change, last)
-                texts[path] = doc.dump()
+                current = _read(path)
+                if current is None:
+                    raise DetConflictError(
+                        f"Can't undo {last.summary!r}: {change.file} was deleted or moved "
+                        "since then.",
+                        code="scout_undo_conflict",
+                        details={"file": change.file, "seq": last.seq},
+                    )
+                if change.original is not None and _digest(current) == change.result:
+                    texts[path] = change.original
+                else:
+                    doc = YamlDoc(current)
+                    _revert(doc, change, last)
+                    texts[path] = doc.dump()
             with _staged(texts) as swap:
                 swap()
             return self._write(
@@ -296,7 +318,7 @@ def _apply(doc: YamlDoc, file: str, values: Mapping[str, Any]) -> FileChange:
     change = FileChange(file, {}, {})
     for key, value in values.items():
         found, old = doc.get(key)
-        if found and _same(old, value):
+        if found and same(old, value):
             continue
         if found:
             change.before[key] = old
@@ -318,6 +340,8 @@ def _revert(doc: YamlDoc, change: FileChange, entry: Entry) -> None:
                 details={"file": change.file, "key": key, "seq": entry.seq},
             )
     for key in after:
+        if _matches(doc.get(key), before, key):
+            continue
         if key in before:
             doc.set(key, before[key])
         else:
@@ -338,7 +362,7 @@ def _each(convert: Callable[[Any], Any], values: dict[str, Any]) -> dict[str, An
 def _encode(value: Any) -> Any:
     """JSON where that is exact, else YAML text (dates, numeric keys such as ``200:``)."""
     try:
-        exact = _same(json.loads(json.dumps(value)), value)
+        exact = same(json.loads(json.dumps(value)), value)
     except (TypeError, ValueError):
         exact = False
     if exact and not (isinstance(value, dict) and _AS_YAML in value):
@@ -352,14 +376,21 @@ def _decode(value: Any) -> Any:
     return value
 
 
-def _same(a: Any, b: Any) -> bool:
-    """By ``repr``, so ``True`` and ``1``, or the keys ``200`` and ``"200"``, differ."""
-    return repr(a) == repr(b)
-
-
 def _matches(current: tuple[bool, Any], side: Mapping[str, Any], key: str) -> bool:
     found, value = current
-    return _same(value, side[key]) if found and key in side else found == (key in side)
+    return same(value, side[key]) if found and key in side else found == (key in side)
+
+
+def _read(path: Path) -> str | None:
+    """The file's text with its line endings as they are; None when there is no file."""
+    try:
+        return path.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return None
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 @contextmanager
@@ -381,8 +412,8 @@ def _staged(texts: Mapping[Path, str]) -> Iterator[Callable[[], None]]:
 
     try:
         for path, tmp in tmps.items():
-            with tmp.open("w", encoding="utf-8") as fh:
-                fh.write(texts[path])
+            with tmp.open("wb") as fh:
+                fh.write(texts[path].encode("utf-8"))
                 fh.flush()
                 os.fsync(fh.fileno())  # or a power cut could leave the renamed file empty
             shutil.copymode(path, tmp)
