@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -46,14 +45,35 @@ class Session:
     def report_dir(self) -> Path:
         return self.workspace.root / "scout" / self.source_id
 
-    def settings(self, env: Mapping[str, str] | None = None) -> DetSettings:
+    @property
+    def gitignore(self) -> Path:
+        """Shared by all sessions in the workspace."""
+        return self.dir.parent / ".gitignore"
+
+    @property
+    def write_paths(self) -> tuple[Path, ...]:
+        """Everything Scout writes to. Each may already exist as a symlink elsewhere."""
+        return (
+            self.dir,
+            self.lake,
+            self.lake / "raw",
+            self.lake / "bronze",
+            self.lake / "approvals",
+            self.duckdb_path,
+            self.journal_path,
+            self.gitignore,
+            self.report_dir,
+            *self.workspace.init_dirs,
+        )
+
+    def settings(self) -> DetSettings:
         """Project settings with the lake and approvals moved into the sandbox.
 
         Not covered, so the sandbox guard (#145) must be: postgres / duckdb / bigquery
         destinations, and dbt, whose target and databases come from the process env.
         """
         lake = str(self.lake)
-        return DetSettings.from_env(self.workspace.root, env=env).with_overrides(
+        return DetSettings.from_env(self.workspace.root).with_overrides(
             lake_mode="local",
             lake_path=lake,
             lake_override=lake,
@@ -69,18 +89,20 @@ class Session:
         )
 
 
-def open_session(
-    workspace: Workspace, source_id: str, *, env: Mapping[str, str] | None = None
-) -> Session:
-    """Open (or resume) the session for *source_id*, creating its sandbox folder."""
+def open_session(workspace: Workspace, source_id: str) -> Session:
+    """Open (or resume) the session for *source_id*, creating its sandbox folder.
+
+    Checks the process env and takes no other: the Iceberg writer reads only that one.
+    """
     session = Session(workspace, source_id)
-    _refuse_project_lake(session, env)
-    _refuse_shared_catalog(env)
+    _refuse_project_lake(session)
+    _refuse_shared_catalog()
     workspace.ensure()
     session.dir.mkdir(parents=True, exist_ok=True)
     # Sandbox data is unmasked, and the user's project may not ignore .det/.
-    ignore = session.dir.parent / ".gitignore"
-    if not ignore.exists():
+    # Checked on every open, in case an earlier one was interrupted before writing it.
+    ignore = session.gitignore
+    if not ignore.exists() or "*" not in ignore.read_text(encoding="utf-8").split():
         ignore.write_text("*\n", encoding="utf-8")
     return session
 
@@ -90,13 +112,13 @@ def _contains(parent: Path, child: Path) -> bool:
     return Path(str(child).casefold()).is_relative_to(str(parent).casefold())
 
 
-def _refuse_shared_catalog(env: Mapping[str, str] | None) -> None:
+def _refuse_shared_catalog() -> None:
     """Raise when Iceberg tables resolve through a catalog instead of the lake folder.
 
     The catalog is read from the process env, not settings, and sandbox tables have the
     same names as the project's, so a sandbox load would write to the real tables.
     """
-    kind = catalog_kind_from_env(env)
+    kind = catalog_kind_from_env()
     if kind != "hadoop":
         raise DetConfigError(
             f"This project uses a shared Iceberg catalog ({kind}), and Scout can't keep its "
@@ -106,15 +128,15 @@ def _refuse_shared_catalog(env: Mapping[str, str] | None) -> None:
         )
 
 
-def _refuse_project_lake(session: Session, env: Mapping[str, str] | None) -> None:
-    """Raise if a Scout folder and the project's configured lake contain each other."""
+def _refuse_project_lake(session: Session) -> None:
+    """Raise if a path Scout writes to and the project's configured lake contain each other."""
     root = session.workspace.root
-    specs = resolve_lake_root_specs(DetSettings.from_env(root, env=env), env=env)
+    specs = resolve_lake_root_specs(DetSettings.from_env(root))
     for spec in (specs.raw, specs.bronze, specs.ops):
         if is_lake_uri(spec):
             continue
         lake = (root / spec).resolve()
-        for folder in (session.dir.resolve(), session.report_dir.resolve()):
+        for folder in (path.resolve() for path in session.write_paths):
             if _contains(lake, folder) or _contains(folder, lake):
                 raise DetConfigError(
                     f"Scout's folder {folder} overlaps the project's data lake {lake}. "

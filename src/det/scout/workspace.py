@@ -19,11 +19,14 @@ class Workspace:
     root: Path
     managed: bool
 
+    @property
+    def init_dirs(self) -> tuple[Path, ...]:
+        """Project folders Scout creates: none in a user's own project."""
+        return (pipelines_dir(self.root), self.root / "schemas") if self.managed else ()
+
     def ensure(self) -> None:
-        """Create the project folders of a managed workspace; never touch a user's project."""
-        if self.managed:
-            pipelines_dir(self.root).mkdir(parents=True, exist_ok=True)
-            (self.root / "schemas").mkdir(exist_ok=True)
+        for folder in self.init_dirs:
+            folder.mkdir(parents=True, exist_ok=True)
 
 
 def resolve_workspace(

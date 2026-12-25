@@ -23,6 +23,12 @@ def _files(root: Path) -> set[str]:
     return {str(p.relative_to(root)) for p in root.rglob("*")}
 
 
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in {"DET_ICEBERG_CATALOG", "DET_ICEBERG_REST_URI"}.union(*LAKES.values()):
+        monkeypatch.delenv(key, raising=False)
+
+
 @pytest.fixture
 def places(tmp_path: Path) -> tuple[Path, Path]:
     cwd, home = tmp_path / "cwd", tmp_path / "home"
@@ -59,21 +65,21 @@ def test_falls_back_to_managed_folder_without_creating_it(
 def test_managed_session_creates_a_det_project(places) -> None:
     cwd, home = places
     ws = resolve_workspace(env={}, cwd=cwd, home=home)
-    session = open_session(ws, "github.releases", env={})
+    session = open_session(ws, "github.releases")
     assert session.dir == ws.root / ".det" / "scout" / "github.releases"
     assert session.report_dir == ws.root / "scout" / "github.releases"
     # The managed folder is now a DET project in its own right.
     assert resolve_workspace(env={}, cwd=ws.root, home=home) == Workspace(ws.root, managed=False)
     # Resuming keeps what is there.
     session.journal_path.write_text("{}\n", encoding="utf-8")
-    assert open_session(ws, "github.releases", env={}).journal_path.read_text() == "{}\n"
+    assert open_session(ws, "github.releases").journal_path.read_text() == "{}\n"
 
 
 def test_project_session_adds_only_scout_files(places) -> None:
     cwd, home = places
     _project(cwd)
     before = _files(cwd)
-    session = open_session(resolve_workspace(env={}, cwd=cwd, home=home), "github.releases", env={})
+    session = open_session(resolve_workspace(env={}, cwd=cwd, home=home), "github.releases")
     assert _files(cwd) - before == {
         ".det",
         ".det/scout",
@@ -150,10 +156,6 @@ def test_a_real_run_stays_out_of_the_project_lake(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lake_env: dict[str, str], managed: bool
 ) -> None:
     prod = tmp_path / "prod"
-    # Set the real environment: lake resolution falls back to it.
-    catalog = {"DET_ICEBERG_CATALOG", "DET_ICEBERG_REST_URI"}
-    for key in catalog.union(*LAKES.values()):
-        monkeypatch.delenv(key, raising=False)
     for key, value in lake_env.items():
         monkeypatch.setenv(key, value.format(prod=prod))
     root = tmp_path / "ws"
@@ -184,11 +186,14 @@ def test_a_real_run_stays_out_of_the_project_lake(
     "lake",
     [".", ".det", ".det/scout/github.releases/lake", "scout", "scout/github.releases/x", ".DET"],
 )
-def test_refuses_a_project_lake_that_overlaps_scout(tmp_path: Path, lake: str) -> None:
+def test_refuses_a_project_lake_that_overlaps_scout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lake: str
+) -> None:
+    monkeypatch.setenv("DET_LAKE_PATH", lake)
     root = _project(tmp_path / "ws")
     before = _files(root)
     with pytest.raises(DetConfigError) as err:
-        open_session(Workspace(root, managed=False), "github.releases", env={"DET_LAKE_PATH": lake})
+        open_session(Workspace(root, managed=False), "github.releases")
     assert err.value.code == "scout_workspace_in_lake"
     assert _files(root) == before
 
@@ -201,22 +206,63 @@ def test_refuses_a_project_lake_that_overlaps_scout(tmp_path: Path, lake: str) -
         {"DET_ICEBERG_CATALOG": "glue"},
     ],
 )
-def test_refuses_a_shared_iceberg_catalog(tmp_path: Path, catalog_env: dict[str, str]) -> None:
+def test_refuses_a_shared_iceberg_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_env: dict[str, str]
+) -> None:
+    for key, value in catalog_env.items():
+        monkeypatch.setenv(key, value)
     root = _project(tmp_path / "ws")
     before = _files(root)
     with pytest.raises(DetConfigError) as err:
-        open_session(Workspace(root, managed=False), "github.releases", env=catalog_env)
+        open_session(Workspace(root, managed=False), "github.releases")
     assert err.value.code == "scout_shared_catalog"
     assert _files(root) == before
 
 
-def test_refuses_a_scout_folder_symlinked_into_the_lake(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "link",
+    [
+        ".det",
+        ".det/scout/.gitignore",
+        ".det/scout/github.releases/lake",
+        ".det/scout/github.releases/lake/bronze",
+        ".det/scout/github.releases/sandbox.duckdb",
+        "scout",
+    ],
+)
+def test_refuses_a_scout_path_symlinked_into_the_lake(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, link: str
+) -> None:
     root = _project(tmp_path / "ws")
     lake = tmp_path / "lake"
     lake.mkdir()
-    (root / ".det").symlink_to(lake, target_is_directory=True)
-    with pytest.raises(DetConfigError):
-        open_session(
-            Workspace(root, managed=False), "github.releases", env={"DET_LAKE_PATH": str(lake)}
-        )
+    monkeypatch.setenv("DET_LAKE_PATH", str(lake))
+    (root / link).parent.mkdir(parents=True, exist_ok=True)
+    (root / link).symlink_to(lake / "not-there-yet")
+    with pytest.raises(DetConfigError) as err:
+        open_session(Workspace(root, managed=False), "github.releases")
+    assert err.value.code == "scout_workspace_in_lake"
     assert not list(lake.iterdir())
+
+
+@pytest.mark.parametrize("lake", ["configs", "schemas"])
+def test_managed_folders_stay_out_of_the_lake(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lake: str
+) -> None:
+    root = (tmp_path / "DET Scout").resolve()
+    monkeypatch.setenv("DET_LAKE_PATH", str(root / lake))
+    with pytest.raises(DetConfigError):
+        open_session(Workspace(root, managed=True), "github.releases")
+    assert not root.exists()
+
+
+def test_reopening_repairs_an_empty_gitignore(tmp_path: Path) -> None:
+    ws = Workspace(_project(tmp_path / "ws"), managed=False)
+    ignore = open_session(ws, "github.releases").gitignore
+    ignore.write_text("")
+    open_session(ws, "github.releases")
+    assert ignore.read_text() == "*\n"
+    # Keeps extra rules the user added.
+    ignore.write_text("*\n!notes.md\n")
+    open_session(ws, "github.releases")
+    assert ignore.read_text() == "*\n!notes.md\n"

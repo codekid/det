@@ -133,7 +133,8 @@ Recorded in spike #140 (PR #177, `tests/mcp/scout_spike/`).
   describing the plan in plain words. On accept it builds the canonical argv (same
   builders as `onboard_write_argv`), calls `create_approval(...,
   approved_by="<user>@scout")`, then claims, runs, and consumes it. The audit trail
-  matches the CLI.
+  matches the CLI. The one exception is starting a session: `scout_start` only creates
+  empty folders and setup files (`.gitignore`, journal), so it needs no confirmation.
 - **Fallback** for clients without elicitation (Claude Desktop): a one-time localhost
   confirm page. Never "reply yes in chat" — the model can type that.
 - **Sandbox guard.** Every write target (lake roots, DuckDB file, BigQuery
