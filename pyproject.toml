@@ -76,6 +76,8 @@ scout = [
     "det-elt[mcp,duckdb,dbt,scaffold]",
     # RestApiSource uses dlt's HTTP client and paginators (never dlt.pipeline).
     "dlt[filesystem]>=1.24.0",
+    # Edits pipeline and schema YAML without dropping the user's comments.
+    "ruamel.yaml>=0.19",
 ]
 otel = [
     "opentelemetry-api>=1.27",

@@ -51,6 +51,11 @@ class Session:
         return self.dir.parent / ".gitignore"
 
     @property
+    def config_lock(self) -> Path:
+        """Held while editing project files, which other sessions may edit too."""
+        return self.dir.parent / ".config.lock"
+
+    @property
     def write_paths(self) -> tuple[Path, ...]:
         """Everything Scout writes to. Each may already exist as a symlink elsewhere."""
         return (
@@ -62,6 +67,7 @@ class Session:
             self.duckdb_path,
             self.journal_path,
             self.gitignore,
+            self.config_lock,
             self.report_dir,
             *self.workspace.init_dirs,
         )

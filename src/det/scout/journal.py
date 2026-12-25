@@ -1,0 +1,392 @@
+"""Append-only journal of a session's steps and decisions, and undo.
+
+One JSON object per line. The scouting report is rendered from it, so an entry is never
+edited or removed: undo restores the old values and appends an entry that says so.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import shutil
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, BinaryIO, Literal, get_args
+
+import yaml
+
+from det.errors import DetConflictError, DetError, DetNotFoundError
+from det.scout.session import Session
+from det.scout.yaml_edit import YamlDoc, refuse_overlap
+
+Kind = Literal[
+    "purpose",
+    "template",
+    "connect",
+    "sandbox",
+    "probe",
+    "request",
+    "pagination",
+    "record_path",
+    "naming",
+    "flatten",
+    "field_keep",
+    "field_drop",
+    "pii",
+    "type",
+    "transform",
+    "pull",
+    "test",
+    "error",
+    "fix",
+    "revision",
+]
+KINDS: tuple[str, ...] = get_args(Kind)
+By = Literal["user", "scout"]
+
+
+@dataclass(frozen=True)
+class FileChange:
+    """What one decision changed in one project file.
+
+    ``before`` / ``after`` map config paths (see ``yaml_edit.join_key``) to values. A path
+    missing from one of them did not exist on that side, unlike an explicit null.
+    ``created`` lists the parent sections the change had to start, and whether each was
+    ``missing`` or ``blank`` before.
+    """
+
+    file: str
+    before: dict[str, Any]
+    after: dict[str, Any]
+    created: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One journal line. ``changes`` covers every file the decision touched."""
+
+    seq: int
+    at: str
+    kind: str
+    summary: str
+    reason: str | None = None
+    changes: tuple[FileChange, ...] = ()
+    by: str = "user"
+    approval: str | None = None
+    receipts: tuple[str, ...] = ()
+    undoes: int | None = None
+
+
+class Journal:
+    """The journal of one session. Safe to share between processes."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+        self.path = session.journal_path
+
+    def entries(self) -> list[Entry]:
+        if not self.path.exists():
+            return []
+        return self._parse(self.path.read_bytes())[0]
+
+    def append(
+        self,
+        kind: Kind,
+        summary: str,
+        *,
+        reason: str | None = None,
+        by: By = "user",
+        approval: str | None = None,
+        receipts: Sequence[str] = (),
+    ) -> Entry:
+        """Record a step that changes no config.
+
+        A ``pull`` must name its approval and its run receipts (paths relative to the
+        sandbox lake), so the report takes counts and timings from those records. If the
+        run wrote no receipt (they can be off, and a failed write is not fatal), *reason*
+        must say so.
+        """
+        if kind == "pull":
+            self._check_pull(approval, receipts, reason)
+        with self._locked() as (fh, entries):
+            return self._write(
+                fh,
+                entries,
+                kind=kind,
+                summary=summary,
+                reason=reason,
+                by=by,
+                approval=approval,
+                receipts=tuple(receipts),
+            )
+
+    def change(
+        self,
+        kind: Kind,
+        summary: str,
+        *,
+        reason: str,
+        files: Mapping[str, Mapping[str, Any]],
+        by: By = "user",
+    ) -> Entry:
+        """Set values in project YAML files and record them as one decision.
+
+        *files* maps a project-relative file to its config path → value pairs. Either all
+        files change or none do. When every value is already set, only the decision is
+        recorded and there is nothing to undo.
+        """
+        if not reason.strip():
+            raise ValueError("a change needs a reason")
+        paths = {file: self._project_file(file) for file in files}
+        if len(set(paths.values())) != len(paths):
+            raise ValueError("the same file is listed twice")
+        for values in files.values():
+            refuse_overlap(values)
+        with self._editing(), self._locked() as (fh, entries):
+            changes: list[FileChange] = []
+            texts: dict[Path, str] = {}
+            for file, values in files.items():
+                doc = YamlDoc(paths[file].read_text(encoding="utf-8"))
+                change = _apply(doc, file, values)
+                if change.after:
+                    changes.append(change)
+                    texts[paths[file]] = doc.dump()
+            start = fh.seek(0, os.SEEK_END)
+            with _staged(texts) as swap:
+                # Recorded just before the files are swapped in: undo copes with an entry
+                # whose change never landed, but not with a change nobody recorded.
+                entry = self._write(
+                    fh,
+                    entries,
+                    kind=kind,
+                    summary=summary,
+                    reason=reason,
+                    by=by,
+                    changes=tuple(changes),
+                )
+                try:
+                    swap()
+                except OSError:
+                    fh.truncate(start)
+                    raise
+            return entry
+
+    def undo(self, *, by: By = "user") -> Entry:
+        """Revert the latest change not undone yet; repeat to step further back."""
+        with self._editing(), self._locked() as (fh, entries):
+            undone = {e.undoes for e in entries}
+            last = next(
+                (
+                    e
+                    for e in reversed(entries)
+                    if e.changes and e.undoes is None and e.seq not in undone
+                ),
+                None,
+            )
+            if last is None:
+                raise DetNotFoundError("There is nothing to undo.", code="scout_nothing_to_undo")
+            texts: dict[Path, str] = {}
+            for change in last.changes:
+                path = self._project_file(change.file)
+                doc = YamlDoc(path.read_text(encoding="utf-8"))
+                _revert(doc, change, last)
+                texts[path] = doc.dump()
+            with _staged(texts) as swap:
+                swap()
+            return self._write(
+                fh,
+                entries,
+                kind=last.kind,
+                summary=f"Undid: {last.summary}",
+                by=by,
+                changes=tuple(FileChange(c.file, c.after, c.before) for c in last.changes),
+                undoes=last.seq,
+            )
+
+    def _check_pull(
+        self, approval: str | None, receipts: Sequence[str], reason: str | None
+    ) -> None:
+        if not approval or not (receipts or (reason or "").strip()):
+            raise ValueError(
+                "a pull entry needs its approval id, and its run receipts or a reason for "
+                "having none"
+            )
+        lake = self.session.lake.resolve()
+        for receipt in receipts:
+            path = (lake / receipt).resolve()
+            if not path.is_relative_to(lake) or not path.is_file():
+                raise ValueError(f"run receipt not found in the sandbox lake: {receipt}")
+
+    def _project_file(self, file: str) -> Path:
+        root = self.session.workspace.root.resolve()
+        path = (root / file).resolve()
+        allowed = any(path.is_relative_to(root / d) for d in ("configs", "schemas"))
+        if not allowed or path.suffix not in (".yaml", ".yml"):
+            raise ValueError(f"not a config or schema file of this project: {file}")
+        return path
+
+    @contextmanager
+    def _editing(self) -> Iterator[None]:
+        """Keep other sessions in this workspace from editing project files meanwhile."""
+        with self.session.config_lock.open("a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            yield
+
+    @contextmanager
+    def _locked(self) -> Iterator[tuple[BinaryIO, list[Entry]]]:
+        """Hold the journal exclusively, positioned to append after its last full line."""
+        with self.path.open("a+b", buffering=0) as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)  # released on close
+            fh.seek(0)
+            entries, size = self._parse(fh.read())
+            fh.truncate(size)
+            yield fh, entries
+
+    def _parse(self, data: bytes) -> tuple[list[Entry], int]:
+        """Entries plus the length of the intact part; a crash can leave half a line."""
+        size = data.rfind(b"\n") + 1
+        entries = []
+        for number, line in enumerate(data[:size].splitlines(), start=1):
+            try:
+                raw = json.loads(line)
+                raw["changes"] = tuple(
+                    FileChange(**{**c, **{s: _each(_decode, c[s]) for s in _SIDES}})
+                    for c in raw.get("changes") or ()
+                )
+                raw["receipts"] = tuple(raw.get("receipts") or ())
+                entries.append(Entry(**raw))
+            except (ValueError, TypeError, KeyError, AttributeError, yaml.YAMLError) as exc:
+                raise DetError(
+                    f"The session journal is damaged at line {number}: {self.path}",
+                    code="scout_journal_damaged",
+                    details={"path": str(self.path), "line": number},
+                ) from exc
+        return entries, size
+
+    def _write(self, fh: BinaryIO, entries: list[Entry], **fields: Any) -> Entry:
+        if fields["kind"] not in KINDS:
+            raise ValueError(f"unknown journal kind: {fields['kind']!r}")
+        if not fields["summary"].strip():
+            raise ValueError("a journal entry needs a summary")
+        entry = Entry(
+            seq=entries[-1].seq + 1 if entries else 1,
+            at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            **fields,
+        )
+        raw = asdict(entry)
+        for change in raw["changes"]:
+            change.update({s: _each(_encode, change[s]) for s in _SIDES})
+        line = json.dumps(raw, ensure_ascii=False).encode() + b"\n"
+        start = fh.seek(0, os.SEEK_END)
+        try:
+            if fh.write(line) != len(line):
+                raise OSError(f"could not write the whole journal entry: {self.path}")
+            os.fsync(fh.fileno())
+        except OSError:
+            fh.truncate(start)
+            raise
+        return entry
+
+
+def _apply(doc: YamlDoc, file: str, values: Mapping[str, Any]) -> FileChange:
+    change = FileChange(file, {}, {})
+    for key, value in values.items():
+        found, old = doc.get(key)
+        if found and _same(old, value):
+            continue
+        if found:
+            change.before[key] = old
+        change.after[key] = value
+        change.created.update(doc.set(key, value))
+    return change
+
+
+def _revert(doc: YamlDoc, change: FileChange, entry: Entry) -> None:
+    before, after = change.before, change.after
+    for key in after:
+        # Already back to the old value is fine: an earlier undo was interrupted.
+        current = doc.get(key)
+        if not any(_matches(current, side, key) for side in (after, before)):
+            raise DetConflictError(
+                f"Can't undo {entry.summary!r}: {key} in {change.file} was changed "
+                "outside Scout since then.",
+                code="scout_undo_conflict",
+                details={"file": change.file, "key": key, "seq": entry.seq},
+            )
+    for key in after:
+        if key in before:
+            doc.set(key, before[key])
+        else:
+            doc.delete(key)
+    for key, was in reversed(change.created.items()):
+        if doc.get(key) == (True, {}):
+            doc.set(key, None) if was == "blank" else doc.delete(key)
+
+
+_SIDES = ("before", "after")
+_AS_YAML = "$yaml"
+
+
+def _each(convert: Callable[[Any], Any], values: dict[str, Any]) -> dict[str, Any]:
+    return {key: convert(value) for key, value in values.items()}
+
+
+def _encode(value: Any) -> Any:
+    """JSON where that is exact, else YAML text (dates, numeric keys such as ``200:``)."""
+    try:
+        exact = _same(json.loads(json.dumps(value)), value)
+    except (TypeError, ValueError):
+        exact = False
+    if exact and not (isinstance(value, dict) and _AS_YAML in value):
+        return value
+    return {_AS_YAML: yaml.safe_dump(value, sort_keys=False)}
+
+
+def _decode(value: Any) -> Any:
+    if isinstance(value, dict) and _AS_YAML in value:
+        return yaml.safe_load(value[_AS_YAML])
+    return value
+
+
+def _same(a: Any, b: Any) -> bool:
+    """By ``repr``, so ``True`` and ``1``, or the keys ``200`` and ``"200"``, differ."""
+    return repr(a) == repr(b)
+
+
+def _matches(current: tuple[bool, Any], side: Mapping[str, Any], key: str) -> bool:
+    found, value = current
+    return _same(value, side[key]) if found and key in side else found == (key in side)
+
+
+@contextmanager
+def _staged(texts: Mapping[Path, str]) -> Iterator[Callable[[], None]]:
+    """Write each text beside its file; the yielded call swaps them all in, or none."""
+    tmps = {path: path.with_name(f".{path.name}.scout-tmp") for path in texts}
+
+    def swap() -> None:
+        originals: dict[Path, bytes] = {}
+        try:
+            for path, tmp in tmps.items():
+                original = path.read_bytes()
+                os.replace(tmp, path)
+                originals[path] = original
+        except OSError:
+            for path, original in originals.items():
+                path.write_bytes(original)
+            raise
+
+    try:
+        for path, tmp in tmps.items():
+            with tmp.open("w", encoding="utf-8") as fh:
+                fh.write(texts[path])
+                fh.flush()
+                os.fsync(fh.fileno())  # or a power cut could leave the renamed file empty
+            shutil.copymode(path, tmp)
+        yield swap
+    finally:
+        for tmp in tmps.values():
+            tmp.unlink(missing_ok=True)

@@ -1,7 +1,7 @@
 # DET Scout
 
 **Status:** in progress. The `det-scout` server starts but has no tools yet;
-workspace and session layout are in place. Work is tracked in the
+workspace, session layout and journal are in place. Work is tracked in the
 [DET Scout epic (#172)](https://github.com/codekid/det/issues/172) and the
 "DET Scout" GitHub Project.
 
@@ -26,7 +26,8 @@ user-facing schema-change handling, non-REST sources (they get a partial report)
 ## Packaging
 
 - Extra: `det-elt[scout]` = `det-elt[mcp,duckdb,dbt,scaffold]` plus `dlt`, whose HTTP
-  client `RestApiSource` uses. BigQuery sandbox users install `det-elt[scout,bigquery]`.
+  client `RestApiSource` uses, and `ruamel.yaml`, which keeps comments when Scout edits
+  a file. BigQuery sandbox users install `det-elt[scout,bigquery]`.
 - Entry point: `det-scout = "det.scout.server:main"` (separate MCP server).
 - Code: `src/det/scout/`.
 
@@ -39,6 +40,7 @@ src/det/scout/
   server.py        # FastMCP server: tools, prompt, progress, elicitation
   session.py       # one session per source: state, workspace paths
   workspace.py     # resolve DET project vs ~/DET Scout
+  yaml_edit.py     # change YAML values, keep comments
   journal.py       # append-only journal of steps and decisions
   sandbox.py       # sandbox targets (DuckDB / BigQuery) + guard
   confirm.py       # elicitation confirm -> create/claim/consume approval
@@ -155,18 +157,30 @@ Recorded in spike #140 (PR #177, `tests/mcp/scout_spike/`).
 {"seq": 7, "at": "2026-12-22T15:04:11Z", "kind": "naming",
  "summary": "Kept original field names",
  "reason": "reactions.+1 and reactions.-1 collide under snake_case",
- "before": {"bronze.naming.style": "snake_case"},
- "after":  {"bronze.naming.style": "identity"},
- "by": "user", "approval": null, "receipt": null}
+ "changes": [
+   {"file": "configs/pipelines/github/releases.yaml",
+    "before": {"bronze.naming.style": "snake_case"},
+    "after":  {"bronze.naming.style": "identity"},
+    "created": {}}],
+ "by": "user", "approval": null, "receipts": [], "undoes": null}
 ```
+
+`changes` has one item per file, so a decision that touches a pipeline and its schema is one
+entry and one undo. `before` / `after` map config paths in `file` to values. A path missing from one side did
+not exist there. Dots inside a field name are escaped (`properties.a\.b`). `created` lists
+the parent sections the change had to start, so undo leaves no trace of them. Values JSON can't
+hold exactly (dates, numeric keys) are stored as `{"$yaml": "..."}`.
 
 Kinds: `purpose`, `template`, `connect`, `sandbox`, `probe`, `request`, `pagination`,
 `record_path`, `naming`, `flatten`, `field_keep`, `field_drop`, `pii`, `type`,
 `transform`, `pull`, `test`, `error`, `fix`, `revision`.
 
-Pull entries reference approval ids and run receipts (`write_receipt`), so counts and
-timings come from records, not the model. `scout_undo` reverts the last `scout_set`
-using `before`.
+Pull entries must name their approval id and run receipts (`write_receipt`, as paths in
+the sandbox lake), or give a reason why there are none, so counts and timings come from records, not the model.
+
+`scout_undo` reverts the last `scout_set` using `before`, and repeating it steps further
+back. It appends an entry whose `undoes` is the reverted `seq`; nothing is ever removed.
+It stops with `scout_undo_conflict` if the value was edited outside Scout in between.
 
 ## Scouting report
 

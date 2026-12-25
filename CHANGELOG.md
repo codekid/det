@@ -13,7 +13,8 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 ### Added
 
 - `det-scout` entry point, `det.scout` package and `scout` extra: the stdio server for
-  [DET Scout](docs/scout.md). It starts but registers no tools yet.
+  [DET Scout](docs/scout.md). It starts but registers no tools yet. The extra includes
+  `ruamel.yaml`.
 
 - `det extract` / `det run` / `det onboard` `--record DIR` / `--replay DIR`: save
   masked `RestApiSource` responses (credential scrubbed, PII-tagged and
