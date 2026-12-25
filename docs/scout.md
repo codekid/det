@@ -1,7 +1,7 @@
 # DET Scout
 
-**Status:** in progress. The `det-scout` server starts but has no tools yet. Work is
-tracked in the
+**Status:** in progress. The `det-scout` server starts but has no tools yet;
+workspace and session layout are in place. Work is tracked in the
 [DET Scout epic (#172)](https://github.com/codekid/det/issues/172) and the
 "DET Scout" GitHub Project.
 
@@ -64,6 +64,12 @@ Either way:
   `.det/scout/<provider>.<source>/`.
 - Reports live under `scout/<provider>.<source>/`.
 - Scout never writes to the project's configured lake (`DET_LAKE_PATH` and layer roots).
+  It refuses to start a session whose folders overlap that lake
+  (`scout_workspace_in_lake`), or while a REST/Glue Iceberg catalog is configured
+  (`scout_shared_catalog`), until the sandbox guard can redirect it.
+- `.det/scout/` gets its own `.gitignore`, because sandbox data is unmasked.
+- Sandbox runs take no pipeline locks: `DET_LOCK_BACKEND` and pipeline YAML would
+  otherwise put them in the project's shared Postgres.
 
 ## User journey
 
@@ -127,7 +133,8 @@ Recorded in spike #140 (PR #177, `tests/mcp/scout_spike/`).
   describing the plan in plain words. On accept it builds the canonical argv (same
   builders as `onboard_write_argv`), calls `create_approval(...,
   approved_by="<user>@scout")`, then claims, runs, and consumes it. The audit trail
-  matches the CLI.
+  matches the CLI. The one exception is starting a session: `scout_start` only creates
+  empty folders and setup files (`.gitignore`, journal), so it needs no confirmation.
 - **Fallback** for clients without elicitation (Claude Desktop): a one-time localhost
   confirm page. Never "reply yes in chat" — the model can type that.
 - **Sandbox guard.** Every write target (lake roots, DuckDB file, BigQuery
