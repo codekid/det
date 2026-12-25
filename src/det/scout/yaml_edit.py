@@ -8,7 +8,8 @@ with PyYAML, which is what DET uses, and refused unless it did exactly what was 
 from __future__ import annotations
 
 import copy
-from collections.abc import Iterable, Iterator
+import re
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Any, Literal
@@ -58,6 +59,7 @@ def same(a: Any, b: Any) -> bool:
 
 
 Created = Literal["missing", "blank"]
+_COMMA = re.compile(r"[ \t]*,[ \t]*")
 
 
 @dataclass
@@ -71,6 +73,11 @@ class _Node:
     anchor: str | None = None  # the name it defines, or refers to for an alias
     pairs: list[tuple[_Node, _Node]] = field(default_factory=list)
     items: list[_Node] = field(default_factory=list)
+    name: Any = None  # the decoded text, once a key has been looked at
+
+
+# Replace text[start:end] with the string.
+_Splice = tuple[int, int, str]
 
 
 class YamlDoc:
@@ -98,8 +105,36 @@ class YamlDoc:
 
     def set(self, key: str, value: Any) -> dict[str, Created]:
         """Set *key*; return the parent sections this had to start, outermost first."""
+        return self.update({key: value})
+
+    def update(self, values: Mapping[str, Any]) -> dict[str, Created]:
+        """Set several keys, none inside another; existing ones in a single pass."""
+        present = {k: v for k, v in values.items() if self.get(k)[0]}
+        expected = copy.deepcopy(self._plain)
+        splices: list[_Splice] = []
+        for key, value in present.items():
+            *parents, leaf = split_key(key)
+            path, plain = self._walk(key, parents, expected)
+            pair = self._own(path[-1], leaf)
+            assert pair is not None  # noqa: S101 - get() found it
+            plain[self._key(pair[0])] = value
+            splices.append(self._replace(*pair, value, any(n.inline for n in path)))
+        splices.sort()
+        if any(first[1] > second[0] for first, second in pairwise(splices)):
+            for key, value in present.items():
+                self.update({key: value})
+        elif splices:
+            self._accept(splices, expected)
+        created: dict[str, Created] = {}
+        for key, value in values.items():
+            if key not in present:
+                created.update(self._add(key, value))
+        return created
+
+    def _add(self, key: str, value: Any) -> dict[str, Created]:
         parts = split_key(key)
-        path, plain, expected = self._walk(key, parts[:-1])
+        expected = copy.deepcopy(self._plain)
+        path, plain = self._walk(key, parts[:-1], expected)
         depth = len(path) - 1
         created: dict[str, Created] = {}
         for missing in range(depth, len(parts) - 1):
@@ -110,43 +145,40 @@ class YamlDoc:
         section = path[-1]
         if section.kind == "scalar" and depth:  # a bare "overrides:"
             created = {join_key(*parts[:depth]): "blank", **created}
-
-        pair = self._own(section, leaf)
-        plain[leaf if pair is None else self._key(pair[0])] = value
+        plain[leaf] = value
         inline = any(n.inline and n.pairs for n in path)
-        if pair is not None:
-            text = self._replace(*pair, value, inline)
-        elif section.pairs:
-            text = self._insert(section, leaf, value, inline)
+        if section.pairs:
+            splice = self._insert(section, leaf, value, inline)
         elif depth:
             owner = self._own(path[-2], parts[depth - 1])
             assert owner is not None  # noqa: S101 - _walk went through it
-            text = self._replace(*owner, {leaf: value}, inline)
+            splice = self._replace(*owner, {leaf: value}, inline)
         else:
-            text = self._start_document({leaf: value})
-        self._accept(text, expected)
+            splice = self._start_document({leaf: value})
+        self._accept([splice], expected)
         return created
 
     def delete(self, key: str) -> None:
         if not self.get(key)[0]:
             return
         parts = split_key(key)
-        path, plain, expected = self._walk(key, parts[:-1])
+        expected = copy.deepcopy(self._plain)
+        path, plain = self._walk(key, parts[:-1], expected)
         section = path[-1]
         pair = self._own(section, parts[-1])
         assert pair is not None  # noqa: S101 - get() found it
         del plain[self._key(pair[0])]
         inline = any(n.inline for n in path)
         if len(section.pairs) > 1:
-            text = self._remove(section, section.pairs.index(pair))
+            splice = self._remove(section, section.pairs.index(pair))
         elif len(path) > 1:
             owner = self._own(path[-2], parts[-2])
             assert owner is not None  # noqa: S101 - _walk went through it
-            text = self._replace(*owner, {}, inline)
+            splice = self._replace(*owner, {}, inline)
         else:
-            text = self._text[: section.start] + "{}" + self._text[section.end :]
+            splice = section.start, section.end, "{}"
         merges = any(self._key(k) == "<<" for k, _ in section.pairs)
-        self._accept(text, expected, inherited=parts if merges else None)
+        self._accept([splice], expected, inherited=parts if merges else None)
 
     def dump(self) -> str:
         return self._text
@@ -156,12 +188,13 @@ class YamlDoc:
     def _load(self, text: str) -> None:
         try:
             plain = yaml.safe_load(text)
-            events = [e for e in yaml.parse(text, Loader=yaml.SafeLoader)]
+            events = list(yaml.parse(text, Loader=yaml.SafeLoader))
         except yaml.YAMLError as exc:
             raise DetError(f"not valid YAML: {exc}", code="scout_yaml_invalid") from exc
         if plain is not None and not isinstance(plain, dict):
             raise ValueError("not a YAML mapping")
         self._text, self._plain = text, plain if plain is not None else {}
+        self._indents: tuple[int, int] | None = None
         self._anchors: dict[str, _Node] = {}
         self._aliased: set[str] = set()
         nodes = (e for e in events if isinstance(e, yaml.NodeEvent | yaml.CollectionEndEvent))
@@ -199,9 +232,12 @@ class YamlDoc:
         return node
 
     def _key(self, node: _Node) -> Any:
-        text = self._text[node.start : node.end]
-        # "<<" merges another section in, and can't be read outside a mapping.
-        return text if text == "<<" or node.kind == "alias" else yaml.safe_load(text)
+        if node.name is None:
+            text = self._text[node.start : node.end]
+            # "<<" merges another section in, and can't be read outside a mapping.
+            keep = text == "<<" or node.kind == "alias"
+            node.name = text if keep else yaml.safe_load(text)
+        return node.name
 
     def _own(self, section: _Node, part: str) -> tuple[_Node, _Node] | None:
         """The pair written in *section* for *part*, which may spell a key like ``200``."""
@@ -214,14 +250,12 @@ class YamlDoc:
                 spelled = spelled or pair
         return spelled
 
-    def _walk(self, key: str, parents: list[str]) -> tuple[list[_Node], dict, dict]:
-        """Follow *parents* as far as they exist.
+    def _walk(self, key: str, parents: list[str], plain: dict) -> tuple[list[_Node], dict]:
+        """Follow *parents* as far as they exist, in the text and in the values *plain*.
 
-        Returns the sections passed through, and a copy of the values to update: the
-        innermost section and the whole document.
+        Returns the sections passed through, and the values of the innermost one.
         """
-        expected = copy.deepcopy(self._plain)
-        path, plain = [self._root], expected
+        path = [self._root]
         for part in parents:
             pair = self._own(path[-1], part)
             if pair is None:
@@ -237,59 +271,61 @@ class YamlDoc:
                 raise ValueError(f"can't set {key}: {part} is not a mapping")
             path.append(node)
             plain = plain[name]
-        return path, plain, expected
+        return path, plain
 
-    # Writing: each returns the whole new text ----------------------------------------
+    # Writing -------------------------------------------------------------------------
 
-    def _replace(self, key: _Node, old: _Node, value: Any, inline: bool) -> str:
+    def _replace(self, key: _Node, old: _Node, value: Any, inline: bool) -> _Splice:
         text = self._text
         colon = text.index(":", key.end) + 1
         new = self._value(value, self._column(key.start), inline)
-        below = "\n" in text[colon : old.start]
-        if below:
+        end = self._line_end(old.end)
+        if not inline and "\n" in text[colon : old.start]:
             # The old value sits on its own lines; keep a comment beside the key.
-            rest = text[self._line_end(colon) : self._line_end(old.end)]
-            tail = text[self._line_end(colon) + len(rest) :]
             beside = text[colon : self._line_end(colon)]
         elif not new.startswith("\n") and old.end > old.start:
-            return text[: old.start] + new + text[old.end :]
+            return old.start, old.end, new
         else:
-            beside = text[old.end : self._line_end(old.end)]
-            tail = text[self._line_end(old.end) :]
+            beside = text[old.end : end]
         if new.startswith("\n"):
-            return text[:colon] + beside + self._lines(new) + tail
-        return f"{text[:colon]} {new}{beside}{tail}"
+            return colon, end, beside + self._lines(new)
+        return colon, end, f" {new}{beside}"
 
-    def _insert(self, section: _Node, leaf: str, value: Any, inline: bool) -> str:
+    def _insert(self, section: _Node, leaf: str, value: Any, inline: bool) -> _Splice:
         last = section.pairs[-1][1]
         if inline:
-            pair = f", {_inline(leaf)}: {self._value(value, 0, True)}"
-            return self._text[: last.end] + pair + self._text[last.end :]
+            return last.end, last.end, f", {_inline(leaf)}: {self._value(value, 0, True)}"
         column = self._column(section.pairs[0][0].start)
         at = self._line_end(last.end)
-        return self._text[:at] + self._lines(self._pair(leaf, value, column)) + self._text[at:]
+        return at, at, self._lines(self._pair(leaf, value, column))
 
-    def _start_document(self, value: dict[str, Any]) -> str:
+    def _start_document(self, value: dict[str, Any]) -> _Splice:
         """The first setting of a file that is blank, ``{}``, or only comments."""
         lines = "".join(self._pair(k, v, 0) for k, v in value.items())[1:]
         if self._root.kind == "map":
-            return (
-                self._text[: self._root.start] + self._lines(lines) + self._text[self._root.end :]
-            )
+            return self._root.start, self._root.end, self._lines(lines)
         gap = "" if not self._text or self._text.endswith("\n") else "\n"
-        return self._text + self._lines(gap + lines + "\n")
+        return len(self._text), len(self._text), self._lines(gap + lines + "\n")
 
-    def _remove(self, section: _Node, index: int) -> str:
+    def _remove(self, section: _Node, index: int) -> _Splice:
         text, (key, value) = self._text, section.pairs[index]
+        line = key.start - self._column(key.start)
         if section.inline:
-            if index:
-                return text[: section.pairs[index - 1][1].end] + text[value.end :]
-            return text[: key.start] + text[section.pairs[1][0].start :]
-        start = key.start - self._column(key.start)
-        end = self._line_end(value.end)
-        if end < len(text):
-            return text[:start] + text[end + len(self._newline) :]
-        return text[: start - len(self._newline)]
+            previous = section.pairs[index - 1][1].end if index else key.start
+            if index == len(section.pairs) - 1 and "#" not in text[previous : key.start]:
+                return previous, value.end, ""
+            comma = _COMMA.match(text, value.end)
+            end = comma.end() if comma else value.end
+            rest = text[end : self._line_end(end)].strip()
+            if text[line : key.start].strip() or (rest and not rest.startswith("#")):
+                return key.start, end, ""
+        else:
+            end = value.end
+        # The setting has its lines to itself: take them whole, with its own comment.
+        after = text.find("\n", end) + 1
+        if after:
+            return line, after, ""
+        return self._line_end(line - 1 - text.startswith("\r\n", line - 2)), len(text), ""
 
     def _pair(self, key: str, value: Any, column: int) -> str:
         new = self._value(value, column, False)
@@ -315,6 +351,8 @@ class YamlDoc:
 
     def _style(self) -> tuple[int, int]:
         """How far this file indents nested sections, and lists under their key."""
+        if self._indents:
+            return self._indents
         step = list_offset = None
         stack = [self._root]
         while stack:
@@ -327,7 +365,8 @@ class YamlDoc:
                 elif not node.inline and not value.inline and value.kind == "list":
                     list_offset = offset if list_offset is None else list_offset
                 stack.append(value)
-        return step or 2, max(list_offset or 0, 0)
+        self._indents = step or 2, max(list_offset or 0, 0)
+        return self._indents
 
     def _lines(self, text: str) -> str:
         return text.replace("\n", self._newline)
@@ -336,11 +375,19 @@ class YamlDoc:
         return index - (self._text.rfind("\n", 0, index) + 1)
 
     def _line_end(self, index: int) -> int:
-        end = self._text.find(self._newline, index)
-        return len(self._text) if end < 0 else end
+        """Where the line ends, before its own line break: a file can mix two kinds."""
+        end = self._text.find("\n", index)
+        if end < 0:
+            return len(self._text)
+        return end - 1 if end > index and self._text[end - 1] == "\r" else end
 
-    def _accept(self, text: str, expected: dict, inherited: list[str] | None = None) -> None:
-        """Take the new text only if DET reads it as *expected*."""
+    def _accept(
+        self, splices: list[_Splice], expected: dict, inherited: list[str] | None = None
+    ) -> None:
+        """Apply the edits only if DET reads the result as *expected*."""
+        text = self._text
+        for start, end, new in reversed(splices):  # last first, so positions stay right
+            text = text[:start] + new + text[end:]
         try:
             new = yaml.safe_load(text)
             if inherited:  # removing an override brings the merged value back

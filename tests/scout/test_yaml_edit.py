@@ -267,3 +267,57 @@ def test_invalid_yaml_has_a_code() -> None:
     with pytest.raises(DetError) as err:
         YamlDoc("a: [1\n")
     assert err.value.code == "scout_yaml_invalid"
+
+
+@pytest.mark.parametrize(
+    ("text", "key", "expected"),
+    [
+        ("a: 1\r\nb: 2\n# note\r\nc: 3\r\n", "b", "a: 1\r\n# note\r\nc: 3\r\n"),
+        ("a: 1\nb: 2\r\nc: 3\n", "b", "a: 1\nc: 3\n"),
+        ("a: 1\r\nb: 2", "b", "a: 1"),
+        ("a: {\n  b: 1, # one\n  c: 2 # two\n}\n", "a.c", "a: {\n  b: 1, # one\n}\n"),
+        ("a: {\n  b: 1, # one\n  c: 2 # two\n}\n", "a.b", "a: {\n  c: 2 # two\n}\n"),
+        (
+            "a: {\n  b: 1, # one\n  c: 2, # two\n  # on d\n  d: 3\n}\n",
+            "a.c",
+            "a: {\n  b: 1, # one\n  # on d\n  d: 3\n}\n",
+        ),
+        ("a: {b: 1, c: 2, d: 3} # n\n", "a.c", "a: {b: 1, d: 3} # n\n"),
+        ("a: {b: 1, c: 2} # n\n", "a.b", "a: {c: 2} # n\n"),
+        ("a: {b: 1, c: 2} # n\n", "a.c", "a: {b: 1} # n\n"),
+        ("a: {b: 1, # one\n  c: 2}\n", "a.c", "a: {b: 1, # one\n  }\n"),
+    ],
+)
+def test_delete_takes_only_the_setting(text: str, key: str, expected: str) -> None:
+    doc = YamlDoc(text)
+    doc.delete(key)
+    assert doc.dump() == expected
+
+
+def test_edits_in_a_file_with_mixed_line_endings() -> None:
+    doc = YamlDoc("a: 1\r\nb: 2\n# keep me\nc: 3\r\n")
+    doc.set("b", [1])
+    assert doc.dump() == "a: 1\r\nb:\r\n- 1\n# keep me\nc: 3\r\n"
+
+
+def test_update_sets_many_keys_at_once() -> None:
+    doc = YamlDoc("a: {x: 1, y: 2}  # n\nb:\n  - 1\nc: 3\nd: {e: , f: }\n")
+    created = doc.update({"c": [4], "a.y": "z", "a.x": 9, "b": 1, "n.m": 5, "d.e": 1, "d.f": 2})
+    assert created == {"n": "missing"}
+    assert yaml.safe_load(doc.dump()) == {
+        "a": {"x": 9, "y": "z"},
+        "b": 1,
+        "c": [4],
+        "d": {"e": 1, "f": 2},
+        "n": {"m": 5},
+    }
+    assert doc.dump().startswith("a: {x: 9, y: z}  # n\nb: 1\nc:\n  - 4\n")
+
+
+def test_updating_many_fields_reads_the_file_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    doc = YamlDoc("".join(f"f{n}: {{type: string}}\n" for n in range(50)))
+    loads: list[str] = []
+    real = YamlDoc._load
+    monkeypatch.setattr(YamlDoc, "_load", lambda self, text: (loads.append(text), real(self, text)))
+    doc.update({f"f{n}.type": "integer" for n in range(50)})
+    assert len(loads) == 1 and doc.dump().count("integer") == 50

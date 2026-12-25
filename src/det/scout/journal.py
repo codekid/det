@@ -155,7 +155,7 @@ class Journal:
             refuse_overlap(values)
         with self._editing(), self._locked() as (fh, entries):
             changes: list[FileChange] = []
-            texts: dict[Path, str] = {}
+            texts: dict[Path, tuple[str, str]] = {}
             for file, values in files.items():
                 original = _read(paths[file])
                 if original is None:
@@ -165,7 +165,7 @@ class Journal:
                 if change.after:
                     text = doc.dump()
                     changes.append(replace(change, original=original, result=_digest(text)))
-                    texts[paths[file]] = text
+                    texts[paths[file]] = original, text
             start = fh.seek(0, os.SEEK_END)
             with _staged(texts) as swap:
                 # Recorded just before the files are swapped in: undo copes with an entry
@@ -181,7 +181,7 @@ class Journal:
                 )
                 try:
                     swap()
-                except OSError:
+                except BaseException:
                     fh.truncate(start)
                     raise
             return entry
@@ -200,7 +200,7 @@ class Journal:
             )
             if last is None:
                 raise DetNotFoundError("There is nothing to undo.", code="scout_nothing_to_undo")
-            texts: dict[Path, str] = {}
+            texts: dict[Path, tuple[str, str]] = {}
             for change in last.changes:
                 path = self._project_file(change.file)
                 current = _read(path)
@@ -212,22 +212,22 @@ class Journal:
                         details={"file": change.file, "seq": last.seq},
                     )
                 if change.original is not None and _digest(current) == change.result:
-                    texts[path] = change.original
+                    texts[path] = current, change.original
                 else:
                     doc = YamlDoc(current)
                     _revert(doc, change, last)
-                    texts[path] = doc.dump()
+                    texts[path] = current, doc.dump()
             with _staged(texts) as swap:
                 swap()
-            return self._write(
-                fh,
-                entries,
-                kind=last.kind,
-                summary=f"Undid: {last.summary}",
-                by=by,
-                changes=tuple(FileChange(c.file, c.after, c.before) for c in last.changes),
-                undoes=last.seq,
-            )
+                return self._write(
+                    fh,
+                    entries,
+                    kind=last.kind,
+                    summary=f"Undid: {last.summary}",
+                    by=by,
+                    changes=tuple(FileChange(c.file, c.after, c.before) for c in last.changes),
+                    undoes=last.seq,
+                )
 
     def _check_pull(
         self, approval: str | None, receipts: Sequence[str], reason: str | None
@@ -246,8 +246,12 @@ class Journal:
     def _project_file(self, file: str) -> Path:
         root = self.session.workspace.root.resolve()
         path = (root / file).resolve()
-        allowed = any(path.is_relative_to(root / d) for d in ("configs", "schemas"))
-        if not allowed or path.suffix not in (".yaml", ".yml"):
+        # Either folder may itself be a symlink.
+        allowed = any(
+            Path(file).parts[:1] == (d,) and path.is_relative_to((root / d).resolve())
+            for d in ("configs", "schemas")
+        )
+        if not allowed or ".." in Path(file).parts or path.suffix not in (".yaml", ".yml"):
             raise ValueError(f"not a config or schema file of this project: {file}")
         return path
 
@@ -323,7 +327,7 @@ def _apply(doc: YamlDoc, file: str, values: Mapping[str, Any]) -> FileChange:
         if found:
             change.before[key] = old
         change.after[key] = value
-        change.created.update(doc.set(key, value))
+    change.created.update(doc.update(change.after))
     return change
 
 
@@ -339,12 +343,10 @@ def _revert(doc: YamlDoc, change: FileChange, entry: Entry) -> None:
                 code="scout_undo_conflict",
                 details={"file": change.file, "key": key, "seq": entry.seq},
             )
-    for key in after:
-        if _matches(doc.get(key), before, key):
-            continue
-        if key in before:
-            doc.set(key, before[key])
-        else:
+    left = [key for key in after if not _matches(doc.get(key), before, key)]
+    doc.update({key: before[key] for key in left if key in before})
+    for key in left:
+        if key not in before:
             doc.delete(key)
     for key, was in reversed(change.created.items()):
         if doc.get(key) == (True, {}):
@@ -394,30 +396,42 @@ def _digest(text: str) -> str:
 
 
 @contextmanager
-def _staged(texts: Mapping[Path, str]) -> Iterator[Callable[[], None]]:
-    """Write each text beside its file; the yielded call swaps them all in, or none."""
+def _staged(texts: Mapping[Path, tuple[str, str]]) -> Iterator[Callable[[], None]]:
+    """Write each new text beside its file; the yielded call swaps them all in.
+
+    *texts* maps a file to the text the edit started from and the new one. If anything in
+    the body fails, files already swapped get their old text back.
+    """
     tmps = {path: path.with_name(f".{path.name}.scout-tmp") for path in texts}
+    swapped: list[Path] = []
 
     def swap() -> None:
-        originals: dict[Path, bytes] = {}
-        try:
-            for path, tmp in tmps.items():
-                original = path.read_bytes()
-                os.replace(tmp, path)
-                originals[path] = original
-        except OSError:
-            for path, original in originals.items():
-                path.write_bytes(original)
-            raise
+        for path, tmp in tmps.items():
+            # The lock only holds off other sessions, not the user's editor.
+            if _read(path) != texts[path][0]:
+                raise DetConflictError(
+                    f"{path.name} was edited while Scout was changing it. Nothing was "
+                    "changed; try again.",
+                    code="scout_file_changed",
+                    details={"file": str(path)},
+                )
+            os.replace(tmp, path)
+            swapped.append(path)
 
     try:
         for path, tmp in tmps.items():
             with tmp.open("wb") as fh:
-                fh.write(texts[path].encode("utf-8"))
+                fh.write(texts[path][1].encode("utf-8"))
                 fh.flush()
                 os.fsync(fh.fileno())  # or a power cut could leave the renamed file empty
             shutil.copymode(path, tmp)
         yield swap
+    except BaseException:
+        for path in swapped:
+            old, new = texts[path]
+            if _read(path) == new:
+                path.write_bytes(old.encode("utf-8"))
+        raise
     finally:
         for tmp in tmps.values():
             tmp.unlink(missing_ok=True)

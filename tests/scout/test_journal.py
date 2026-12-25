@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -404,3 +405,65 @@ def test_a_pull_cannot_skip_its_approval(journal: Journal) -> None:
     with pytest.raises(ValueError, match="approval"):
         journal.change("pull", "x", reason="y", files={PIPELINE: {"wire_version": 2}})
     assert journal.entries() == [] and _doc(journal) == DOC
+
+
+def test_undo_that_cannot_be_recorded_leaves_the_files(
+    journal: Journal, schema: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipeline = journal.session.workspace.root / PIPELINE
+    entry = journal.change("field_keep", "Renamed user", reason="Clearer", files=RENAME)
+    changed = pipeline.read_text(), schema.read_text()
+
+    def full(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Journal, "_write", full)
+        with pytest.raises(OSError, match="disk full"):
+            journal.undo()
+    assert (pipeline.read_text(), schema.read_text()) == changed
+    assert journal.entries() == [entry]
+    journal.undo()
+
+
+@pytest.mark.parametrize("undoing", [False, True])
+def test_an_edit_saved_meanwhile_is_not_overwritten(
+    journal: Journal, schema: Path, monkeypatch: pytest.MonkeyPatch, undoing: bool
+) -> None:
+    pipeline = journal.session.workspace.root / PIPELINE
+    if undoing:
+        journal.change("field_keep", "Renamed user", reason="Clearer", files=RENAME)
+    first, entries = pipeline.read_text(), journal.entries()
+    copymode = shutil.copymode
+
+    def user_saves(src: Path, dst: Path) -> None:
+        copymode(src, dst)
+        if src == schema:
+            schema.write_text("mine: 1\n")
+
+    monkeypatch.setattr("det.scout.journal.shutil.copymode", user_saves)
+    with pytest.raises(DetConflictError) as err:
+        if undoing:
+            journal.undo()
+        else:
+            journal.change("field_keep", "Renamed user", reason="Clearer", files=RENAME)
+    assert err.value.code == "scout_file_changed"
+    assert schema.read_text() == "mine: 1\n" and pipeline.read_text() == first
+    assert journal.entries() == entries
+
+
+def test_symlinked_config_folder(
+    journal: Journal, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    root = journal.session.workspace.root
+    shared = tmp_path_factory.mktemp("shared") / "configs"
+    shutil.move(root / "configs", shared)
+    (root / "configs").symlink_to(shared)
+    before = _doc(journal)
+    _change(journal, {"wire_version": 2})
+    assert _doc(journal)["wire_version"] == 2
+    journal.undo()
+    assert _doc(journal) == before
+    (shared.parent / "other.yaml").write_text("a: 1\n")
+    with pytest.raises(ValueError, match="not a config"):
+        journal.change("naming", "x", reason="y", files={"configs/../other.yaml": {"a": 2}})
