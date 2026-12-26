@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -101,7 +102,7 @@ def open_session(workspace: Workspace, source_id: str) -> Session:
     Checks the process env and takes no other: the Iceberg writer reads only that one.
     """
     session = Session(workspace, source_id)
-    _refuse_project_lake(session)
+    refuse_project_lake(workspace, session.write_paths)
     _refuse_shared_catalog()
     workspace.ensure()
     session.dir.mkdir(parents=True, exist_ok=True)
@@ -134,18 +135,19 @@ def _refuse_shared_catalog() -> None:
         )
 
 
-def _refuse_project_lake(session: Session) -> None:
+def refuse_project_lake(workspace: Workspace, paths: Iterable[Path]) -> None:
     """Raise if a path Scout writes to and the project's configured lake contain each other."""
-    root = session.workspace.root
+    root = workspace.root
+    folders = [path.resolve() for path in paths]
     specs = resolve_lake_root_specs(DetSettings.from_env(root))
     for spec in (specs.raw, specs.bronze, specs.ops):
         if is_lake_uri(spec):
             continue
         lake = (root / spec).resolve()
-        for folder in (path.resolve() for path in session.write_paths):
+        for folder in folders:
             if _contains(lake, folder) or _contains(folder, lake):
                 raise DetConfigError(
-                    f"Scout's folder {folder} overlaps the project's data lake {lake}. "
+                    f"Scout writes to {folder}, which overlaps the project's data lake {lake}. "
                     "Point DET_LAKE_PATH somewhere else, or use a different project folder.",
                     code="scout_workspace_in_lake",
                     details={"folder": str(folder), "lake": str(lake)},

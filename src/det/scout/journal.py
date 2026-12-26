@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import shutil
+import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
@@ -21,7 +22,7 @@ from typing import Any, BinaryIO, Literal, get_args
 import yaml
 
 from det.errors import DetConflictError, DetError, DetNotFoundError
-from det.scout.session import Session
+from det.scout.session import Session, refuse_project_lake
 from det.scout.yaml_edit import YamlDoc, refuse_overlap, same
 
 Kind = Literal[
@@ -94,9 +95,12 @@ class Journal:
         self.path = session.journal_path
 
     def entries(self) -> list[Entry]:
-        if not self.path.exists():
+        try:
+            with self.path.open("rb") as fh:
+                fcntl.flock(fh, fcntl.LOCK_SH)  # a change in progress may be taken back
+                return self._parse(fh.read())[0]
+        except FileNotFoundError:
             return []
-        return self._parse(self.path.read_bytes())[0]
 
     def append(
         self,
@@ -167,23 +171,31 @@ class Journal:
                     changes.append(replace(change, original=original, result=_digest(text)))
                     texts[paths[file]] = original, text
             start = fh.seek(0, os.SEEK_END)
-            with _staged(texts) as swap:
-                # Recorded just before the files are swapped in: undo copes with an entry
-                # whose change never landed, but not with a change nobody recorded.
-                entry = self._write(
-                    fh,
-                    entries,
-                    kind=kind,
-                    summary=summary,
-                    reason=reason,
-                    by=by,
-                    changes=tuple(changes),
-                )
-                try:
-                    swap()
-                except BaseException:
+            staged = _Staged(texts)
+            try:
+                with staged:
+                    # Recorded just before the files are swapped in: undo copes with an
+                    # entry whose change never landed, but not with an unrecorded change.
+                    entry = self._write(
+                        fh,
+                        entries,
+                        kind=kind,
+                        summary=summary,
+                        reason=reason,
+                        by=by,
+                        changes=tuple(changes),
+                    )
+                    staged.swap()
+            except BaseException as exc:
+                if staged.restored:
                     fh.truncate(start)
                     raise
+                raise DetConflictError(
+                    f"Only part of {summary!r} was saved, because a file was edited at the "
+                    "same time. Undo it, then try again.",
+                    code="scout_change_incomplete",
+                    details={"files": [c.file for c in changes]},
+                ) from exc
             return entry
 
     def undo(self, *, by: By = "user") -> Entry:
@@ -217,8 +229,8 @@ class Journal:
                     doc = YamlDoc(current)
                     _revert(doc, change, last)
                     texts[path] = current, doc.dump()
-            with _staged(texts) as swap:
-                swap()
+            with _Staged(texts) as staged:
+                staged.swap()
                 return self._write(
                     fh,
                     entries,
@@ -253,6 +265,7 @@ class Journal:
         )
         if not allowed or ".." in Path(file).parts or path.suffix not in (".yaml", ".yml"):
             raise ValueError(f"not a config or schema file of this project: {file}")
+        refuse_project_lake(self.session.workspace, [path])
         return path
 
     @contextmanager
@@ -265,7 +278,8 @@ class Journal:
     @contextmanager
     def _locked(self) -> Iterator[tuple[BinaryIO, list[Entry]]]:
         """Hold the journal exclusively, positioned to append after its last full line."""
-        with self.path.open("a+b", buffering=0) as fh:
+        # Holds copies of config files, so only the user may read it.
+        with open(self.path, "a+b", buffering=0, opener=_private) as fh:
             fcntl.flock(fh, fcntl.LOCK_EX)  # released on close
             fh.seek(0)
             entries, size = self._parse(fh.read())
@@ -383,6 +397,10 @@ def _matches(current: tuple[bool, Any], side: Mapping[str, Any], key: str) -> bo
     return same(value, side[key]) if found and key in side else found == (key in side)
 
 
+def _private(path: str, flags: int) -> int:
+    return os.open(path, flags, 0o600)
+
+
 def _read(path: Path) -> str | None:
     """The file's text with its line endings as they are; None when there is no file."""
     try:
@@ -395,43 +413,66 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-@contextmanager
-def _staged(texts: Mapping[Path, tuple[str, str]]) -> Iterator[Callable[[], None]]:
-    """Write each new text beside its file; the yielded call swaps them all in.
+class _Staged:
+    """New texts for several files, written beside them until ``swap`` puts them in place.
 
-    *texts* maps a file to the text the edit started from and the new one. If anything in
-    the body fails, files already swapped get their old text back.
+    *texts* maps a file to the text the edit started from and the new one. If the body
+    fails, swapped files get their old text back. ``restored`` is False when one could not,
+    because it was edited in between.
     """
-    tmps = {path: path.with_name(f".{path.name}.scout-tmp") for path in texts}
-    swapped: list[Path] = []
 
-    def swap() -> None:
-        for path, tmp in tmps.items():
-            # The lock only holds off other sessions, not the user's editor.
-            if _read(path) != texts[path][0]:
+    def __init__(self, texts: Mapping[Path, tuple[str, str]]) -> None:
+        self.texts = texts
+        self.restored = True
+        self._old: dict[Path, Path] = {}
+        self._new: dict[Path, Path] = {}
+        self._swapped: list[Path] = []
+
+    def __enter__(self) -> _Staged:
+        try:
+            for path, (old, new) in self.texts.items():
+                # The old text too, so that going back needs no disk space.
+                self._write(self._old, path, old)
+                self._write(self._new, path, new)
+        except BaseException:
+            self._clean_up()
+            raise
+        return self
+
+    def swap(self) -> None:
+        for path, tmp in self._new.items():
+            # The lock only holds off other sessions, not the user's editor. A save between
+            # this check and the next line is still lost: no portable call does both.
+            if _read(path) != self.texts[path][0]:
                 raise DetConflictError(
-                    f"{path.name} was edited while Scout was changing it. Nothing was "
-                    "changed; try again.",
+                    f"{path.name} was edited while Scout was changing it. Try again.",
                     code="scout_file_changed",
                     details={"file": str(path)},
                 )
             os.replace(tmp, path)
-            swapped.append(path)
+            self._swapped.append(path)
 
-    try:
-        for path, tmp in tmps.items():
-            with tmp.open("wb") as fh:
-                fh.write(texts[path][1].encode("utf-8"))
-                fh.flush()
-                os.fsync(fh.fileno())  # or a power cut could leave the renamed file empty
-            shutil.copymode(path, tmp)
-        yield swap
-    except BaseException:
-        for path in swapped:
-            old, new = texts[path]
-            if _read(path) == new:
-                path.write_bytes(old.encode("utf-8"))
-        raise
-    finally:
-        for tmp in tmps.values():
+    def __exit__(self, failed: type[BaseException] | None, *_: object) -> None:
+        for path in self._swapped if failed else ():
+            try:
+                if _read(path) == self.texts[path][1]:
+                    os.replace(self._old[path], path)
+                    continue
+            except (OSError, UnicodeDecodeError):
+                pass
+            self.restored = False
+        self._clean_up()
+
+    def _write(self, tmps: dict[Path, Path], path: Path, text: str) -> None:
+        # A new file only the user can read, never an existing one or a planted symlink.
+        fd, name = tempfile.mkstemp(".scout-tmp", f".{path.name}.", path.parent)
+        tmps[path] = Path(name)
+        with open(fd, "wb") as fh:
+            fh.write(text.encode("utf-8"))
+            fh.flush()
+            os.fsync(fh.fileno())  # or a power cut could leave the renamed file empty
+        shutil.copymode(path, name)
+
+    def _clean_up(self) -> None:
+        for tmp in (*self._old.values(), *self._new.values()):
             tmp.unlink(missing_ok=True)

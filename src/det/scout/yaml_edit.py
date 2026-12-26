@@ -372,7 +372,10 @@ class YamlDoc:
         return text.replace("\n", self._newline)
 
     def _column(self, index: int) -> int:
-        return index - (self._text.rfind("\n", 0, index) + 1)
+        start = self._text.rfind("\n", 0, index) + 1
+        if start == 0 and self._text.startswith("\ufeff"):  # a byte order mark takes no room
+            start = 1
+        return index - start
 
     def _line_end(self, index: int) -> int:
         """Where the line ends, before its own line break: a file can mix two kinds."""

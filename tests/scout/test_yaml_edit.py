@@ -321,3 +321,12 @@ def test_updating_many_fields_reads_the_file_once(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(YamlDoc, "_load", lambda self, text: (loads.append(text), real(self, text)))
     doc.update({f"f{n}.type": "integer" for n in range(50)})
     assert len(loads) == 1 and doc.dump().count("integer") == 50
+
+
+def test_byte_order_mark() -> None:
+    text = "\ufeffa: 1\nc: {d: 1}\n"
+    doc = YamlDoc(text)
+    doc.set("b", [2])
+    assert doc.dump() == text + "b:\n- 2\n"
+    doc.delete("a")
+    assert doc.dump() == "\ufeffc: {d: 1}\nb:\n- 2\n"

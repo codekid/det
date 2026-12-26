@@ -6,13 +6,15 @@ import json
 import multiprocessing
 import os
 import shutil
+import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 import yaml
 
-from det.errors import DetConflictError, DetError, DetNotFoundError
-from det.scout.journal import KINDS, Journal
+from det.errors import DetConfigError, DetConflictError, DetError, DetNotFoundError
+from det.scout.journal import KINDS, Entry, Journal
 from det.scout.session import open_session
 from det.scout.workspace import Workspace
 from det.scout.yaml_edit import join_key
@@ -183,19 +185,27 @@ def test_undo_after_an_interrupted_change_or_undo(journal: Journal) -> None:
     assert _doc(journal) == DOC
 
 
+@pytest.mark.parametrize("in_journal", [False, True])
 def test_failed_change_leaves_file_and_journal_alone(
-    journal: Journal, monkeypatch: pytest.MonkeyPatch
+    journal: Journal, monkeypatch: pytest.MonkeyPatch, in_journal: bool
 ) -> None:
     path = journal.session.workspace.root / PIPELINE
     original = path.read_text()
 
-    def full_disk(_fd: int) -> None:
-        raise OSError("disk full")
+    fsync, reached = os.fsync, []
+
+    def full_disk(fd: int) -> None:
+        if journal.path.exists() and os.path.samestat(os.fstat(fd), journal.path.stat()):
+            reached.append(fd)
+        if reached or not in_journal:
+            raise OSError("disk full")
+        fsync(fd)
 
     monkeypatch.setattr("det.scout.journal.os.fsync", full_disk)
     with pytest.raises(OSError, match="disk full"):
         _change(journal, {"wire_version": 2})
-    assert path.read_text() == original and journal.entries() == []
+    assert path.read_text() == original and journal.path.read_bytes() == b""
+    assert bool(reached) == in_journal
     assert [p.name for p in path.parent.iterdir()] == ["widgets.yaml"]
 
 
@@ -467,3 +477,110 @@ def test_symlinked_config_folder(
     (shared.parent / "other.yaml").write_text("a: 1\n")
     with pytest.raises(ValueError, match="not a config"):
         journal.change("naming", "x", reason="y", files={"configs/../other.yaml": {"a": 2}})
+
+
+def _failing_replace(
+    monkeypatch: pytest.MonkeyPatch, target: Path, before: Callable[[], object]
+) -> None:
+    replace = os.replace
+
+    def fails(src: Path, dst: Path) -> None:
+        if dst == target:
+            before()
+            raise PermissionError("denied")
+        replace(src, dst)
+
+    monkeypatch.setattr("det.scout.journal.os.replace", fails)
+
+
+def test_a_change_that_cannot_be_taken_back_stays_on_record(
+    journal: Journal, schema: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipeline = journal.session.workspace.root / PIPELINE
+    before = _doc(journal), schema.read_text()
+    with monkeypatch.context() as patch:
+        # The first file is saved in an editor before the second one fails.
+        _failing_replace(
+            patch, schema, lambda: pipeline.write_text(pipeline.read_text() + "# mine\n")
+        )
+        with pytest.raises(DetConflictError) as err:
+            journal.change("field_keep", "Renamed user", reason="Clearer", files=RENAME)
+    assert err.value.code == "scout_change_incomplete"
+    assert len(journal.entries()) == 1
+    journal.undo()
+    assert (_doc(journal), schema.read_text()) == before
+    assert pipeline.read_text().endswith("# mine\n")
+
+
+def test_read_only_files_are_put_back(
+    journal: Journal, schema: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipeline = journal.session.workspace.root / PIPELINE
+    pipeline.chmod(0o444)
+    original = pipeline.read_text()
+    _failing_replace(monkeypatch, schema, lambda: None)
+    with pytest.raises(PermissionError, match="denied"):
+        journal.change("field_keep", "Renamed user", reason="Clearer", files=RENAME)
+    assert pipeline.read_text() == original and pipeline.stat().st_mode & 0o777 == 0o444
+    assert journal.entries() == []
+
+
+def test_copies_of_config_are_private(journal: Journal, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = journal.session.workspace.root / PIPELINE
+    path.chmod(0o600)
+    modes: list[int] = []
+    fsync = os.fsync
+
+    def record(fd: int) -> None:
+        modes.append(os.fstat(fd).st_mode & 0o777)
+        fsync(fd)
+
+    monkeypatch.setattr("det.scout.journal.os.fsync", record)
+    umask = os.umask(0o022)
+    try:
+        _change(journal, {"wire_version": 2})
+    finally:
+        os.umask(umask)
+    assert set(modes) == {0o600} and len(modes) == 3  # old copy, new copy, journal
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_planted_temp_file_is_not_followed(journal: Journal, tmp_path: Path) -> None:
+    path = journal.session.workspace.root / PIPELINE
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep")
+    path.with_name(f".{path.name}.scout-tmp").symlink_to(victim)
+    _change(journal, {"wire_version": 2})
+    assert victim.read_text() == "keep" and not path.is_symlink()
+
+
+def test_readers_wait_for_a_change_in_progress(
+    journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[list[Entry]] = []
+    reader = threading.Thread(target=lambda: seen.append(journal.entries()))
+
+    def read_meanwhile() -> None:
+        reader.start()
+        reader.join(0.3)
+
+    path = journal.session.workspace.root / PIPELINE
+    _failing_replace(monkeypatch, path, read_meanwhile)
+    with pytest.raises(PermissionError):
+        _change(journal, {"wire_version": 2})
+    reader.join(10)
+    assert seen == [[]]
+
+
+def test_config_inside_the_lake_is_refused(
+    journal: Journal, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = journal.session.workspace.root
+    lake = tmp_path_factory.mktemp("lake")
+    shutil.move(root / "configs", lake / "configs")
+    (root / "configs").symlink_to(lake / "configs")
+    monkeypatch.setenv("DET_LAKE_PATH", str(lake))
+    with pytest.raises(DetConfigError) as err:
+        _change(journal, {"wire_version": 2})
+    assert err.value.code == "scout_workspace_in_lake"
+    assert _doc(journal) == DOC
