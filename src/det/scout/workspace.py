@@ -1,51 +1,71 @@
-"""Where Scout works: the user's DET project, or a folder Scout manages itself."""
+"""Scout's own DET project, ``~/DET Scout``.
+
+Scout never works inside another DET project, so it has no reason to edit a team's
+config, and it ignores ``DET_PROJECT_ROOT`` and the current folder.
+"""
 
 from __future__ import annotations
 
-import os
-from collections.abc import Mapping
+from collections.abc import Iterator
 from dataclasses import dataclass
+from importlib.resources import files
+from importlib.resources.abc import Traversable
 from pathlib import Path
 
+from det.errors import DetConfigError
 from det.runtime.pipelines import pipelines_dir
 
-MANAGED_DIR_NAME = "DET Scout"
+DIR_NAME = "DET Scout"
+_MARKER = ".det-scout"
 
 
 @dataclass(frozen=True)
 class Workspace:
-    """A DET project root. ``managed`` means Scout owns it (``~/DET Scout``)."""
-
     root: Path
-    managed: bool
 
     @property
     def init_dirs(self) -> tuple[Path, ...]:
-        """Project folders Scout creates: none in a user's own project."""
-        return (pipelines_dir(self.root), self.root / "schemas") if self.managed else ()
+        """Project folders Scout creates."""
+        return (pipelines_dir(self.root), self.root / "schemas", self.root / "dbt")
 
     def ensure(self) -> None:
+        """Create the project, and bring its dbt files up to date with this DET version.
+
+        Raises if the folder holds something Scout didn't create.
+        """
+        marker = self.root / _MARKER
+        if not marker.exists():
+            if self.root.exists() and any(p.name != ".DS_Store" for p in self.root.iterdir()):
+                raise DetConfigError(
+                    f"{self.root} already exists and wasn't created by Scout. "
+                    "Rename or move it, then try again.",
+                    code="scout_folder_in_use",
+                )
+            self.root.mkdir(parents=True, exist_ok=True)
+            marker.write_text("DET Scout created this folder and updates files in it.\n")
         for folder in self.init_dirs:
             folder.mkdir(parents=True, exist_ok=True)
+        for relative, source in _project_files(files("det.scout") / "project"):
+            path, content = self.root / relative, source.read_bytes()
+            if path.resolve() != self.root.resolve() / relative:
+                raise DetConfigError(
+                    f"{path} is a link, or is inside one. Replace it with a real folder or "
+                    "file, then try again.",
+                    code="scout_link",
+                )
+            if not path.is_file() or path.read_bytes() != content:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
 
 
-def resolve_workspace(
-    *,
-    env: Mapping[str, str] | None = None,
-    cwd: Path | None = None,
-    home: Path | None = None,
-) -> Workspace:
-    """``DET_PROJECT_ROOT``, else the current folder, else ``~/DET Scout``.
+def resolve_workspace(home: Path | None = None) -> Workspace:
+    """Creates nothing."""
+    return Workspace(((home or Path.home()) / DIR_NAME).resolve())
 
-    The first two count only when they are DET projects (their pipelines directory
-    exists). Creates nothing.
-    """
-    environ = os.environ if env is None else env
-    named = (environ.get("DET_PROJECT_ROOT") or "").strip()
-    candidates = [Path(named).expanduser()] if named else []
-    candidates.append(cwd or Path.cwd())
-    for candidate in candidates:
-        root = candidate.resolve()
-        if pipelines_dir(root).is_dir():
-            return Workspace(root=root, managed=False)
-    return Workspace(root=((home or Path.home()) / MANAGED_DIR_NAME).resolve(), managed=True)
+
+def _project_files(folder: Traversable, prefix: str = "") -> Iterator[tuple[str, Traversable]]:
+    for item in folder.iterdir():
+        if item.is_dir():
+            yield from _project_files(item, f"{prefix}{item.name}/")
+        else:
+            yield prefix + item.name, item

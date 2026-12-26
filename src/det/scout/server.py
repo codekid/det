@@ -1,9 +1,8 @@
 """FastMCP stdio server for DET Scout.
 
-Separate from ``det-mcp``, with a different write policy: Scout may write only to its
-session sandbox and report folder, after a confirmation in the client UI (starting a
-session, which only creates empty folders and setup files, needs none). Tools and the
-conversation prompt are not registered yet; see docs/scout.md.
+Separate from ``det-mcp``, with a different write policy: Scout writes only in its own
+project, ``~/DET Scout``, and pulls and reports need a confirmation in the client UI.
+Tools and the conversation prompt are not registered yet; see docs/scout.md.
 """
 
 from __future__ import annotations

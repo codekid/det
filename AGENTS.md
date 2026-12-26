@@ -110,10 +110,10 @@ approval files). Live writes use `--approval <id>` from `det approve`.
 
 `det-scout` is a separate MCP server for non-technical users that is still in design. It
 scouts a new source and writes a stack-neutral report for the data team. It may write
-**only** to its session sandbox and report folder, and only after a confirmation in the
-client UI that is recorded as an approval. The one exception is starting a session,
-which only creates empty folders and setup files. It never runs production commands or writes
-to the project lake. None of this changes the `det-mcp` rules above. Design:
+**only** in its own project, `~/DET Scout`, never in another DET project. Pulling data and
+writing a report need a confirmation in the client UI that is recorded as an approval.
+Starting a session and changing Scout's own config (journaled, undoable) do not. It never
+runs production commands or writes to the project lake. None of this changes the `det-mcp` rules above. Design:
 [docs/scout.md](docs/scout.md).
 
 ## MCP setup

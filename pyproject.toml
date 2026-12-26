@@ -112,6 +112,7 @@ det = [
     "py.typed",
     "scaffold/templates/*.j2",
     "scaffold/templates/ops/**/*",
+    "scout/project/**/*",
 ]
 
 [tool.pytest.ini_options]

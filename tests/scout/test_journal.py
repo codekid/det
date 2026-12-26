@@ -30,6 +30,7 @@ DOC = {
 
 @pytest.fixture
 def journal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Journal:
+    Workspace(tmp_path.resolve()).ensure()
     for key in ("", "_RAW", "_BRONZE", "_OPS"):
         monkeypatch.delenv(f"DET_LAKE_PATH{key}", raising=False)
     for key in ("DET_LAKE_MODE", "DET_ICEBERG_CATALOG", "DET_ICEBERG_REST_URI"):
@@ -37,7 +38,7 @@ def journal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Journal:
     path = tmp_path / PIPELINE
     path.parent.mkdir(parents=True)
     path.write_text(yaml.safe_dump(DOC, sort_keys=False), encoding="utf-8")
-    return Journal(open_session(Workspace(tmp_path.resolve(), managed=False), "acme.widgets"))
+    return Journal(open_session(Workspace(tmp_path.resolve()), "acme.widgets"))
 
 
 def _doc(journal: Journal) -> dict:
