@@ -1,0 +1,9 @@
+scout:
+  target: duckdb
+  outputs:
+    duckdb:
+      type: duckdb
+      # Set by det.scout.run to the session's sandbox. No default on purpose.
+      path: "{{ env_var('DET_ANALYTICS_DUCKDB') }}"
+      schema: main
+      threads: 1

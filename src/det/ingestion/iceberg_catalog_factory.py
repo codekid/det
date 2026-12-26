@@ -48,7 +48,11 @@ def _env(environ: Mapping[str, str] | None) -> Mapping[str, str]:
 def lake_ref_uri(ref: LakeRef) -> str:
     """URI PyIceberg FileIO accepts (file://, s3://, gs://)."""
     if ref.is_local:
-        return ref.to_path().resolve().as_uri()
+        # Not as_uri(): PyIceberg takes "%20" literally, so a space in the path would send
+        # the table to a different folder. "#" and "?" would cut the path short, so they
+        # stay encoded.
+        path = ref.to_path().resolve().as_posix()
+        return "file://" + path.replace("#", "%23").replace("?", "%3F")
     text = str(ref)
     if text.startswith("gcs://"):
         return "gs://" + text[len("gcs://") :]

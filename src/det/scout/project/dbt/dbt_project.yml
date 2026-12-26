@@ -1,0 +1,12 @@
+name: "scout"
+version: "1.0.0"
+config-version: 2
+profile: "scout"
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+
+models:
+  scout:
+    silver:
+      +materialized: view

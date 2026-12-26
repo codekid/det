@@ -38,7 +38,11 @@ trajectory evals stay valid.
 src/det/scout/
   server.py        # FastMCP server: tools, prompt, progress, elicitation
   session.py       # one session per source: state, workspace paths
-  workspace.py     # resolve DET project vs ~/DET Scout
+  workspace.py     # Scout's own DET project, ~/DET Scout
+  project/         # dbt project and macros installed there
+  secret_names.py  # which secrets a run may get, and masking them
+  explain.py       # why a run failed, without source data
+  run.py           # pulls in a separate process with a chosen environment
   yaml_edit.py     # change YAML values, leave other lines alone
   journal.py       # append-only journal of steps and decisions
   sandbox.py       # sandbox targets (DuckDB / BigQuery) + guard
@@ -51,26 +55,63 @@ src/det/scout/
   prompts/scout.md # conversation guide
 ```
 
-## Workspace resolution
+## Workspace
 
-1. If `DET_PROJECT_ROOT` or the current folder is a DET project (its pipelines
-   directory exists — see `pipelines_dir` in `src/det/runtime/pipelines.py`), Scout
-   uses it. Generated pipeline YAML, plugin, schema, and dbt models go into that
-   project's normal folders.
-2. Otherwise Scout creates and manages its own DET project at `~/DET Scout/`.
+Scout always works in its own DET project, `~/DET Scout/`. It never works inside another
+DET project, and ignores `DET_PROJECT_ROOT` and the current folder. Scouting is for new
+sources, so it rarely needs a team's config, and this way it has no reason to edit it.
 
-Either way:
-
-- Sandbox lake, DuckDB file, journal, and approvals live under
+- Pipeline YAML, plugins, schemas, and dbt models go into the workspace's normal folders.
+  Scout installs the dbt project and macros the generated models need, and updates them
+  when DET is upgraded.
+- Sandbox lake, DuckDB file, journal, run log, and approvals live under
   `.det/scout/<provider>.<source>/`.
-- Reports live under `scout/<provider>.<source>/`.
-- Scout never writes to the project's configured lake (`DET_LAKE_PATH` and layer roots).
-  It refuses to start a session whose folders overlap that lake
-  (`scout_workspace_in_lake`), or while a REST/Glue Iceberg catalog is configured
-  (`scout_shared_catalog`), until the sandbox guard can redirect it.
+- Reports live under `scout/<provider>.<source>/`, and are shared with the data team from
+  there.
 - `.det/scout/` gets its own `.gitignore`, because sandbox data is unmasked.
-- Sandbox runs take no pipeline locks: `DET_LOCK_BACKEND` and pipeline YAML would
-  otherwise put them in the project's shared Postgres.
+- Scout marks the folder as its own (`.det-scout`), and refuses to use a `~/DET Scout` that
+  it didn't create (`scout_folder_in_use`).
+- Scout refuses to start a session whose folders overlap the lake the user's environment
+  points at (`scout_workspace_in_lake`).
+
+### Runs
+
+Each pull and its dbt build run in a separate process (`run.py`). DET and dbt read several
+settings straight from the process environment, so Scout builds that environment itself:
+
+- a short list of system variables (`PATH`, `HOME`, proxies, certificates);
+- the sandbox's lake and database, a local Iceberg catalog, and no pipeline locks;
+- the source's credential, which the run asks for by name, and no other secret.
+
+A run always uses the current plugin code, reports each step as it finishes, and stops with
+everything it started when it is cancelled or the server exits. Only one runs at a time
+(`scout_busy`), because all sessions share the workspace's dbt project. Only `filesystem`
+and `iceberg` destinations are allowed (`scout_destination`), because the others write
+outside the sandbox.
+
+Secrets come from the user's environment, Keychain, or a secrets file. With the `file`
+backend, `DET_SECRETS_FILE` must be an absolute path: Scout doesn't read a team project's
+`.env.secrets`.
+
+### Errors
+
+The AI has to fix a failed run without seeing source data (`explain.py`). It gets the step,
+the error type, and:
+
+- **plugin errors:** the file, line, and code that failed, and the types of its variables;
+- **schema errors:** the field, the rule, and the type and masked shape of the value that
+  arrived (`9,999.99`), or only its PII category if the field is tagged;
+- **API errors:** the HTTP status;
+- **dbt errors:** the model and the SQL that failed.
+
+A message written by a plugin or library can quote a record, so it is passed on only when its
+kind is known to be safe. Field names are passed on unless they look like data, such as an
+email address used as a key. That check is a best guess: `jane_doe` looks like a field name.
+
+The full text is in `run.log`, for a person to read, with secrets masked but source data
+unmasked. No tool returns it, and errors don't mention it. An AI client that can read local
+files could still open it, or the sandbox itself, so Scout's instructions must tell it not to
+(#148).
 
 ## User journey
 
@@ -100,7 +141,7 @@ Every tool returns plain-language `message` and `next_step` plus structured data
 | `scout_secret_status(name)` | — | — | `secret_status` |
 | `scout_probe(path, params)` | — | — | `api_probe_dry_run` |
 | `scout_preview()` | — | — | `onboard_dry_run` |
-| `scout_set(decision)` | Project config + journal | — (undoable) | scaffolders |
+| `scout_set(decision)` | Scout's own config + journal | — (undoable) | scaffolders |
 | `scout_pull(window)` | Sandbox | Elicitation | onboard chain |
 | `scout_status()` | — | — | `onboarding_status` |
 | `scout_sample(question)` | — | — | `sample_raw`, `query_analytics` |
@@ -134,8 +175,9 @@ Recorded in spike #140 (PR #177, `tests/mcp/scout_spike/`).
   describing the plan in plain words. On accept it builds the canonical argv (same
   builders as `onboard_write_argv`), calls `create_approval(...,
   approved_by="<user>@scout")`, then claims, runs, and consumes it. The audit trail
-  matches the CLI. The one exception is starting a session: `scout_start` only creates
-  empty folders and setup files (`.gitignore`, journal), so it needs no confirmation.
+  matches the CLI. Two things need no confirmation: starting a session, which only creates
+  folders and setup files, and config changes in Scout's own project, which are journaled
+  and can be undone.
 - **Fallback** for clients without elicitation (Claude Desktop): a one-time localhost
   confirm page. Never "reply yes in chat" — the model can type that.
 - **Sandbox guard.** Every write target (lake roots, DuckDB file, BigQuery
@@ -145,7 +187,7 @@ Recorded in spike #140 (PR #177, `tests/mcp/scout_spike/`).
 - **Secrets never reach the model.** Values are entered on the connect page only;
   the model sees `secret_status` booleans.
 - **No production commands.** Scout never runs `det migrate`, prune, Airflow, or
-  writes to the project lake.
+  writes to the project lake or to any other DET project.
 - Approvals stay audit and intent-binding, not authorization.
 
 ## Journal
