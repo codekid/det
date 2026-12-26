@@ -15,22 +15,6 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.12", "3.13"]
-    services:
-      postgres:
-        # Public ECR mirror of Docker Hub library/postgres — avoids Hub anonymous
-        # pull rate limits (toomanyrequests) on GitHub-hosted runners.
-        image: public.ecr.aws/docker/library/postgres:16
-        env:
-          POSTGRES_USER: det
-          POSTGRES_PASSWORD: det
-          POSTGRES_DB: det
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U det -d det"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     env:
       # Approvals on by default. CI runs no writing det commands (only det check,
       # dbt parse, pytest), and tests/conftest.py clears this so suites must opt
@@ -70,6 +54,38 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Start Postgres
+        # A step, not a `services:` container: those take one image, and a failed
+        # pull ends the job before any test runs. Anonymous pulls are limited per
+        # registry, so try the same image from each. Unlike the soaks below, the
+        # suite needs Postgres, so this fails the job if none of them works.
+        run: |
+          for attempt in 1 2 3; do
+            for registry in mirror.gcr.io/library public.ecr.aws/docker/library docker.io/library; do
+              if docker pull --quiet "$registry/postgres:16"; then
+                image="$registry/postgres:16"
+                break 2
+              fi
+              echo "::warning::could not pull postgres:16 from $registry"
+            done
+            sleep $((attempt * 10))
+          done
+          if [ -z "${image:-}" ]; then
+            echo "::error::postgres:16 could not be pulled from any registry"
+            exit 1
+          fi
+          docker run -d --name det-postgres -p 5432:5432 \
+            -e POSTGRES_USER=det -e POSTGRES_PASSWORD=det -e POSTGRES_DB=det "$image"
+          for _ in $(seq 1 60); do
+            # Over TCP: the image's setup phase only listens on its unix socket.
+            if docker exec det-postgres pg_isready -h 127.0.0.1 -U det -d det; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs det-postgres
+          echo "::error::Postgres did not become ready"
+          exit 1
       - name: Start MinIO + Polaris
         id: soak_minio_polaris
         # Shared MinIO for -m minio and -m polaris (docker/polaris-minio).
