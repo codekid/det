@@ -112,10 +112,10 @@ def drop_secrets(
     return event_dict
 
 
-def register_secret_value(value: str | None) -> None:
+def register_secret_value(value: str | None, *, min_len: int = _MIN_REDACT_LEN) -> None:
     """Remember a resolved secret so rendered lines never echo it."""
     text = (value or "").strip()
-    if len(text) < _MIN_REDACT_LEN:
+    if len(text) < min_len:
         return
     _REDACT_VALUES.add(text)
     # A DSN usually fails inside a driver message that quotes only the password.
@@ -137,7 +137,8 @@ def scrub_secrets(text: str) -> str:
     if not text:
         return text
     out = text
-    for secret in _REDACT_VALUES:
+    # Longest first: a short secret may be part of a longer one.
+    for secret in sorted(_REDACT_VALUES, key=len, reverse=True):
         if secret in out:
             out = out.replace(secret, _REDACTED)
     return redact_uri_credentials(out)

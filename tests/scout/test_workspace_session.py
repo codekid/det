@@ -76,6 +76,23 @@ def test_a_folder_scout_did_not_create_is_left_alone(tmp_path: Path, linked: boo
     assert (team / "dbt/dbt_project.yml").read_text() == "name: team"
 
 
+@pytest.mark.parametrize("link", ["dbt/macros", "dbt/macros/det_bronze_from.sql"])
+def test_a_link_out_of_the_workspace_is_not_written_through(tmp_path: Path, link: str) -> None:
+    ws = resolve_workspace(home=tmp_path)
+    open_session(ws, "github.releases")
+    path, outside = ws.root / link, tmp_path / "outside"
+    path.rename(tmp_path / "moved")
+    if path.suffix:
+        outside.write_text("mine")
+    else:
+        outside.mkdir()
+    path.symlink_to(outside)
+    with pytest.raises(DetConfigError) as err:
+        open_session(ws, "github.releases")
+    assert err.value.code == "scout_link_outside"
+    assert outside.read_text() == "mine" if path.suffix else not list(outside.iterdir())
+
+
 def test_an_empty_folder_is_fine(tmp_path: Path) -> None:
     (tmp_path / "DET Scout").mkdir()
     (tmp_path / "DET Scout/.DS_Store").touch()

@@ -131,7 +131,7 @@ async def run_pull(
         "pii": pii,
         "secrets": [name for name in secrets if name in env],
     }
-    with _one_run_at_a_time(session), _scrubbed_log(session.run_log) as log:
+    with _one_run_at_a_time(session) as lock, _scrubbed_log(session.run_log) as log:
         async with await anyio.open_process(
             # -P: a file in the workspace must not shadow a Python module.
             [sys.executable, "-P", "-m", "det.scout._worker", json.dumps(job)],
@@ -139,6 +139,7 @@ async def run_pull(
             cwd=session.workspace.root,
             env=env,
             start_new_session=True,
+            pass_fds=(lock,),  # if the server dies, held until the run is gone too
         ) as process:
             try:
                 async for event in _events(process):
@@ -190,7 +191,7 @@ def _scrubbed_log(path: Path) -> Iterator[int]:
 
 
 @contextmanager
-def _one_run_at_a_time(session: Session) -> Iterator[None]:
+def _one_run_at_a_time(session: Session) -> Iterator[int]:
     with session.run_lock.open("a") as fh:
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -198,7 +199,7 @@ def _one_run_at_a_time(session: Session) -> Iterator[None]:
             raise ScoutRunError(
                 "Another pull is still running. Try again when it is done.", code="scout_busy"
             ) from exc
-        yield
+        yield fh.fileno()
 
 
 async def _events(process: Process) -> AsyncIterator[dict[str, Any]]:

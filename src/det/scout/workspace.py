@@ -47,6 +47,11 @@ class Workspace:
             folder.mkdir(parents=True, exist_ok=True)
         for relative, source in _project_files(files("det.scout") / "project"):
             path, content = self.root / relative, source.read_bytes()
+            if not path.resolve().is_relative_to(self.root.resolve()):
+                raise DetConfigError(
+                    f"{path} leads outside Scout's folder. Remove the link, then try again.",
+                    code="scout_link_outside",
+                )
             if not path.is_file() or path.read_bytes() != content:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(content)

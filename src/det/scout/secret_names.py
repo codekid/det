@@ -58,6 +58,8 @@ _SETTING_PREFIXES = (
     "DYLD_",
 )
 
+_MIN_LEN = 4
+
 
 def is_setting(name: str) -> bool:
     return name in _SETTINGS or name.startswith(_SETTING_PREFIXES)
@@ -65,7 +67,9 @@ def is_setting(name: str) -> bool:
 
 def hide_value(value: str) -> None:
     """Mask *value* wherever this process scrubs text: whole, by line, and by JSON field."""
-    register_secret_value(value)
+    # Shorter than DET's usual minimum, because this is known to be a secret.
+    register_secret_value(value, min_len=_MIN_LEN)
+    register_secret_value(json.dumps(value)[1:-1], min_len=_MIN_LEN)
     _hide_lines(value)
     try:
         data = json.loads(value)

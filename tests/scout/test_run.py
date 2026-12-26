@@ -100,6 +100,40 @@ def _plugin(session: Session, extra: str = "pass", **replace: str) -> None:
     path.write_text(text)
 
 
+def test_a_schema_outside_the_workspace_is_refused(session: Session, tmp_path: Path) -> None:
+    outside = tmp_path / "team.schema.yaml"
+    _configure(session, "schemas/acme/widgets/widgets.schema.yaml", str(outside))
+    with pytest.raises(ScoutRunError) as err:
+        _pull(session)
+    assert err.value.code == "scout_schema_path" and not outside.exists()
+
+
+def test_a_destination_changed_during_a_run_is_not_used(session: Session, tmp_path: Path) -> None:
+    outside = tmp_path / "analytics.duckdb"
+    new = PIPELINE.replace(
+        "{type: filesystem, path: .}", f"{{type: duckdb, connection: {outside}}}"
+    )
+    assert new != PIPELINE
+    # Changed after the check and before the load, as another window could.
+    _plugin(session, f"Path('configs/pipelines/acme/widgets.yaml').write_text({new!r})")
+    assert _pull(session)["rows"] == 1
+    assert not outside.exists()
+
+
+def test_the_run_holds_the_lock_itself(session: Session) -> None:
+    lock = repr(str(session.run_lock))
+    _plugin(
+        session,
+        f"lock = os.stat({lock}); fds = [int(f) for f in os.listdir('/dev/fd')]\n"
+        "        def same(fd):\n"
+        "            try: return os.path.samestat(os.fstat(fd), lock)\n"
+        "            except OSError: return False\n"
+        "        Path('held').write_text(str(any(map(same, fds))))",
+    )
+    _pull(session)
+    assert (session.workspace.root / "held").read_text() == "True"
+
+
 def _configure(session: Session, old: str, new: str) -> None:
     path = session.workspace.root / "configs/pipelines/acme/widgets.yaml"
     assert old in path.read_text()
@@ -231,7 +265,8 @@ def test_a_failure_names_its_step_and_code(
 
 
 @pytest.mark.parametrize(
-    "secret", ["for another source", '["for another source"]', '{"for another source', "x" * 9]
+    "secret",
+    ["for another source", '["for another source"]', '{"for another source', "x" * 9, "s3cr"],
 )
 def test_a_secret_stays_out_of_errors_and_the_log(
     session: Session, monkeypatch: pytest.MonkeyPatch, secret: str
@@ -268,6 +303,7 @@ WHO = 'who = "enaj"[::-1]; '
         ("getattr(json, who)", "AttributeError: module 'json' has no attribute <hidden>"),
         ("raise TypeError(who)", "TypeError"),
         ("raise RuntimeError(who) from ValueError(who)", "ValueError"),
+        ("e = ValueError(who); raise e from e", "ValueError"),
         ("raise type('E', (Exception,), {})(who)", "E"),
         (
             "from det.errors import DetError; raise DetError(who, code=who, details={who: who})",
@@ -314,6 +350,11 @@ def test_a_syntax_error_shows_the_line(session: Session) -> None:
             {"rule": "additionalProperties", "undeclared": ["email"]},
         ),
         ('{"id": 1, "jane@example.com": 2}', {"undeclared": ["<hidden>"]}),
+        (
+            '{"id": 1, "jane_example_com": 1, "jane@example.com": 2}',
+            {"field": "<hidden>", "key": "<hidden>"},
+        ),
+        ('{"id": 1, "firstName": 1, "first_name": 2}', {"field": "first_name"}),
         (
             '{"id": 1, **{f"jane{i}": i for i in range(30)}}',
             {"undeclared_count": 30, "undeclared": None},
@@ -431,11 +472,9 @@ def test_cancelling_stops_everything_and_the_next_run_works(session: Session) ->
 DAY = {"interval_start": "2026-01-01", "interval_end": "2026-01-02"}
 
 
-def test_a_run_ends_with_the_server(session: Session) -> None:
-    _plugin(session, SLOW)
-    pids = session.workspace.root / "pids"
+def _start_worker(session: Session) -> subprocess.Popen[bytes]:
     job = {"pipeline": "acme.widgets", "pii": "none", "secrets": [], **DAY}
-    worker = subprocess.Popen(
+    return subprocess.Popen(
         [sys.executable, "-P", "-m", "det.scout._worker", json.dumps(job)],
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
@@ -444,9 +483,26 @@ def test_a_run_ends_with_the_server(session: Session) -> None:
         env=run_env(session),
         start_new_session=True,
     )
+
+
+@pytest.mark.parametrize("stuck", ["loading", "pulling"])
+def test_a_run_ends_with_the_server(session: Session, stuck: str) -> None:
+    if stuck == "loading":
+        _plugin(
+            session,
+            **{
+                "class AcmeWidgetsSource": SLOW.replace("\n        ", "\n")
+                + "\nclass AcmeWidgetsSource"
+            },
+        )
+    else:
+        _plugin(session, SLOW)
+    pids = session.workspace.root / "pids"
+    worker = _start_worker(session)
     assert worker.stdin is not None
-    worker.stdin.write(b'{"ACME_KEY": "fake-key"}\n')
-    worker.stdin.flush()
+    if stuck == "pulling":
+        worker.stdin.write(b'{"ACME_KEY": "fake-key"}\n')
+        worker.stdin.flush()
     assert _wait(lambda: pids.exists() and len(pids.read_text().split()) == 2, 20)
     worker.stdin.close()  # what the system does when the server dies
     worker.wait(10)

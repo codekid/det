@@ -26,6 +26,7 @@ from det.logging import scrub_secrets
 from det.mcp.errors import sanitize_detail
 from det.mcp.pii import mask, mask_policy, suspect, touches_pii
 from det.runtime.coerce import CoerceError
+from det.runtime.naming import NamingCollisionError
 from det.scaffold.onboard import OnboardStepError
 from det.sources.http import HttpError
 from det.validation.pii import UNREVIEWED
@@ -81,7 +82,9 @@ def explain(
 
 
 def _causes(exc: BaseException | None) -> Iterator[BaseException]:
-    while exc is not None:
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:  # an error can be its own cause
+        seen.add(id(exc))
         yield exc
         exc = exc.__cause__
 
@@ -156,8 +159,10 @@ def _det_text(causes: list[BaseException]) -> str | None:
             continue
         text = str(cause)
         others = [c for c in causes[i + 1 :] if not (isinstance(c, DetError) and _raised_by_det(c))]
-        if not any(str(c) in text for c in others if str(c)):
-            return text
+        if any(str(c) in text for c in others if str(c)):
+            continue
+        # DET quotes names from the data in some errors.
+        return None if any(suspect(w.strip("'\"")) for w in re.split(r"[\s(),;]+", text)) else text
     return None
 
 
@@ -212,6 +217,12 @@ def _schema_problem(
         return f"{field} does not fit the type in the schema", {
             "field": field,
             "got": _got(exc.value, exc.path, schema),
+        }
+    if isinstance(exc, NamingCollisionError):
+        column = _name(exc.details.get("column"))
+        return f"more than one field becomes the column {column}", {
+            "field": column,
+            "key": _name(exc.details.get("key")),
         }
     if not isinstance(exc, ValidationError):
         return None

@@ -49,10 +49,10 @@ def lake_ref_uri(ref: LakeRef) -> str:
     """URI PyIceberg FileIO accepts (file://, s3://, gs://)."""
     if ref.is_local:
         # Not as_uri(): PyIceberg takes "%20" literally, so a space in the path would send
-        # the table to a different folder. "#" and "?" would cut the path short, so they
-        # stay encoded.
+        # the table to a different folder. In a URI, "#" and "?" would cut the path short;
+        # a plain path is taken as it is.
         path = ref.to_path().resolve().as_posix()
-        return "file://" + path.replace("#", "%23").replace("?", "%3F")
+        return path if "#" in path or "?" in path else f"file://{path}"
     text = str(ref)
     if text.startswith("gcs://"):
         return "gs://" + text[len("gcs://") :]

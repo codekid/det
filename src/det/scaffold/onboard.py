@@ -17,7 +17,7 @@ from typing import Any, Literal
 from det.errors import DetError, error_code, error_details
 from det.logging import get_logger
 from det.plugins import load_plugins
-from det.runtime.config import PipelineConfig, load_pipeline_config, resolve_path
+from det.runtime.config import PipelineConfig, load_pipeline, resolve_path
 from det.runtime.dbt_runner import DbtNotInstalledError, analytics_exclude, run_dbt
 from det.runtime.ids import dbt_model_slug
 from det.runtime.lease import LeaseHeldError
@@ -44,6 +44,8 @@ class EmptyResponseError(DetError, ValueError):
     """The source returned no records for the requested window."""
 
     code = "empty_response"
+
+
 # init-pipeline's placeholder schema; a drafted contract replaces it.
 STUB_SCHEMA_DESCRIPTION = "Bronze contract stub"
 
@@ -94,15 +96,11 @@ def preview_records(
     with tempfile.TemporaryDirectory(prefix="det-onboard-") as tmp, stop_at_page_cap():
         part = Path(tmp)
         arts = source.extract_to_raw(config=effective, interval=interval, data_dir=part / "data")
-        rows = source.records_from_raw(
-            config=effective, raw_dir=part, manifest={"artifacts": arts}
-        )
+        rows = source.records_from_raw(config=effective, raw_dir=part, manifest={"artifacts": arts})
         return [dict(r.data) for r in rows]
 
 
-def records_from_run(
-    config: PipelineConfig, root: Path, raw_dir: LakePath
-) -> list[dict[str, Any]]:
+def records_from_run(config: PipelineConfig, root: Path, raw_dir: LakePath) -> list[dict[str, Any]]:
     """Parse every row of one landed raw run (the same rows load will coerce)."""
     load_plugins()
     source = get_source(config.source.type, project_root=root)
@@ -232,7 +230,7 @@ def _write_drafted_schema(
 
 
 def run_onboard(
-    pipeline: Path,
+    pipeline: Path | PipelineConfig,
     *,
     project_root: Path,
     settings: DetSettings,
@@ -243,7 +241,8 @@ def run_onboard(
 ) -> OnboardResult:
     """Run extract → schema → load → scaffold-dbt → dbt build for one pipeline.
 
-    *pipeline* may be relative to *project_root*. Every step, dbt included, uses
+    *pipeline* may be relative to *project_root*. Pass a loaded config to use exactly that
+    one throughout: a path is read again by each step. Every step, dbt included, uses
     the lake roots in *settings* (put CLI lake flags there). Writes also go to
     *project_root* (schema, dbt models). The dbt target and analytics database still come from the
     process environment (``DET_DBT_TARGET``, ``DET_ANALYTICS_DUCKDB``, …).
@@ -253,7 +252,8 @@ def run_onboard(
     never fail the run.
     """
     root = project_root
-    pipeline = resolve_path(root, str(pipeline))
+    if not isinstance(pipeline, PipelineConfig):
+        pipeline = resolve_path(root, str(pipeline))
     total = len(ONBOARD_STEPS)
     step = ONBOARD_STEPS[0]
 
@@ -273,7 +273,7 @@ def run_onboard(
         done(f"{extracted.artifacts} artifact(s) → {extracted.raw_dir}")
 
         step = "schema"
-        config = load_pipeline_config(pipeline)
+        config = load_pipeline(pipeline, project_root=root)
         drafted = schema_is_placeholder(config, root)
         if drafted:
             done(_write_drafted_schema(config, root, settings, extracted.raw_dir, pii))
@@ -290,7 +290,7 @@ def run_onboard(
         done(f"{loaded.rows} row(s) → {loaded.partition_dir}")
 
         step = "scaffold-dbt"
-        config = load_pipeline_config(pipeline)
+        config = load_pipeline(pipeline, project_root=root)
         with use_settings(settings):
             pending = scaffold_pending_path(config, root)
             scaffolded = scaffold_dbt(
@@ -326,9 +326,7 @@ def run_onboard(
         raise OnboardStepError(step, str(exc)) from exc
     except Exception as exc:
         raise OnboardStepError(step, f"{type(exc).__name__}: {exc}") from exc
-    return OnboardResult(
-        extract=extracted, load=loaded, schema_drafted=drafted, scaffolded=written
-    )
+    return OnboardResult(extract=extracted, load=loaded, schema_drafted=drafted, scaffolded=written)
 
 
 def dbt_plan(config: PipelineConfig, schema: dict[str, Any], root: Path) -> dict[str, Any]:

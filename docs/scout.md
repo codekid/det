@@ -87,7 +87,11 @@ A run always uses the current plugin code, reports each step as it finishes, and
 everything it started when it is cancelled or the server exits. Only one runs at a time
 (`scout_busy`), because all sessions share the workspace's dbt project. Only `filesystem`
 and `iceberg` destinations are allowed (`scout_destination`), because the others write
-outside the sandbox.
+outside the sandbox. A schema must be in the workspace's `schemas/` (`scout_schema_path`).
+
+A pipeline names its own credential and its own host, and the AI can edit both. So before a
+tool can start a run, the confirmation (#146) must show the secret's name and the host, and
+the approval must cover them.
 
 Secrets come from the user's environment, Keychain, or a secrets file. With the `file`
 backend, `DET_SECRETS_FILE` must be an absolute path: Scout doesn't read a team project's

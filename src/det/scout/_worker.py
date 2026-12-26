@@ -11,6 +11,7 @@ import signal
 import sys
 import threading
 from pathlib import Path
+from queue import SimpleQueue
 from typing import Any
 
 from det._mcp_stdio import reserve_stdout_for_protocol
@@ -32,9 +33,14 @@ from det.validation.jsonschema_validator import load_json_schema
 logger = get_logger(__name__)
 
 
-def _stop_with_server() -> None:
-    """The server holds our stdin open until the run ends, so it closes when the server dies."""
-    os.read(0, 1)
+def _listen(answers: SimpleQueue[bytes]) -> None:
+    """Read the credential, then end this run when stdin closes: the server has died.
+
+    Runs from the start, because loading a plugin can hang.
+    """
+    if line := sys.stdin.buffer.readline():
+        answers.put(line)
+        sys.stdin.buffer.read(1)
     os.killpg(os.getpgrp(), signal.SIGKILL)
 
 
@@ -47,13 +53,19 @@ def _credential_names(config: PipelineConfig, root: Path) -> tuple[str, ...]:
     )
 
 
-def _refuse_other_destinations(config: PipelineConfig) -> None:
-    """Only these two write to the lake, which is in the sandbox."""
-    if config.destination.type not in ("filesystem", "iceberg"):
+def _refuse_other_targets(config: PipelineConfig, root: Path) -> None:
+    """Keep what the run writes in the sandbox and the workspace."""
+    if config.destination.type not in ("filesystem", "iceberg"):  # these write to the lake
         raise DetConfigError(
             f"Scout only loads into its own sandbox, not {config.destination.type}. "
             "Set the pipeline's destination type to filesystem.",
             code="scout_destination",
+        )
+    schemas = (root / "schemas").resolve()
+    if not resolve_path(root, config.schema_path).resolve().is_relative_to(schemas):
+        raise DetConfigError(
+            "The pipeline's schema must be in the workspace's schemas folder.",
+            code="scout_schema_path",
         )
 
 
@@ -76,20 +88,21 @@ def main() -> None:
     root, job = Path.cwd(), json.loads(sys.argv[1])
     log_start = dbt_log_size(root)
     (root / "dbt/target/run_results.json").unlink(missing_ok=True)  # an earlier run's
+    answers: SimpleQueue[bytes] = SimpleQueue()
+    threading.Thread(target=_listen, args=(answers,), daemon=True).start()
     try:
         for name in job["secrets"]:
             hide_value(os.environ[name])
         pipeline = resolve_pipeline_ref(job["pipeline"], project_root=root).path
         config = load_pipeline_config(pipeline)
-        _refuse_other_destinations(config)
+        _refuse_other_targets(config, root)
         send(credential=_credential_names(config, root))
-        credential = json.loads(sys.stdin.readline() or sys.exit("the server is gone"))
-        threading.Thread(target=_stop_with_server, daemon=True).start()
+        credential = json.loads(answers.get())
         for value in credential.values():
             hide_value(value)
         os.environ.update(credential)
         done = run_onboard(
-            pipeline,
+            config,  # the one just checked, even if the file changes meanwhile
             project_root=root,
             settings=DetSettings.from_env(root),
             interval_start=job["interval_start"],
