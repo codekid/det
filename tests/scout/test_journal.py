@@ -584,3 +584,31 @@ def test_config_inside_the_lake_is_refused(
         _change(journal, {"wire_version": 2})
     assert err.value.code == "scout_workspace_in_lake"
     assert _doc(journal) == DOC
+
+
+@pytest.mark.parametrize("title", ["Widgets", "Mine"], ids=["planned_value", "other_value"])
+def test_undoing_part_of_a_change_leaves_the_users_file(
+    journal: Journal, schema: Path, monkeypatch: pytest.MonkeyPatch, title: str
+) -> None:
+    pipeline = journal.session.workspace.root / PIPELINE
+    before = _doc(journal)
+    edited = schema.read_text() + f"title: {title}\n"
+    replace = os.replace
+
+    def user_saves_both(src: Path, dst: Path) -> None:
+        replace(src, dst)
+        if dst == pipeline:
+            pipeline.write_text(pipeline.read_text() + "# mine\n")
+            schema.write_text(edited)  # so Scout never gets to change this one
+
+    with monkeypatch.context() as patch:
+        patch.setattr("det.scout.journal.os.replace", user_saves_both)
+        with pytest.raises(DetConflictError) as err:
+            journal.change("field_keep", "Renamed user", reason="Clearer", files=RENAME)
+    assert err.value.code == "scout_change_incomplete"
+    assert err.value.details == {"files": [PIPELINE]}
+    [entry] = journal.entries()
+    assert [c.file for c in entry.changes] == [PIPELINE]
+    journal.undo()
+    assert _doc(journal) == before and pipeline.read_text().endswith("# mine\n")
+    assert schema.read_text() == edited

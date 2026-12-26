@@ -172,31 +172,28 @@ class Journal:
                     texts[paths[file]] = original, text
             start = fh.seek(0, os.SEEK_END)
             staged = _Staged(texts)
+            entry = {"kind": kind, "summary": summary, "reason": reason, "by": by}
             try:
                 with staged:
                     # Recorded just before the files are swapped in: undo copes with an
                     # entry whose change never landed, but not with an unrecorded change.
-                    entry = self._write(
-                        fh,
-                        entries,
-                        kind=kind,
-                        summary=summary,
-                        reason=reason,
-                        by=by,
-                        changes=tuple(changes),
-                    )
+                    recorded = self._write(fh, entries, **entry, changes=tuple(changes))
                     staged.swap()
             except BaseException as exc:
-                if staged.restored:
-                    fh.truncate(start)
+                fh.truncate(start)
+                if not staged.stuck:
                     raise
+                # Record only what is still in place. Listing the other files would let
+                # undo revert an edit the user made to them, or stop because of it.
+                left = tuple(c for c in changes if paths[c.file] in staged.stuck)
+                self._write(fh, entries, **entry, changes=left)
                 raise DetConflictError(
                     f"Only part of {summary!r} was saved, because a file was edited at the "
                     "same time. Undo it, then try again.",
                     code="scout_change_incomplete",
-                    details={"files": [c.file for c in changes]},
+                    details={"files": [c.file for c in left]},
                 ) from exc
-            return entry
+            return recorded
 
     def undo(self, *, by: By = "user") -> Entry:
         """Revert the latest change not undone yet; repeat to step further back."""
@@ -417,13 +414,13 @@ class _Staged:
     """New texts for several files, written beside them until ``swap`` puts them in place.
 
     *texts* maps a file to the text the edit started from and the new one. If the body
-    fails, swapped files get their old text back. ``restored`` is False when one could not,
-    because it was edited in between.
+    fails, swapped files get their old text back. ``stuck`` lists those that could not,
+    because they were edited in between.
     """
 
     def __init__(self, texts: Mapping[Path, tuple[str, str]]) -> None:
         self.texts = texts
-        self.restored = True
+        self.stuck: list[Path] = []
         self._old: dict[Path, Path] = {}
         self._new: dict[Path, Path] = {}
         self._swapped: list[Path] = []
@@ -460,7 +457,7 @@ class _Staged:
                     continue
             except (OSError, UnicodeDecodeError):
                 pass
-            self.restored = False
+            self.stuck.append(path)
         self._clean_up()
 
     def _write(self, tmps: dict[Path, Path], path: Path, text: str) -> None:
