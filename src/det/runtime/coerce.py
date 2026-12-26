@@ -93,12 +93,14 @@ def coerce_value(value: Any, prop: dict[str, Any], *, field: str) -> Any:
             return None
         if "string" in allowed and value is not None:
             return "" if isinstance(value, str) else value
-        raise CoerceError(f"{field}: empty value is not valid for types {sorted(allowed)}")
+        raise CoerceError(
+            f"{field}: empty value is not valid for types {sorted(allowed)}", value=value
+        )
 
     # Prefer integer before number when both appear (unusual).
     if "integer" in allowed:
         if isinstance(value, bool):
-            raise CoerceError(f"{field}: boolean is not a valid integer")
+            raise CoerceError(f"{field}: boolean is not a valid integer", value=value)
         if isinstance(value, int):
             return value
         if isinstance(value, float) and value.is_integer():
@@ -121,7 +123,7 @@ def coerce_value(value: Any, prop: dict[str, Any], *, field: str) -> Any:
 
     if "number" in allowed:
         if isinstance(value, bool):
-            raise CoerceError(f"{field}: boolean is not a valid number")
+            raise CoerceError(f"{field}: boolean is not a valid number", value=value)
         if isinstance(value, (int, float)):
             return float(value)
         if isinstance(value, str):

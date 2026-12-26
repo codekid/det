@@ -41,7 +41,7 @@ src/det/scout/
   workspace.py     # Scout's own DET project, ~/DET Scout
   project/         # dbt project and macros installed there
   secret_names.py  # which secrets a run may get, and masking them
-  explain.py       # why a run failed, without source data
+  explain.py       # dbt errors, on top of det.runtime.explain
   run.py           # pulls in a separate process with a chosen environment
   yaml_edit.py     # change YAML values, leave other lines alone
   journal.py       # append-only journal of steps and decisions
@@ -99,7 +99,9 @@ backend, `DET_SECRETS_FILE` must be an absolute path: Scout doesn't read a team 
 
 ### Errors
 
-The AI has to fix a failed run without seeing source data (`explain.py`). It gets the step,
+The AI has to fix a failed run without seeing source data (`det.runtime.explain`, shared with
+`det-mcp`). Scout uses this for every source, whatever its tier, because nobody has reviewed
+the tier of a new one. It gets the step,
 the error type, and:
 
 - **plugin errors:** the file, line, and code that failed, and the types of its variables;
@@ -110,7 +112,11 @@ the error type, and:
 
 A message written by a plugin or library can quote a record, so it is passed on only when its
 kind is known to be safe. Field names are passed on unless they look like data, such as an
-email address used as a key. That check is a best guess: `jane_doe` looks like a field name.
+email address used as a key, even if the schema declares them, because Scout drafts the schema
+from the data. That check is a best guess: `jane_doe` looks like a field name.
+
+Run receipts in Scout's project do show declared names as they are, so a status tool (#147)
+must not return a receipt's `error_message`.
 
 The full text is in `run.log`, for a person to read, with secrets masked but source data
 unmasked. No tool returns it, and errors don't mention it. An AI client that can read local

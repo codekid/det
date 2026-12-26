@@ -57,17 +57,18 @@ def check_url(url: str) -> None:
     try:
         parsed = urllib.parse.urlparse(url)
     except Exception as exc:
-        raise HttpError(f"invalid URL {url!r}: {exc}") from exc
+        raise HttpError(f"invalid URL {url!r}: {exc}", code="url_blocked") from exc
 
     scheme = (parsed.scheme or "").lower()
     if scheme not in _ALLOWED_SCHEMES:
         raise HttpError(
-            f"URL scheme {scheme!r} is not allowed; use https (or http for local/CI endpoints)"
+            f"URL scheme {scheme!r} is not allowed; use https (or http for local/CI endpoints)",
+            code="url_blocked",
         )
 
     host = parsed.hostname or ""
     if not host:
-        raise HttpError(f"URL {url!r} has no hostname")
+        raise HttpError(f"URL {url!r} has no hostname", code="url_blocked")
 
     try:
         addr = ipaddress.ip_address(host)
@@ -77,7 +78,8 @@ def check_url(url: str) -> None:
     if addr.is_loopback or addr.is_link_local or addr.is_private or addr.is_reserved:
         raise HttpError(
             f"URL host {host!r} resolves to a non-routable address; "
-            "private/loopback/link-local addresses are blocked"
+            "private/loopback/link-local addresses are blocked",
+            code="url_blocked",
         )
 
 
@@ -115,7 +117,7 @@ def _backoff_seconds(attempt: int, retry_after: str | None) -> float:
         except ValueError:
             try:
                 when = parsedate_to_datetime(text)
-                delay = (when.timestamp() - time.time())
+                delay = when.timestamp() - time.time()
                 return min(BACKOFF_CAP_SECONDS, max(0.0, delay))
             except (TypeError, ValueError, OverflowError):
                 pass
@@ -431,9 +433,7 @@ def _http_get_file_remote(
                 except requests.RequestException as exc:
                     if isinstance(exc, requests.HTTPError):
                         last_exc = exc
-                        rotated = (
-                            None if refreshed else _rotated_headers(exc, refresh_headers)
-                        )
+                        rotated = None if refreshed else _rotated_headers(exc, refresh_headers)
                         if rotated is None:
                             raise
                         refreshed = True
@@ -514,8 +514,6 @@ def _stream_once(
                     )
                     last_logged = downloaded
     if expected is not None and downloaded != expected:
-        raise HttpIntegrityError(
-            f"{url}: Content-Length {expected} != downloaded {downloaded}"
-        )
+        raise HttpIntegrityError(f"{url}: Content-Length {expected} != downloaded {downloaded}")
     logger.info("http download finished", dest=dest.name, bytes=downloaded)
     return downloaded

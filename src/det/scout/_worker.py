@@ -20,11 +20,12 @@ from det.logging import configure_logging, get_logger
 from det.plugins import load_plugins
 from det.runtime.config import load_pipeline_config, resolve_path
 from det.runtime.config.pipeline import PipelineConfig
+from det.runtime.explain import clean
 from det.runtime.pipelines import resolve_pipeline_ref
 from det.runtime.registry import get_source
 from det.runtime.settings import DetSettings
 from det.scaffold.onboard import run_onboard
-from det.scout.explain import clean, dbt_log_size, explain
+from det.scout.explain import dbt_log_size, explain
 from det.scout.secret_names import hide_value
 from det.sources.base import merge_source_config
 from det.sources.http_json import source_credential_names

@@ -397,7 +397,7 @@ def test_diagnose_manifest_error_is_sanitized(tmp_path: Path, monkeypatch):
     evidence = report.get("evidence") or {}
     if "manifest_error" in evidence:
         assert leak not in evidence["manifest_error"]
-        assert "<path>" in evidence["manifest_error"]
+        assert "OSError" in evidence["manifest_error"]
 
 
 def test_unreachable_note_sanitizes_exception_paths():

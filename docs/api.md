@@ -219,6 +219,7 @@ failure still reports it. HTTP 401/403 map to `auth_rejected` and 429 to
 | `schema_violation` | `SchemaValidationError`, `CoerceError` |
 | `lease_held` | `LeaseHeldError` |
 | `http_insecure` | `HttpError` — credential refused over plain http |
+| `url_blocked` | `HttpError` — URL without http(s) or a hostname, or with a private address |
 | `secret_not_set` | `SecretNotSetError` |
 | `missing_extra` | `OnboardStepError` — schema drafting needs the `mcp` extra |
 | `dbt_not_installed` / `dbt_failed` | `OnboardStepError` — the onboarding dbt build step |

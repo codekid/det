@@ -12,9 +12,10 @@ import math
 import os
 import secrets
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any, cast
 
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
@@ -28,6 +29,8 @@ from det.errors import (
 )
 from det.logging import get_logger, scrub_secrets
 from det.runtime.coerce import CoerceError
+from det.runtime.config import PipelineConfig, resolve_path
+from det.runtime.explain import full_errors_allowed, safe_error
 from det.runtime.lake import LakeRef
 from det.runtime.lease import LeaseFencedError, LeaseHeldError, default_lock_owner
 from det.runtime.meta import to_interval_datetime, to_partition_value
@@ -36,6 +39,7 @@ from det.runtime.receipt_types import ReceiptPayload
 from det.runtime.secrets import SecretError, SecretNotSetError
 from det.sources.http import HttpError, HttpIntegrityError
 from det.sources.http_json import PageCapError
+from det.validation.jsonschema_validator import load_json_schema
 
 logger = get_logger(__name__)
 
@@ -47,6 +51,10 @@ STATUS_OK = "ok"
 STATUS_ERROR = "error"
 COMMANDS = frozenset({"extract", "load"})
 STATUSES = frozenset({STATUS_OK, STATUS_ERROR})
+
+
+# (error, its scrubbed message) -> (the text to store, "full" or "safe").
+ErrorText = Callable[[BaseException, str], tuple[str, str]]
 
 
 class ReceiptDraft:
@@ -82,6 +90,7 @@ class ReceiptDraft:
         self.raw_bytes: int | None = None
         self.rows: int | None = None
         self.schema_sha256: str | None = None
+        self.explain: ErrorText | None = None
 
 
 def receipts_enabled(env: Mapping[str, str] | None = None) -> bool:
@@ -155,6 +164,21 @@ def classify_error(exc: BaseException) -> tuple[str, str, str]:
     return "unknown", error_class, message
 
 
+def error_text(config: PipelineConfig, root: Path) -> ErrorText:
+    """What a receipt stores for a failed run of *config* (see ``full_errors_allowed``)."""
+
+    def explain(exc: BaseException, message: str) -> tuple[str, str]:
+        if full_errors_allowed(config, root):
+            return message, "full"
+        try:
+            schema = load_json_schema(resolve_path(root, config.schema_path))
+        except Exception:  # noqa: BLE001 - only helps to explain another error
+            schema = None
+        return safe_error(exc, root, schema=schema)[:ERROR_MESSAGE_MAX], "safe"
+
+    return explain
+
+
 def _scrub_error_message(text: str) -> str:
     return scrub_secrets(text)[:ERROR_MESSAGE_MAX]
 
@@ -216,7 +240,11 @@ def _payload(
         code, error_class, message = classify_error(error)
         body["error_code"] = code
         body["error_class"] = error_class
-        body["error_message"] = message
+        if draft.explain is not None:
+            body["error_message"], body["error_detail"] = draft.explain(error, message)
+        else:
+            body["error_message"] = safe_error(error)[:ERROR_MESSAGE_MAX]
+            body["error_detail"] = "safe"
     return body
 
 
@@ -269,6 +297,7 @@ def record_attempt(
     destination: str | None = None,
     lake_layout: int | None = None,
     env: Mapping[str, str] | None = None,
+    explain: ErrorText | None = None,
 ) -> Iterator[ReceiptDraft]:
     """Capture one extract/load attempt. Open this *outside* ``pipeline_lease``."""
     draft = ReceiptDraft(
@@ -284,6 +313,7 @@ def record_attempt(
         owner=default_lock_owner(env),
         lake_layout=lake_layout,
     )
+    draft.explain = explain
     error: BaseException | None = None
     try:
         yield draft
@@ -525,9 +555,10 @@ def normalize_receipt(raw: Mapping[str, Any]) -> ReceiptPayload | None:
             "schema_sha256": _optional_str(raw.get("schema_sha256")),
             "error_code": _optional_str(raw.get("error_code")),
             "error_class": _optional_str(raw.get("error_class")),
+            # Not a full message: a pipeline's tier can get stricter after this is written.
             "error_message": (
                 _scrub_error_message(str(raw["error_message"]))
-                if raw.get("error_message") is not None
+                if raw.get("error_message") is not None and raw.get("error_detail") == "safe"
                 else None
             ),
         },

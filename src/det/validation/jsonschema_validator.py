@@ -42,8 +42,10 @@ def validate_records(
     """Strict-validate canonical records. Fail the run on any violation."""
     validator = Draft202012Validator(schema)
     errors: list[str] = []
+    first: ValidationError | None = None
     for i, record in enumerate(records):
         for err in sorted(validator.iter_errors(record), key=lambda e: list(e.path)):
+            first = first or err
             errors.append(f"record[{i}] {list(err.path)}: {err.message}")
             if len(errors) >= max_errors:
                 break
@@ -57,7 +59,7 @@ def validate_records(
         raise SchemaValidationError(
             f"JSON Schema validation failed ({len(errors)} error(s)):\n{detail}",
             errors=errors,
-        )
+        ) from first
 
 
 def validate_record(record: dict[str, Any], schema: dict[str, Any]) -> None:

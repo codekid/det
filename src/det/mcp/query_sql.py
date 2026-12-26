@@ -13,6 +13,7 @@ from det.mcp.errors import sanitize_detail
 from det.mcp.inspect import clamp_sample_limit
 from det.mcp.pii import analytics_pii_columns, mask, query_pii_columns
 from det.optional_deps import require_duckdb
+from det.runtime.explain import sql_error
 from det.runtime.lake import relpath as lake_relpath
 from det.runtime.warehouse_paths import analytics_duckdb_path, ops_duckdb_path
 from det.scaffold.pii_columns import column_category
@@ -50,6 +51,7 @@ _TABLE_FUNCTIONS = re.compile(
     r")\s*\(",
     re.IGNORECASE,
 )
+_HIDDEN_ERROR = "[hidden: may quote source data. Use list_runs]"
 _FROM_JOIN = re.compile(
     r"\b(?:from|join)\s+(?:only\s+)?(?P<ident>\"[^\"]+\"|[A-Za-z_][\w]*)"
     r"(?:\s*\.\s*(?:\"[^\"]+\"|[A-Za-z_][\w]*))?",
@@ -139,6 +141,36 @@ def _jsonable(value: Any) -> Any:
     return str(value)
 
 
+def _quoted(name: str, quote: str = '"') -> str:
+    return quote + name.replace(quote, quote * 2) + quote
+
+
+def _copy_ops_tables(con: Any, sql: str) -> None:
+    """Replace the attached ops database with a copy of the tables *sql* names.
+
+    The copy has no error messages, which can quote source data in tables that an older DET
+    built. Masking the result instead would miss aliases and whole-row expressions.
+    """
+    rows = con.execute(
+        "select database_name, table_name, list(column_name) from duckdb_columns() "
+        "where schema_name = 'ops' and not internal group by all"
+    ).fetchall()
+    [(catalog,)] = con.execute(
+        "select database_name from duckdb_databases() where not internal and path is not null"
+    ).fetchall()
+    con.execute("create schema memory.ops")
+    for database, table, columns in rows:
+        if database != catalog or table.lower() not in sql.lower():
+            continue
+        replace = ""
+        if any(c.lower() == "error_message" for c in columns):
+            hidden = f"case when error_message is not null then '{_HIDDEN_ERROR}' end"
+            replace = f" replace ({hidden} as error_message)"
+        source = f"{_quoted(catalog)}.ops.{_quoted(table)}"
+        con.execute(f"create table memory.ops.{_quoted(table)} as select *{replace} from {source}")
+    con.execute(f"detach {_quoted(catalog)}")
+
+
 def query_analytics(
     sql: str,
     *,
@@ -214,8 +246,10 @@ def query_analytics(
 
     wrapped = f"select * from ({body}) as _det_q limit {capped + 1}"
     duckdb = require_duckdb()
-    con = duckdb.connect(str(db_path), read_only=True)
+    con = duckdb.connect() if warehouse == "ops" else duckdb.connect(str(db_path), read_only=True)
     try:
+        if warehouse == "ops":
+            con.execute(f"attach {_quoted(str(db_path), "'")} (read_only)")
         # Lock down the connection before running user SQL.
         # These settings block read_csv/glob/HTTP even if the regex guard above
         # is bypassed (e.g. via a crafted CTE or an unknown table function).
@@ -223,6 +257,8 @@ def query_analytics(
         con.execute("SET enable_external_access = false")
         con.execute("SET disabled_filesystems = 'LocalFileSystem'")
         con.execute("SET lock_configuration = true")
+        if warehouse == "ops":
+            _copy_ops_tables(con, body)
         result = con.execute(wrapped)
         cols = [d[0] for d in result.description]
         fetched = result.fetchall()
@@ -236,7 +272,7 @@ def query_analytics(
             **out,
             "ok": False,
             "error": "query_failed",
-            "detail": sanitize_detail(exc),
+            "detail": sql_error(str(exc), wrapped),
             "rows": [],
         }
     finally:

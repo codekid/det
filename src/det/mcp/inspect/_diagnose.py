@@ -7,7 +7,7 @@ from typing import Any
 
 from det.destinations.models import raw_dataset_dir
 from det.mcp.context import resolve_under_root
-from det.mcp.errors import sanitize_detail
+from det.mcp.errors import safe_error
 
 from ._common import (
     DEFAULT_SAMPLE_LIMIT,
@@ -111,7 +111,8 @@ def diagnose_pipeline(
                         "severity": "error",
                         "code": "schema_invalid",
                         "detail": (
-                            f"validate_sample error on {latest.get('path')}: {sanitize_detail(exc)}"
+                            f"validate_sample error on {latest.get('path')}: "
+                            f"{safe_error(exc, base)}"
                         ),
                     }
                 )
@@ -127,7 +128,7 @@ def diagnose_pipeline(
                         "manifest": _insp.read_raw_manifest(mdir),
                     }
             except Exception as exc:
-                evidence["manifest_error"] = sanitize_detail(exc)
+                evidence["manifest_error"] = safe_error(exc, base)
 
         if only_bronze:
             findings.append(

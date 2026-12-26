@@ -9,7 +9,6 @@ from det.mcp.pii import (
     field_paths,
     mask_policy,
     pii_meta,
-    pii_paths,
     query_pii_columns,
     redact,
     redact_coerce_error,
@@ -20,6 +19,7 @@ from det.runtime.coerce import CoerceError, coerce_record, coerce_value
 from det.runtime.config import ClassificationConfig, DbtStgConfig
 from det.runtime.naming import to_snake_case
 from det.scaffold.pii_columns import column_category, model_pii_columns, relation_columns
+from det.validation.pii import pii_paths
 
 SCHEMA = {
     "type": "object",
