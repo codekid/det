@@ -161,7 +161,7 @@ Recorded in spike #140 (PR #177, `tests/mcp/scout_spike/`).
     "before": {"bronze.naming.style": "snake_case"},
     "after":  {"bronze.naming.style": "identity"},
     "created": {}, "original": "name: github.releases\n...", "result": "9f2c..."}],
- "by": "user", "approval": null, "receipts": [], "undoes": null}
+ "by": "user", "approval": null, "receipts": [], "undoes": null, "replaces": null}
 ```
 
 `changes` has one item per file, so a decision that touches a pipeline and its schema is one
@@ -181,6 +181,9 @@ the sandbox lake), or give a reason why there are none, so counts and timings co
 
 `scout_undo` reverts the last `scout_set` using `before`, and repeating it steps further
 back. It appends an entry whose `undoes` is the reverted `seq`; nothing is ever removed.
+If a change to several files fails part-way and one can't be put back, a second entry lists
+only the files still changed, and its `replaces` is the `seq` of the first. Readers skip
+replaced entries.
 It stops with `scout_undo_conflict` if the value was edited outside Scout in between.
 
 ## Scouting report

@@ -13,7 +13,7 @@ import os
 import shutil
 import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -85,6 +85,7 @@ class Entry:
     approval: str | None = None
     receipts: tuple[str, ...] = ()
     undoes: int | None = None
+    replaces: int | None = None  # an entry that failed part-way; this one says what is left
 
 
 class Journal:
@@ -180,13 +181,17 @@ class Journal:
                     recorded = self._write(fh, entries, **entry, changes=tuple(changes))
                     staged.swap()
             except BaseException as exc:
-                fh.truncate(start)
                 if not staged.stuck:
+                    fh.truncate(start)
                     raise
-                # Record only what is still in place. Listing the other files would let
-                # undo revert an edit the user made to them, or stop because of it.
+                # Replace the entry with one for only what is still in place. Listing the
+                # other files would let undo revert an edit the user made to them, or stop
+                # because of it. The first entry stays: if this write fails, it is the
+                # only record of the change.
                 left = tuple(c for c in changes if paths[c.file] in staged.stuck)
-                self._write(fh, entries, **entry, changes=left)
+                with suppress(OSError):
+                    written = self._parse(self.path.read_bytes())[0]
+                    self._write(fh, written, **entry, changes=left, replaces=written[-1].seq)
                 raise DetConflictError(
                     f"Only part of {summary!r} was saved, because a file was edited at the "
                     "same time. Undo it, then try again.",
@@ -198,7 +203,7 @@ class Journal:
     def undo(self, *, by: By = "user") -> Entry:
         """Revert the latest change not undone yet; repeat to step further back."""
         with self._editing(), self._locked() as (fh, entries):
-            undone = {e.undoes for e in entries}
+            undone = {e.undoes for e in entries} | {e.replaces for e in entries}
             last = next(
                 (
                     e

@@ -506,7 +506,8 @@ def test_a_change_that_cannot_be_taken_back_stays_on_record(
         with pytest.raises(DetConflictError) as err:
             journal.change("field_keep", "Renamed user", reason="Clearer", files=RENAME)
     assert err.value.code == "scout_change_incomplete"
-    assert len(journal.entries()) == 1
+    planned, left = journal.entries()
+    assert left.replaces == planned.seq and len(planned.changes) == 2
     journal.undo()
     assert (_doc(journal), schema.read_text()) == before
     assert pipeline.read_text().endswith("# mine\n")
@@ -607,8 +608,39 @@ def test_undoing_part_of_a_change_leaves_the_users_file(
             journal.change("field_keep", "Renamed user", reason="Clearer", files=RENAME)
     assert err.value.code == "scout_change_incomplete"
     assert err.value.details == {"files": [PIPELINE]}
-    [entry] = journal.entries()
+    entry = journal.entries()[-1]
     assert [c.file for c in entry.changes] == [PIPELINE]
-    journal.undo()
+    assert journal.undo().undoes == entry.seq
+    with pytest.raises(DetNotFoundError):  # the replaced entry is not undone as well
+        journal.undo()
     assert _doc(journal) == before and pipeline.read_text().endswith("# mine\n")
     assert schema.read_text() == edited
+
+
+def test_a_partial_change_stays_on_record_if_the_journal_fails_too(
+    journal: Journal, schema: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pipeline = journal.session.workspace.root / PIPELINE
+    before = _doc(journal), schema.read_text()
+    fsync, writes = os.fsync, []
+
+    def second_entry_fails(fd: int) -> None:
+        if journal.path.exists() and os.path.samestat(os.fstat(fd), journal.path.stat()):
+            writes.append(fd)
+            if len(writes) == 2:
+                raise OSError("disk full")
+        fsync(fd)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("det.scout.journal.os.fsync", second_entry_fails)
+        _failing_replace(
+            patch, schema, lambda: pipeline.write_text(pipeline.read_text() + "# mine\n")
+        )
+        with pytest.raises(DetConflictError) as err:
+            journal.change("field_keep", "Renamed user", reason="Clearer", files=RENAME)
+    assert err.value.code == "scout_change_incomplete" and len(writes) == 2
+    [entry] = journal.entries()
+    assert [c.file for c in entry.changes] == [PIPELINE, SCHEMA]
+    journal.undo()
+    assert (_doc(journal), schema.read_text()) == before
+    assert pipeline.read_text().endswith("# mine\n")
