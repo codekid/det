@@ -112,7 +112,11 @@ the error type, and:
 
 A message written by a plugin or library can quote a record, so it is passed on only when its
 kind is known to be safe. Field names are passed on unless they look like data, such as an
-email address used as a key. That check is a best guess: `jane_doe` looks like a field name.
+email address used as a key, even if the schema declares them, because Scout drafts the schema
+from the data. That check is a best guess: `jane_doe` looks like a field name.
+
+Run receipts in Scout's project do show declared names as they are, so a status tool (#147)
+must not return a receipt's `error_message`.
 
 The full text is in `run.log`, for a person to read, with secrets masked but source data
 unmasked. No tool returns it, and errors don't mention it. An AI client that can read local

@@ -33,7 +33,7 @@ from det.runtime.masking import hide_paths, mask, mask_policy, sanitize_detail, 
 from det.runtime.naming import NamingCollisionError
 from det.sources.http import HttpError
 from det.validation.jsonschema_validator import load_json_schema
-from det.validation.pii import UNREVIEWED, iter_props, pii_paths, unenforced_pii
+from det.validation.pii import PII_KEY, UNREVIEWED, iter_props, pii_paths, unenforced_pii
 
 _DET = Path(det.__file__).resolve().parent
 _HIDDEN = "<hidden>"
@@ -64,23 +64,33 @@ _HTTP_REASONS = {
 
 
 def explain_error(
-    exc: BaseException, root: Path, *, schema: dict[str, Any] | None = None
+    exc: BaseException,
+    root: Path,
+    *,
+    schema: dict[str, Any] | None = None,
+    names_reviewed: bool = True,
 ) -> dict[str, Any]:
-    """``error``, ``code`` and ``details`` for *exc*, raised in the project *root*."""
+    """``error``, ``code`` and ``details`` for *exc*, raised in the project *root*.
+
+    Without *names_reviewed*, a field name that looks like data is hidden even if *schema*
+    declares it, because the schema may be drafted from that data.
+    """
     try:
-        return _explain(exc, root, schema or {})
+        return _explain(exc, root, schema or {}, names_reviewed)
     except Exception:  # noqa: BLE001 - explaining an error must not raise another
         kind = type(exc).__name__
         return {"error": kind, "code": None, "details": {"type": kind}}
 
 
-def _explain(exc: BaseException, root: Path, schema: dict[str, Any]) -> dict[str, Any]:
+def _explain(
+    exc: BaseException, root: Path, schema: dict[str, Any], names_reviewed: bool
+) -> dict[str, Any]:
     causes = list(_causes(exc))
     code = error_code(exc)
     details: dict[str, Any] = {}
     reason = None
     for cause in causes:
-        if found := _schema_problem(cause, schema):
+        if found := _schema_problem(cause, schema, names_reviewed):
             reason, details = found
             break
     else:
@@ -149,7 +159,7 @@ def full_errors_allowed(config: PipelineConfig, root: Path) -> bool:
         return False
     try:
         schema = load_json_schema(resolve_path(root, config.schema_path))
-        return not pii_paths(schema) and not unenforced_pii(schema)
+        return PII_KEY not in schema and not pii_paths(schema) and not unenforced_pii(schema)
     except Exception:  # noqa: BLE001 - unreadable schema: assume it tags something
         return False
 
@@ -361,9 +371,9 @@ def _got(value: Any, path: Any, schema: dict[str, Any]) -> str:
 
 
 def _schema_problem(
-    exc: BaseException, schema: dict[str, Any]
+    exc: BaseException, schema: dict[str, Any], names_reviewed: bool
 ) -> tuple[str, dict[str, Any]] | None:
-    declared = {name for path, _ in iter_props(schema) for name in path}
+    declared = {n for path, _ in iter_props(schema) for n in path} if names_reviewed else set()
     if isinstance(exc, CoerceError):
         field = _field(exc.path, declared)
         return f"{field} does not fit the type in the schema", {

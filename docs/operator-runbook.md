@@ -47,8 +47,8 @@ Error messages can quote any field without saying which, so they are stricter. O
 why the run failed instead: the plugin line and the types of its variables, or the schema field
 and the value's shape. The full error is only in that run's own output (terminal, Airflow log).
 Receipts written before this keep their full message on the lake: `list_runs` hides it unless
-the pipeline is `public` and untagged now, and `det runs-materialize` leaves it out of the ops
-tables. Rebuild ops tables that already contain it. `query_analytics` runs ops queries on a copy
+the pipeline is `public` and untagged now. `det runs-materialize` never puts full messages in
+the ops tables, for any tier. Rebuild ops tables that already contain them. `query_analytics` runs ops queries on a copy
 with the text of `error_message` hidden. It can't recognise that text under another name, so
 don't rename or aggregate `error_message` in your own ops models.
 

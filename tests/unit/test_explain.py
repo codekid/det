@@ -38,6 +38,8 @@ def test_declared_fields_are_named_and_others_may_be_hidden(tmp_path: Path) -> N
     exc = _raised(coerce_record, {"population_2020": "x"}, schema)
     assert safe_error(exc, tmp_path, schema=schema).startswith("population_2020 does not fit")
     assert safe_error(exc, tmp_path).startswith("<hidden> does not fit")
+    drafted = explain_error(exc, tmp_path, schema=schema, names_reviewed=False)
+    assert drafted["error"].startswith("<hidden>") and "2020" not in str(drafted)
 
 
 @pytest.mark.parametrize(

@@ -19,7 +19,7 @@ def explain(
     exc: Exception, root: Path, *, schema: dict[str, Any] | None = None, dbt_log_start: int = 0
 ) -> dict[str, Any]:
     """``error``, ``code`` and ``details`` for *exc*, raised by a run in the project *root*."""
-    found = explain_error(exc, root, schema=schema)
+    found = explain_error(exc, root, schema=schema, names_reviewed=False)
     details = found["details"]
     if isinstance(exc, OnboardStepError):
         details["step"] = exc.step

@@ -271,7 +271,7 @@ class RestApiSource:
             payload = json.loads(path.read_text(encoding="utf-8"))
             rows = dig(payload, record_path) if record_path else payload
             if not isinstance(rows, list):
-                raise RestConfigError(f"No record list at {record_path or '$'!r} in {path}")
+                raise ValueError(f"No record list at {record_path or '$'!r} in {path}")
             for row in rows:
                 if isinstance(row, dict):
                     yield SourceRow(data=dict(row), filename=Path(art["path"]).name)

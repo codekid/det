@@ -11,6 +11,7 @@ import duckdb
 import pytest
 
 from det.mcp.server import create_server
+from det.runtime.receipts import normalize_receipt
 from det.runtime.runner import PipelineRunner
 from det.runtime.settings import DetSettings
 from det.runtime.warehouse_paths import analytics_duckdb_path, ops_duckdb_path
@@ -138,6 +139,23 @@ def test_a_public_pipeline_with_a_tagged_field_does_not(project: Path) -> None:
     schema.write_text(SCHEMA.replace("integer", "integer, x-det-pii: {category: direct}"))
     _run(project, "schema")
     assert "[redacted:direct]" in _failed(project)["error_message"]
+
+
+def test_a_tag_on_the_whole_record_counts(project: Path) -> None:
+    _tier(project, "public")
+    schema = project / "schemas/acme/widgets/widgets.schema.yaml"
+    schema.write_text(SCHEMA + "x-det-pii: {category: direct}\n")
+    _run(project, "load")
+    assert _failed(project)["error_detail"] == "safe"
+
+
+@pytest.mark.parametrize(("tier", "kept"), [("public", False), (None, True)])
+def test_ops_tables_only_get_safe_messages(project: Path, tier: str | None, kept: bool) -> None:
+    _tier(project, tier)
+    _run(project, "load")
+    row = normalize_receipt(_failed(project))
+    assert row is not None and bool(row.get("error_message")) is kept
+    assert "Jane" not in str(row)
 
 
 def test_a_stricter_tier_hides_older_full_errors(project: Path) -> None:

@@ -555,10 +555,10 @@ def normalize_receipt(raw: Mapping[str, Any]) -> ReceiptPayload | None:
             "schema_sha256": _optional_str(raw.get("schema_sha256")),
             "error_code": _optional_str(raw.get("error_code")),
             "error_class": _optional_str(raw.get("error_class")),
-            # Older receipts kept every message in full, whatever the pipeline's tier.
+            # Not a full message: a pipeline's tier can get stricter after this is written.
             "error_message": (
                 _scrub_error_message(str(raw["error_message"]))
-                if raw.get("error_message") is not None and raw.get("error_detail")
+                if raw.get("error_message") is not None and raw.get("error_detail") == "safe"
                 else None
             ),
         },

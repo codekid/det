@@ -50,7 +50,7 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   `classification.tier: public` with no `x-det-pii` tags, a receipt's `error_message` now
   says where and why the run failed instead of repeating the error (new optional key
   `error_detail`: `full` or `safe`). `list_runs` hides older full messages,
-  `runs-materialize` drops them, and unhandled tool errors and failed queries are explained
+  `runs-materialize` leaves every full message out of the ops tables, and unhandled tool errors and failed queries are explained
   without values. See [docs/operator-runbook.md](docs/operator-runbook.md).
 
 - `RestApiSource` setup mistakes raise `RestConfigError` (a `DetConfigError` and still a
