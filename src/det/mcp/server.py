@@ -25,8 +25,29 @@ def create_server():
     return mcp
 
 
+def _with_safe_errors(FastMCP):  # noqa: N803
+    """FastMCP, but a tool's unhandled error can't quote source data to the agent."""
+    from mcp.server.fastmcp.exceptions import ToolError  # noqa: PLC0415
+
+    from det.mcp.context import project_root  # noqa: PLC0415
+    from det.runtime.explain import reached_det, safe_error  # noqa: PLC0415
+
+    class SafeMCP(FastMCP):
+        async def call_tool(self, name, arguments):
+            try:
+                return await super().call_tool(name, arguments)
+            except ToolError as exc:
+                # No cause: unknown tool. The rest: the agent's own arguments were invalid.
+                if exc.__cause__ is None or not reached_det(exc.__cause__):
+                    raise
+                text = safe_error(exc.__cause__, project_root())
+                raise ToolError(f"Error executing tool {name}: {text}") from None
+
+    return SafeMCP
+
+
 def _build(FastMCP):  # noqa: N803
-    mcp = FastMCP(
+    mcp = _with_safe_errors(FastMCP)(
         "det",
         log_level="WARNING",
         instructions=(

@@ -41,7 +41,7 @@ src/det/scout/
   workspace.py     # Scout's own DET project, ~/DET Scout
   project/         # dbt project and macros installed there
   secret_names.py  # which secrets a run may get, and masking them
-  explain.py       # why a run failed, without source data
+  explain.py       # dbt errors, on top of det.runtime.explain
   run.py           # pulls in a separate process with a chosen environment
   yaml_edit.py     # change YAML values, leave other lines alone
   journal.py       # append-only journal of steps and decisions
@@ -99,7 +99,9 @@ backend, `DET_SECRETS_FILE` must be an absolute path: Scout doesn't read a team 
 
 ### Errors
 
-The AI has to fix a failed run without seeing source data (`explain.py`). It gets the step,
+The AI has to fix a failed run without seeing source data (`det.runtime.explain`, shared with
+`det-mcp`). Scout uses this for every source, whatever its tier, because nobody has reviewed
+the tier of a new one. It gets the step,
 the error type, and:
 
 - **plugin errors:** the file, line, and code that failed, and the types of its variables;

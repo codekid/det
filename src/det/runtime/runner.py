@@ -47,7 +47,7 @@ from det.runtime.meta import (
     partition_value_variants,
     resolve_interval,
 )
-from det.runtime.receipts import record_attempt, sum_artifact_bytes
+from det.runtime.receipts import error_text, record_attempt, sum_artifact_bytes
 from det.runtime.registry import get_ingestion, get_source
 from det.runtime.settings import DetSettings, use_settings
 from det.sources.base import Interval, merge_source_config
@@ -229,6 +229,7 @@ class PipelineRunner:
             wire_version=config.wire_version,
             destination=config.destination.type,
             lake_layout=roots.layout,
+            explain=error_text(config, self.project_root),
         ) as receipt:
             committed = next(
                 (
@@ -391,6 +392,7 @@ class PipelineRunner:
             wire_version=config.wire_version,
             destination=config.destination.type,
             lake_layout=roots.layout,
+            explain=error_text(config, self.project_root),
         ) as receipt:
             with pipeline_lease(
                 lake,
@@ -545,9 +547,7 @@ class PipelineRunner:
             )
         ]
         if extract_run_datetime:
-            targets = _raw_run_variants(
-                dataset, interval_start, interval_end, extract_run_datetime
-            )
+            targets = _raw_run_variants(dataset, interval_start, interval_end, extract_run_datetime)
             for target in targets:
                 if is_committed_raw_dir(target):
                     return target

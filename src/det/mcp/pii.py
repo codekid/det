@@ -14,31 +14,36 @@ values, but any matching an email / phone / card / IPv4 pattern is
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
 from det.runtime.coerce import CoerceError
-from det.runtime.config import ClassificationConfig, load_pipeline_config, resolve_path
+from det.runtime.config import load_pipeline_config, resolve_path
 from det.runtime.ids import dbt_model_slug, parse_canonical_id
+from det.runtime.masking import (
+    _SOFT,
+    _has_tagged_below,
+    _is_meta,
+    _json_container,
+    _tagged,
+    mask,
+    mask_policy,
+    suspect,
+    touches_pii,
+)
 from det.runtime.pipelines import discover_pipeline_files
-from det.scaffold.pii_columns import META_COLUMNS, model_pii_columns
+from det.scaffold.pii_columns import model_pii_columns
 from det.validation.jsonschema_validator import load_json_schema
 from det.validation.pii import (
     RESTRICTED,
-    SHAPE_ONLY,
     SUSPECTED,
     UNREVIEWED,
     FieldPath,
     iter_props,
-    pii_paths,
     rank,
-    value_pattern,
 )
 
-# Table-wide categories that still look at each value (vs a field tag: mask outright).
-_SOFT = SHAPE_ONLY | {SUSPECTED}
 MAP_KEY = "\x00map"  # field_paths marker: any key under the map path is declared
 
 # jsonschema validators whose messages name keys, never instance values. Keys are
@@ -52,24 +57,6 @@ _KEY_ONLY_VALIDATORS = frozenset(
         "propertyNames",
     }
 )
-_SHAPE_MAX = 32
-
-
-def mask_policy(
-    schema: dict[str, Any], classification: ClassificationConfig | None
-) -> dict[FieldPath, str]:
-    """Tagged paths, plus a ``()`` (whole record) category from the pipeline tier.
-
-    ``confidential`` adds none: declared untagged values are shown, undeclared ones
-    shaped (via ``field_paths``).
-    """
-    paths = pii_paths(schema)
-    tier = classification.tier if classification else None
-    if tier == "confidential":
-        return paths
-    if tier in ("public", "internal"):
-        return {(): SUSPECTED, **paths}
-    return {(): RESTRICTED if tier == "restricted" else UNREVIEWED, **paths}
 
 
 def field_paths(schema: dict[str, Any]) -> dict[FieldPath, bool]:
@@ -106,70 +93,6 @@ def _declared(known: dict[FieldPath, bool], path: FieldPath) -> bool | None:
     if path and (*path[:-1], MAP_KEY) in known:
         return known[(*path[:-1], MAP_KEY)]
     return None
-
-
-def _is_meta(path: FieldPath) -> bool:
-    return len(path) == 1 and path[0] in META_COLUMNS
-
-
-def _tagged(paths: dict[FieldPath, str], path: FieldPath, *, meta: bool = False) -> str | None:
-    """Category if *path* is tagged or sits under a tagged path.
-
-    DET meta stays visible only when *meta* (DET-written bronze rows): raw source rows
-    may carry their own ``__filename`` etc.
-    """
-    for i in range(len(path), 0, -1):
-        cat = paths.get(path[:i])
-        if cat:
-            return cat
-    if meta and path and _is_meta(path[:1]):
-        return None
-    return paths.get(())
-
-
-def _has_tagged_below(paths: dict[FieldPath, str], path: FieldPath) -> bool:
-    n = len(path)
-    return any(len(p) > n and p[:n] == path for p in paths)
-
-
-def _pattern(text: str) -> str:
-    pattern = re.sub(r"\d", "9", re.sub(r"[^\W\d_]", "a", text))
-    if len(pattern) > _SHAPE_MAX:
-        pattern = pattern[:_SHAPE_MAX] + f"…(len={len(text)})"
-    return pattern
-
-
-def shape(value: Any) -> str:
-    if isinstance(value, bool):
-        return "[shape:bool]"
-    return f"[shape:{_pattern(str(value))}]"
-
-
-def suspect(value: Any) -> bool:
-    """Whether *value* (or anything inside it, incl. JSON text) matches a PII pattern."""
-    if isinstance(value, dict):
-        return any(suspect(v) for v in value.values())
-    if isinstance(value, list):
-        return any(suspect(v) for v in value)
-    if isinstance(value, str) and (parsed := _json_container(value)) is not None:
-        return suspect(parsed)
-    return value_pattern(value) is not None
-
-
-def mask(value: Any, category: str) -> Any:
-    if value is None:
-        return None
-    if category == SUSPECTED:
-        return f"[redacted:{SUSPECTED}]" if suspect(value) else value
-    return shape(value) if category in SHAPE_ONLY else f"[redacted:{category}]"
-
-
-def _json_container(value: str) -> Any:
-    try:
-        parsed = json.loads(value)
-    except ValueError:
-        return None
-    return parsed if isinstance(parsed, (dict, list)) else None
 
 
 def redact(
@@ -245,16 +168,6 @@ def redact_rows(
     if not paths and kw.get("known") is None:
         return rows
     return [{**r, "data": redact(r.get("data"), paths, **kw)} if "data" in r else r for r in rows]
-
-
-def touches_pii(paths: dict[FieldPath, str], path: Iterable[Any]) -> str | None:
-    """Category if an error at *path* could quote a tagged value (at, under, or above it)."""
-    parts = tuple(str(p) for p in path if not isinstance(p, int))
-    cat = _tagged(paths, parts) if parts else paths.get(())
-    if cat and cat not in _SOFT:
-        return cat
-    # A tagged child beats a table-wide category (the pattern scan would miss names).
-    return "pii" if _has_tagged_below(paths, parts) else cat
 
 
 def redact_schema_error(

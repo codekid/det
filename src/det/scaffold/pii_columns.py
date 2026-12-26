@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from det.runtime.config.dbt import DbtStgConfig
+from det.runtime.masking import META_COLUMNS
 from det.scaffold.adapt_scope import FlatAdapt, compile_relation_adapt, flat_adapt_from_root_stg
 from det.scaffold.dbt_sql import _parent_flat_adapt
 from det.scaffold.flatten import iter_relation_paths, path_parts_to_column
@@ -17,16 +18,6 @@ from det.validation.pii import FieldPath, data_subject_fields, pii_paths, rank
 ALL_COLUMNS = "*"
 # Exact maps only: the column is known untagged (beats ``*`` / ``name__*`` patterns).
 UNTAGGED = ""
-META_COLUMNS = frozenset(
-    {
-        "__row_hash",
-        "__filename",
-        "__extract_run_datetime",
-        "__bronze_loaded_at",
-        "__interval_start_datetime",
-        "__interval_end_datetime",
-    }
-)
 # DET-written analytics columns (bronze meta + scaffolded silver audit columns);
 # any other ``__*`` column (e.g. hand-written gold) follows the table policy.
 TRUSTED_COLUMNS = META_COLUMNS | {"__silver_updated_at", "__silver_processed_at"}

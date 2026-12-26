@@ -5,13 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from det.errors import error_code
 from det.mcp import _helpers as h
-from det.mcp.errors import sanitize_detail
+from det.mcp.errors import safe_error
 from det.mcp.generate import schema_to_yaml
 from det.mcp.onboarding import onboarding_status
 from det.runtime.approval import onboard_write_argv
 from det.runtime.config import resolve_path
+from det.runtime.explain import explain_error
 from det.runtime.meta import resolve_interval
 from det.scaffold.onboard import (
     PII_MODES,
@@ -78,8 +78,8 @@ def onboard_dry_run(
             return {
                 **out,
                 "error": "preview_failed",
-                "code": error_code(exc),
-                "detail": sanitize_detail(exc),
+                "code": explain_error(exc, base)["code"],
+                "detail": safe_error(exc, base),
             }
         schema = draft.schema
         out["schema"] = {

@@ -17,7 +17,7 @@ from det.destinations.models import (
     postgres_dsn,
 )
 from det.ingestion.iceberg_catalog_factory import lake_ref_uri
-from det.mcp.errors import sanitize_detail
+from det.mcp.errors import safe_error, sanitize_detail
 from det.mcp.pii import (
     field_paths,
     mask_policy,
@@ -857,7 +857,7 @@ def _sample_bronze_iceberg(
         return {
             **base_out,
             "rows": [],
-            "errors": [{"message": sanitize_detail(exc)}],
+            "errors": [{"message": safe_error(exc)}],
             "truncated": False,
             "note": bound_note,
         }
@@ -882,7 +882,7 @@ def _sample_bronze_iceberg(
                 return {
                     **base_out,
                     "rows": [],
-                    "errors": [{"message": sanitize_detail(exc)}],
+                    "errors": [{"message": safe_error(exc)}],
                     "truncated": False,
                     "note": note,
                 }

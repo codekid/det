@@ -20,6 +20,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
+from det.errors import DetConfigError
 from det.logging import get_logger
 from det.optional_deps import require_dlt_rest
 from det.runtime.lake import LakeRef
@@ -40,6 +41,7 @@ __all__ = [
     "PAGINATOR_TYPES",
     "REST_KNOBS",
     "RestApiSource",
+    "RestConfigError",
     "build_paginator",
     "rest_request",
 ]
@@ -72,6 +74,10 @@ _FORBIDDEN_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization"
 _DEFAULT_MAX_PAGES = 100
 
 
+class RestConfigError(DetConfigError, ValueError):
+    """A ``source.overrides`` value is missing or wrong. The text never quotes a response."""
+
+
 def build_paginator(spec: Any) -> Any:
     """dlt paginator from a YAML spec, or None to let dlt auto-detect (``auto``)."""
     if spec is None or spec == "auto":
@@ -82,17 +88,17 @@ def build_paginator(spec: Any) -> Any:
         kind = str(spec["type"])
         kwargs = {str(k): v for k, v in spec.items() if k != "type"}
     else:
-        raise ValueError(f"paginator must be a type name or {{type: …}}, got {spec!r}")
+        raise RestConfigError(f"paginator must be a type name or {{type: …}}, got {spec!r}")
     cls_name = PAGINATOR_TYPES.get(kind)
     if cls_name is None:
-        raise ValueError(
+        raise RestConfigError(
             f"unknown paginator type {kind!r}; expected one of {sorted(PAGINATOR_TYPES)}"
         )
     _client, _auth, paginators = require_dlt_rest()
     try:
         return getattr(paginators, cls_name)(**kwargs)
     except TypeError as exc:
-        raise ValueError(f"paginator {kind!r}: {exc}") from exc
+        raise RestConfigError(f"paginator {kind!r}: {exc}") from None
 
 
 def _https_bearer(rest_auth: Any, token: str) -> Any:
@@ -113,12 +119,12 @@ def _https_bearer(rest_auth: Any, token: str) -> Any:
 
 def _format_path(path: str, path_params: Mapping[str, Any]) -> str:
     if not path.startswith("/"):
-        raise ValueError(f"path must start with '/', got {path!r}")
+        raise RestConfigError(f"path must start with '/', got {path!r}")
     quoted = {str(k): urllib.parse.quote(str(v), safe="") for k, v in path_params.items()}
     try:
         return path.format_map(quoted)
     except (KeyError, IndexError) as exc:
-        raise ValueError(f"path {path!r} needs path_params[{exc.args[0]!r}]") from exc
+        raise RestConfigError(f"path {path!r} needs path_params[{exc.args[0]!r}]") from None
 
 
 def _interval_value(value: str, fmt: str) -> str:
@@ -126,7 +132,7 @@ def _interval_value(value: str, fmt: str) -> str:
         return value[:10]
     if fmt == "iso":
         return value
-    raise ValueError(f"interval_params.format must be iso or date, got {fmt!r}")
+    raise RestConfigError(f"interval_params.format must be iso or date, got {fmt!r}")
 
 
 def rest_request(
@@ -135,10 +141,10 @@ def rest_request(
     """``(base_url, path, params, headers)`` for one run, validated."""
     base_url = str(config.get("base_url") or "").rstrip("/")
     if not base_url:
-        raise ValueError("rest source requires source.overrides.base_url")
+        raise RestConfigError("rest source requires source.overrides.base_url")
     raw_path = config.get("path")
     if not isinstance(raw_path, str) or not raw_path:
-        raise ValueError("rest source requires source.overrides.path")
+        raise RestConfigError("rest source requires source.overrides.path")
     path = _format_path(raw_path, config.get("path_params") or {})
     params: dict[str, Any] = dict(config.get("params") or {})
     window = config.get("interval_params")
@@ -150,7 +156,7 @@ def rest_request(
     headers = {"Accept": "application/json"}
     for key, value in (config.get("headers") or {}).items():
         if str(key).lower() in _FORBIDDEN_HEADERS:
-            raise ValueError(f"header {key!r} carries a credential; set auth_env instead")
+            raise RestConfigError(f"header {key!r} carries a credential; set auth_env instead")
         headers[str(key)] = str(value)
     return base_url, path, params, headers
 
@@ -265,7 +271,7 @@ class RestApiSource:
             payload = json.loads(path.read_text(encoding="utf-8"))
             rows = dig(payload, record_path) if record_path else payload
             if not isinstance(rows, list):
-                raise ValueError(f"No record list at {record_path or '$'!r} in {path}")
+                raise RestConfigError(f"No record list at {record_path or '$'!r} in {path}")
             for row in rows:
                 if isinstance(row, dict):
                     yield SourceRow(data=dict(row), filename=Path(art["path"]).name)

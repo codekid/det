@@ -32,3 +32,5 @@ class ReceiptPayload(TypedDict):
     error_code: NotRequired[str | None]
     error_class: NotRequired[str | None]
     error_message: NotRequired[str | None]
+    # "full" or "safe" (no source data). Missing in older receipts, which are all full.
+    error_detail: NotRequired[str]

@@ -18,7 +18,9 @@ from det.mcp.query_sql import query_analytics as run_query
 from det.runtime.approval import ApprovalError, describe_approval_record, list_approval_records
 from det.runtime.check import findings_payload
 from det.runtime.config import load_pipeline_config
+from det.runtime.explain import full_errors_allowed
 from det.runtime.lake import open_lake, pick_lake_spec
+from det.runtime.masking import redact_patterns
 from det.runtime.pipelines import resolve_pipeline_ref
 from det.runtime.receipts import list_receipts, summarize_receipts
 from det.runtime.secrets import secret_status as _secret_status
@@ -41,6 +43,8 @@ _RECEIPT_NOTE = (
     "meta/manifest.json is the authority for landed partitions."
 )
 
+_HIDDEN_ERROR = "[hidden: may quote source data. See error_code and error_class, or run it again]"
+
 
 def _runs_lake(pipeline: str | None, root: Path):
     if pipeline:
@@ -52,6 +56,15 @@ def _runs_lake(pipeline: str | None, root: Path):
     spec = pick_lake_spec(destination_path=None)
     lake = open_lake(spec, root)
     return lake, None, sanitize_lake_uri(str(lake))
+
+
+def _shows_full_errors(pipeline: str, root: Path) -> bool:
+    """By the tier the pipeline has now, which may be stricter than when it ran."""
+    try:
+        config = load_pipeline_config(resolve_pipeline_ref(pipeline, project_root=root).path)
+    except Exception:  # noqa: BLE001 - a removed or broken pipeline has no known tier
+        return False
+    return full_errors_allowed(config, root)
 
 
 def _public_receipt(row: dict[str, Any], *, root: Path) -> dict[str, Any]:
@@ -104,6 +117,15 @@ def list_runs(
         limit=capped,
     )
     public = [_public_receipt(row, root=base) for row in rows]
+    allowed: dict[str, bool] = {}
+    for row in public:
+        name = str(row.get("pipeline"))
+        if row.get("error_message") and row.get("error_detail") != "safe":
+            if name not in allowed:
+                allowed[name] = _shows_full_errors(name, base)
+            row["error_message"] = (
+                redact_patterns(row["error_message"]) if allowed[name] else _HIDDEN_ERROR
+            )
     return {
         "pipeline": pipe_id,
         "lake": lake_display,
