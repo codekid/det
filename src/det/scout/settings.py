@@ -6,6 +6,7 @@ import re
 import string
 from collections.abc import Mapping
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -30,6 +31,7 @@ _CREDENTIAL = re.compile(
 _KEY_WORDS = {"token", "auth", "jwt", "sig", "signature"}
 # page_token and the like mark a place in the answer.
 _PAGE_WORDS = {"page", "paging", "pagination", "next", "continuation", "cursor", "sync", "start"}
+_HEADER_NAME = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+")
 _WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 # A key for some APIs, and a plain id for others: its length tells.
 _APP_ID = re.compile(r"^app[-_]?id$", re.IGNORECASE)
@@ -176,6 +178,13 @@ def to_config(settings: Settings) -> dict[str, Any]:
                     "takes its key another way, Scout can't use it yet.",
                     code="scout_key_in_settings",
                 )
+    for key, value in (given.get("headers") or {}).items():
+        if not _HEADER_NAME.fullmatch(key) or value != value.strip() or not _plain(value):
+            raise DetConfigError(
+                f"The header {key!r} can't be sent. A name needs letters, digits or dashes, and a "
+                "value needs plain characters on one line.",
+                code="scout_header",
+            )
     if name := given.get("key_name"):
         # Doesn't repeat the value: it could be a real key.
         if not looks_like_secret_name(name) or "_" not in name or name != name.strip():
@@ -203,6 +212,10 @@ def to_config(settings: Settings) -> dict[str, Any]:
             k: str(v).lower() if isinstance(v, bool) else v for k, v in given["query"].items()
         }
     return {_SAVED_AS[name]: value for name, value in given.items()}
+
+
+def _plain(text: str) -> bool:
+    return text.isascii() and text.isprintable()
 
 
 def _holds_key(name: str, value: str, *, header: bool) -> bool:
@@ -289,6 +302,12 @@ def _website(url: str) -> str:
     url = url.strip()
     _refuse_spaces("website", url)
     url_host(url)  # refuses an address that could mislead
+    try:
+        _ = urlsplit(url).port
+    except ValueError as exc:
+        raise DetConfigError(
+            "The number after the : in website must be 65535 or less.", code="scout_website"
+        ) from exc
     if "?" in url or "#" in url:
         raise DetConfigError(
             "website can't hold a ? or #. Put what comes after the ? in query.",

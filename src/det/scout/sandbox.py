@@ -64,6 +64,13 @@ def refuse_links(session: Session) -> None:
 
 def _refuse(path: Path) -> NoReturn:
     target = os.path.realpath(path)
+    if path.name.startswith(".#"):  # how Emacs marks a file with unsaved changes
+        raise DetConfigError(
+            f"{path.name.removeprefix('.#')} has unsaved changes in an editor. Save or close it "
+            "there, then try again.",
+            code="scout_target_not_sandbox",
+            details={"path": str(path)},
+        )
     raise DetConfigError(
         f"{path} is a link, or is inside one, and leads to {target}, so Scout can't be "
         "sure what it reads and writes. Replace the link with a real folder or file, then try "

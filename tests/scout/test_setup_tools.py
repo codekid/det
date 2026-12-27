@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -62,6 +63,10 @@ class Scout:
         return self.error(
             "scout_set", source=SOURCE, settings=settings, reason="docs", decided_by="scout"
         )
+
+    def undo(self) -> dict[str, Any]:
+        last = self.ok("scout_status", source=SOURCE)["can_undo"]
+        return self.ok("scout_undo", source=SOURCE, step=last["step"])
 
     def config(self) -> str:
         return (self.root / CONFIG).read_text()
@@ -132,9 +137,9 @@ def test_every_setting_is_saved_and_taken_back_exactly(started: Scout) -> None:
         texts.append(started.config())
     while len(texts) > 1:
         assert started.config() == texts.pop()
-        assert started.ok("scout_undo", source=SOURCE)["message"].startswith("Undid: Set ")
+        assert started.undo()["message"].startswith("Undid: Set ")
     assert started.config() == texts[0]
-    assert "nothing to undo" in started.error("scout_undo", source=SOURCE)
+    assert "nothing to undo" in started.error("scout_undo", source=SOURCE, step=2)
 
 
 def test_starting_again_keeps_the_work(started: Scout) -> None:
@@ -151,8 +156,8 @@ def test_starting_again_keeps_the_work(started: Scout) -> None:
 def test_saving_the_same_value_leaves_nothing_to_undo(started: Scout) -> None:
     started.set(max_pages=5)
     assert started.set(max_pages=5)["message"].startswith("Nothing changed")
-    started.ok("scout_undo", source=SOURCE)
-    assert "nothing to undo" in started.error("scout_undo", source=SOURCE)
+    started.undo()
+    assert "nothing to undo" in started.error("scout_undo", source=SOURCE, step=2)
 
 
 @pytest.mark.parametrize(
@@ -175,6 +180,10 @@ def test_saving_the_same_value_leaves_nothing_to_undo(started: Scout) -> None:
         ({"website": "https://api.acme.com/{team}"}, "in path"),
         ({"path": "/v1/{id:int}"}, "matching braces"),
         ({"path": "/v1/{id!r}"}, "matching braces"),
+        ({"website": "https://api.acme.com:99999"}, "65535 or less"),
+        ({"headers": {"": "2"}}, "can't be sent"),
+        ({"headers": {"X-Version": "2\r\nX-Injected: 1"}}, "can't be sent"),
+        ({"headers": {"X-Version": " 2"}}, "can't be sent"),
         ({"path_values": {"id": " "}}, "can't be empty"),
         ({"website": "https://api.acme\n.com"}, "spaces or line breaks"),
         ({"path": "/v1/my orders"}, "spaces or line breaks"),
@@ -232,7 +241,7 @@ def test_a_bad_name_is_refused_everywhere(scout: Scout, source: str) -> None:
 
 
 def test_a_source_must_be_started_first(scout: Scout) -> None:
-    assert "scout_start first" in scout.error("scout_undo", source=SOURCE)
+    assert "scout_start first" in scout.error("scout_undo", source=SOURCE, step=2)
     assert "scout_start first" in scout.refused(max_pages=2)
     assert not scout.root.exists()
 
@@ -250,7 +259,7 @@ def test_the_tools_never_run_plugin_code(started: Scout) -> None:
     started.ok("scout_start", source="acme.gadgets", purpose="Gadgets")
     started.set(max_pages=2)
     started.ok("scout_status", source=SOURCE)
-    started.ok("scout_undo", source=SOURCE)
+    started.undo()
     assert not ran.exists()
     assert "open(" in (started.root / "sources/acme/gadgets.py").read_text()
 
@@ -269,7 +278,7 @@ def test_an_edit_outside_scout_stops_undo(started: Scout) -> None:
     started.set(max_pages=5)
     config = started.root / CONFIG
     config.write_text(config.read_text().replace("max_pages: 5", "max_pages: 7"))
-    assert started.error("scout_undo", source=SOURCE)
+    assert started.error("scout_undo", source=SOURCE, step=2)
     assert "max_pages: 7" in config.read_text()
 
 
@@ -348,15 +357,24 @@ def test_a_key_needs_an_https_website(started: Scout, monkeypatch: Any) -> None:
     assert "Setup is complete" in started.set(key_name=None)["next_step"]
 
 
-def test_a_key_file_is_saved_where_scout_looks(started: Scout, monkeypatch: Any) -> None:
-    monkeypatch.setattr("det.scout.tools.suggested_backend", lambda: "file")
+@pytest.mark.parametrize("custom", [False, True])
+def test_a_key_file_is_saved_where_scout_looks(
+    started: Scout, monkeypatch: Any, tmp_path: Path, custom: bool
+) -> None:
+    """Even on a Mac, where the Keychain is the default."""
+    monkeypatch.setattr("det.scout.tools.suggested_backend", lambda: "keychain")
     monkeypatch.setenv("DET_SECRETS_BACKEND", "file")
     monkeypatch.delenv("DET_SECRETS_FILE", raising=False)
+    wanted = started.root / ".env.secrets"
+    if custom:
+        wanted = tmp_path / "my keys.env"
+        monkeypatch.setenv("DET_SECRETS_FILE", str(wanted))
     started.set(website="https://api.acme.com", path="/v1")
     command = started.set(key_name="ACME_API_KEY")["next_step"].split("chat: ")[1]
-    root = shlex.split(command)[-1]
-    assert root == str(started.root)
-    (Path(root) / ".env.secrets").write_text("ACME_API_KEY=fake-key-value\n")
+    setting, *words = shlex.split(command)
+    assert words == ["det", "secrets", "set", "ACME_API_KEY", "--backend", "file"]
+    assert setting == f"DET_SECRETS_FILE={wanted}"
+    wanted.write_text("ACME_API_KEY=fake-key-value\n")
     assert "Setup is complete" in started.ok("scout_status", source=SOURCE)["next_step"]
 
 
@@ -385,7 +403,7 @@ def test_a_path_broken_in_the_file_can_still_be_undone(started: Scout) -> None:
     started.set(max_pages=5)
     config = started.root / CONFIG
     config.write_text(config.read_text().replace("/v1/id", "/v1/{id"))
-    found = started.ok("scout_undo", source=SOURCE)
+    found = started.undo()
     assert found["message"].startswith("Undid: Set max_pages to 5.")
     assert "saved path can't be used" in found["next_step"]
 
@@ -435,3 +453,57 @@ def test_keys_are_looked_for_where_scout_says_to_save_them(
     monkeypatch.setattr(server, "suggested_backend", lambda: "chosen")
     server.use_default_key_store()
     assert os.environ["DET_SECRETS_BACKEND"] == used
+
+
+def test_a_repeated_undo_takes_back_only_one_change(started: Scout) -> None:
+    started.set(max_pages=5)
+    step = started.set(max_pages=7)["can_undo"]["step"]
+    found = started.ok("scout_undo", source=SOURCE, step=step)
+    assert found["can_undo"]["what"] == "Set max_pages to 5"
+    again = started.error("scout_undo", source=SOURCE, step=step)
+    assert "Nothing was undone" in again
+    assert "max_pages: 5" in started.config()
+
+
+@pytest.mark.parametrize("link", [".gitignore", SOURCE])
+def test_start_writes_nothing_through_a_link(scout: Scout, tmp_path: Path, link: str) -> None:
+    scout.ok("scout_start", source="acme.other", purpose="x")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "notes").write_text("mine")
+    path = scout.root / ".det/scout" / link
+    path.unlink(missing_ok=True)
+    path.symlink_to(outside / "notes" if link == ".gitignore" else outside)
+    assert "is a link" in scout.error("scout_start", source=SOURCE, purpose="x")
+    assert (outside / "notes").read_text() == "mine"
+    assert len(list(outside.iterdir())) == 1
+
+
+def test_status_reads_nothing_through_a_link(started: Scout, tmp_path: Path) -> None:
+    outside = tmp_path / "team.yaml"
+    config = started.root / CONFIG
+    config.rename(outside)
+    config.symlink_to(outside)
+    assert "is a link" in started.error("scout_status", source=SOURCE)
+
+
+def test_a_file_open_in_emacs_gets_plain_advice(started: Scout) -> None:
+    (started.root / CONFIG).with_name(".#widgets.yaml").symlink_to("someone@laptop.1")
+    assert "widgets.yaml has unsaved changes" in started.refused(max_pages=2)
+
+
+def test_status_waits_for_a_change_in_progress(started: Scout) -> None:
+    """Settings and history come from the same moment."""
+    journal = Journal(Session(resolve_workspace(), SOURCE))
+    done = threading.Event()
+
+    def read() -> None:
+        journal.with_config(CONFIG)
+        done.set()
+
+    reader = threading.Thread(target=read)
+    with journal._editing():
+        reader.start()
+        assert not done.wait(0.3)
+    reader.join(10)
+    assert done.is_set()

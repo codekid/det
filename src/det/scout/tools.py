@@ -15,9 +15,14 @@ from uuid import uuid4
 
 from det.errors import DetConfigError, DetNotFoundError
 from det.runtime.ids import fs_dataset_parts
-from det.runtime.secrets import invalidate_secret, secret_status, suggested_backend
+from det.runtime.secrets import (
+    invalidate_secret,
+    resolve_secrets_backend,
+    secret_status,
+    suggested_backend,
+)
 from det.scaffold.init_source import init_source
-from det.scout.journal import By, Entry, Journal
+from det.scout.journal import By, Entry, Journal, undoable
 from det.scout.sandbox import refuse_links
 from det.scout.session import Session, open_session
 from det.scout.settings import (
@@ -59,8 +64,8 @@ def start(workspace: Workspace, source: str, purpose: str) -> dict[str, Any]:
             f"DET already has a source called {source}. Choose another name.",
             code="scout_source_name",
         ) from exc
+    refuse_links(Session(workspace, source))  # before anything is written
     session = open_session(workspace, source)
-    refuse_links(session)
     created = _create(_plugin_path(session), new.plugin_text)
     # Last, because the source exists once this file does.
     created = _create(_pipeline_path(session), new.pipeline_text or "") or created
@@ -85,7 +90,6 @@ def change(
             "Say in a few words why, for the report the data team will read.", code="scout_reason"
         )
     values = to_config(settings)
-    refuse_links(session)
     plain = from_config(values)
     entry = Journal(session).change(
         kind(settings),
@@ -103,11 +107,10 @@ def change(
     return found | {"message": f"{said} {found['message']}"}
 
 
-def undo(workspace: Workspace, source: str) -> dict[str, Any]:
-    """Take back the latest change that is still in place."""
+def undo(workspace: Workspace, source: str, step: int) -> dict[str, Any]:
+    """Take back *step*, which must be the latest change that is still in place."""
     session = _existing(workspace, source)
-    refuse_links(session)
-    entry = Journal(session).undo()
+    entry = Journal(session).undo(seq=step)
     found = _report(session)
     return found | {"message": f"{entry.summary}. {found['message']}"}
 
@@ -156,7 +159,9 @@ def _existing(workspace: Workspace, source: str) -> Session:
             "source to see what there is.",
             code="scout_not_started",
         )
-    return Session(workspace, source)
+    session = Session(workspace, source)
+    refuse_links(session)
+    return session
 
 
 def _pipeline_file(source: str) -> str:
@@ -189,10 +194,10 @@ def _create(path: Path, text: str) -> bool:
 
 
 def _report(session: Session) -> dict[str, Any]:
-    text = _pipeline_path(session).read_text(encoding="utf-8")
+    text, entries = Journal(session).with_config(_pipeline_file(session.source_id))
     overrides = YamlDoc(text).get(join_key("source", "overrides"))[1]
     saved = from_config(overrides if isinstance(overrides, dict) else {})
-    entries = Journal(session).entries()
+    last = undoable(entries)
     steps, next_step = _steps(session, saved)
     done = sum(step["done"] for step in steps)
     return {
@@ -202,6 +207,7 @@ def _report(session: Session) -> dict[str, Any]:
         "purpose": next((e.summary for e in reversed(entries) if e.kind == "purpose"), None),
         "settings": saved,
         "steps": steps,
+        "can_undo": {"step": last.seq, "what": last.summary} if last else None,
         "recent": [_line(entry) for entry in entries[-_RECENT:]],
     }
 
@@ -260,19 +266,21 @@ def _key_step(session: Session, saved: dict[str, Any]) -> str | None:
         return (
             f"Scout couldn't check whether {name} is saved. Tell the person, and don't ask for it."
         )
-    if found["hint"]:
+    backend = resolve_secrets_backend()
+    if found["hint"] and backend == "env":
         store = next(s for s in ("keychain", "file") if found["stores"][s])
         return (
             f"{name} is saved, but Scout is set to look somewhere else. Ask the person to set "
             f"DET_SECRETS_BACKEND to {store} for det-scout in this app's MCP settings, and then "
             "restart the app."
         )
-    command = f"det secrets set {name} --backend {suggested_backend()}"
-    if suggested_backend() == "file":  # it would be saved in the terminal's current folder
-        command += f" --project-root {shlex.quote(str(session.workspace.root))}"
+    store = suggested_backend() if backend == "env" else backend
+    command = f"det secrets set {name} --backend {store}"
+    if store == "file":  # the terminal may be set to use another file
+        command = f"DET_SECRETS_FILE={shlex.quote(found['secrets_file'])} {command}"
     return (
-        f"No key is saved under {name}. Ask the person to run this in their own terminal, and "
-        f"never to paste the key in the chat: {command}"
+        f"No key is saved under {name} where Scout looks. Ask the person to run this in their own "
+        f"terminal, and never to paste the key in the chat: {command}"
     )
 
 

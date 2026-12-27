@@ -84,9 +84,13 @@ def _add_tools(server) -> None:
         """
         return tools.change(resolve_workspace(), source, settings, reason, decided_by)
 
-    def scout_undo(source: str) -> dict[str, Any]:
-        """Take back the last scout_set. Call it again to go further back."""
-        return tools.undo(resolve_workspace(), source)
+    def scout_undo(source: str, step: int) -> dict[str, Any]:
+        """Take back the last scout_set.
+
+        step: the number in can_undo, from the latest answer about this source. To go further
+        back, call again with the new number.
+        """
+        return tools.undo(resolve_workspace(), source, step)
 
     def scout_status(source: str | None = None) -> dict[str, Any]:
         """Show what is set up for a source and what to do next, or list all sources."""

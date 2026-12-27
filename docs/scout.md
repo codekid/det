@@ -166,7 +166,7 @@ Every tool returns plain-language `message` and `next_step` plus structured data
 | `scout_status(source?)` | — | — | saved settings, journal, `secret_status` |
 | `scout_sample(question)` | — | — | `sample_raw`, `query_analytics` |
 | `scout_report()` | Report folder | Elicitation | `report/` |
-| `scout_undo(source)` | Config + journal | — | journal |
+| `scout_undo(source, step)` | Config + journal | — | journal |
 | `scout_reset()` | Deletes session sandbox data | Elicitation | new |
 | `scout_settings()` | User settings | — | `config.py` |
 | `scout_doctor()` | — | — | checks below |
@@ -272,7 +272,8 @@ Pull entries must name their approval id and run receipts (`write_receipt`, as p
 the sandbox lake), or give a reason why there are none, so counts and timings come from records, not the model.
 
 `scout_undo` reverts the last `scout_set` using `before`, and repeating it steps further
-back. It appends an entry whose `undoes` is the reverted `seq`; nothing is ever removed.
+back. It names the change to undo (`can_undo` in every answer), so repeating a call whose answer
+got lost can't undo a second one (`scout_undo_step`). It appends an entry whose `undoes` is the reverted `seq`; nothing is ever removed.
 If a change to several files fails part-way and one can't be put back, a second entry lists
 only the files still changed, and its `replaces` is the `seq` of the first. Readers skip
 replaced entries.
