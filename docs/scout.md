@@ -86,8 +86,8 @@ settings straight from the process environment, so Scout builds that environment
 A run always uses the current plugin code, reports each step as it finishes, and stops with
 everything it started when it is cancelled or the server exits. Only one runs at a time
 (`scout_busy`), because all sessions share the workspace's dbt project. Only `filesystem`
-and `iceberg` destinations are allowed (`scout_destination`), because the others write
-outside the sandbox. A schema must be in the workspace's `schemas/` (`scout_schema_path`).
+and `iceberg` destinations are allowed (`scout_target_not_sandbox`), because the others
+write outside the sandbox. A schema must be in the workspace's `schemas/` (`scout_schema_path`).
 
 A pipeline names its own credential and its own host, and the AI can edit both. So before a
 tool can start a run, the confirmation (#146) must show the secret's name and the host, and
@@ -182,18 +182,23 @@ Recorded in spike #140 (PR #177, `tests/mcp/scout_spike/`).
 ## Safety
 
 - **Writes only through UI confirmation.** `confirm.py` shows an MCP elicitation form
-  describing the plan in plain words. On accept it builds the canonical argv (same
-  builders as `onboard_write_argv`), calls `create_approval(...,
-  approved_by="<user>@scout")`, then claims, runs, and consumes it. The audit trail
-  matches the CLI. Two things need no confirmation: starting a session, which only creates
-  folders and setup files, and config changes in Scout's own project, which are journaled
-  and can be undone.
+  describing the plan in plain words. On accept it builds the canonical argv
+  (`sandbox.pull_argv`: `onboard_write_argv` plus the DuckDB file, to which #146 must add the
+  secret's name and the host), calls `create_approval(...,
+  approved_by="<user>@scout")`, then claims, runs, and consumes it. The command
+  is `scout-pull`, so `det onboard` can't use the approval against the user's own database.
+  Two things need no confirmation: starting a session, which only creates folders and setup
+  files, and config changes in Scout's own project, which are journaled and can be undone.
 - **Fallback** for clients without elicitation (Claude Desktop): a one-time localhost
   confirm page. Never "reply yes in chat" — the model can type that.
 - **Sandbox guard.** Every write target (lake roots, DuckDB file, BigQuery
   project/dataset) must be the session's confirmed sandbox, else
   `scout_target_not_sandbox`. The target is in the approval `plan_digest`, so an
-  approval cannot be pointed elsewhere.
+  approval cannot be pointed elsewhere. Before each approval and pull, Scout refuses any
+  link in the folders it writes to. dbt uses the profile in the installed
+  package, because one in the project could be edited to name another database. Iceberg
+  table properties that move a table's files are refused, also on a table that already exists. A plugin is code and could still write
+  anywhere the user can: the guard stops mistakes, not hostile code.
 - **Secrets never reach the model.** Values are entered on the connect page only;
   the model sees `secret_status` booleans.
 - **No production commands.** Scout never runs `det migrate`, prune, Airflow, or

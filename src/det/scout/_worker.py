@@ -10,12 +10,17 @@ import os
 import signal
 import sys
 import threading
+from collections.abc import Mapping
+from importlib.resources import files
 from pathlib import Path
 from queue import SimpleQueue
 from typing import Any
 
 from det._mcp_stdio import reserve_stdout_for_protocol
 from det.errors import DetConfigError
+from det.ingestion.det_backend import iceberg_target
+from det.ingestion.iceberg_catalog_factory import lake_ref_uri
+from det.ingestion.iceberg_writer import load_iceberg_table
 from det.logging import configure_logging, get_logger
 from det.plugins import load_plugins
 from det.runtime.config import load_pipeline_config, resolve_path
@@ -60,13 +65,44 @@ def _refuse_other_targets(config: PipelineConfig, root: Path) -> None:
         raise DetConfigError(
             f"Scout only loads into its own sandbox, not {config.destination.type}. "
             "Set the pipeline's destination type to filesystem.",
-            code="scout_destination",
+            code="scout_target_not_sandbox",
         )
+    if config.destination.type == "iceberg":
+        _refuse_moved_table(config, root)
     schemas = (root / "schemas").resolve()
     if not resolve_path(root, config.schema_path).resolve().is_relative_to(schemas):
         raise DetConfigError(
             "The pipeline's schema must be in the workspace's schemas folder.",
             code="scout_schema_path",
+        )
+
+
+def _refuse_moved_table(config: PipelineConfig, root: Path) -> None:
+    """Refuse table settings that put files elsewhere, in the pipeline or a table it made."""
+
+    def moves_files(properties: Mapping[str, str]) -> list[str]:
+        return [
+            key
+            for key in properties
+            if key.startswith("write.") and (key.endswith("path") or "location" in key)
+        ]
+
+    if keys := moves_files(config.destination.iceberg_table_properties):
+        raise DetConfigError(
+            f"Remove {keys[0]} from the pipeline's table_properties. Scout only writes tables "
+            "in its own sandbox.",
+            code="scout_target_not_sandbox",
+        )
+    target = iceberg_target(config, root)
+    table = load_iceberg_table(**target)
+    if table is None:
+        return
+    home = lake_ref_uri(target["table_location"]).rstrip("/")
+    if table.metadata.location.rstrip("/") != home or moves_files(table.metadata.properties):
+        raise DetConfigError(
+            "The sandbox's existing table keeps its files somewhere else. Reset the sandbox, "
+            "then pull again.",
+            code="scout_target_not_sandbox",
         )
 
 
@@ -109,6 +145,8 @@ def main() -> None:
             interval_start=job["interval_start"],
             interval_end=job["interval_end"],
             pii=job["pii"],
+            # Not the project's copy, which could be edited to name another database.
+            dbt_profiles_dir=Path(str(files("det.scout") / "project/dbt")),
             on_step=lambda number, total, name, detail: send(
                 step=(number, total, name, clean(detail))
             ),

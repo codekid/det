@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import det.ingestion.iceberg_writer as iceberg_writer
 from det.destinations.models import duckdb_connection_path, lake_roots_for, postgres_dsn
@@ -19,6 +19,26 @@ from det.runtime.settings import get_active_settings
 from det.validation.jsonschema_validator import load_json_schema
 
 logger = get_logger(__name__)
+
+
+class IcebergTarget(TypedDict):
+    lake: LakeRef
+    table_location: LakeRef
+    namespace: str
+    table: str
+
+
+def iceberg_target(config: PipelineConfig, project_root: Path) -> IcebergTarget:
+    """Where a load writes this pipeline's bronze Iceberg table."""
+    schema, table = sql_names_for_config(config)
+    roots = lake_roots_for(project_root)
+    # From the active lake roots, not config.destination.
+    location = roots.bronze
+    if roots.layout < 2:
+        location = location / config.medallion.bronze_prefix
+    for part in fs_dataset_parts(config.canonical_id):
+        location = location / part
+    return {"lake": roots.bronze, "table_location": location, "namespace": schema, "table": table}
 
 
 class DetBackend:
@@ -182,20 +202,11 @@ class DetBackend:
         on_chunk: Callable[[], None] | None = None,
     ) -> LakeRef:
         json_schema = load_json_schema(resolve_path(project_root, config.schema_path))
-        schema, table = sql_names_for_config(config)
-        roots = lake_roots_for(project_root)
-        # Build location from the selected destination's roots (not config.destination).
-        table_location = roots.bronze
-        if roots.layout < 2:
-            table_location = table_location / config.medallion.bronze_prefix
-        for part in fs_dataset_parts(config.canonical_id):
-            table_location = table_location / part
+        target = iceberg_target(config, project_root)
+        schema, table = target["namespace"], target["table"]
         written = iceberg_writer.write_iceberg_table(
             records,
-            lake=roots.bronze,
-            table_location=table_location,
-            namespace=schema,
-            table=table,
+            **target,
             json_schema=json_schema,
             chunk_rows=chunk_rows,
             partition=destination.iceberg_partition,

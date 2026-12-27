@@ -238,6 +238,7 @@ def run_onboard(
     interval_end: str,
     pii: PiiMode = "none",
     on_step: OnStep | None = None,
+    dbt_profiles_dir: Path | None = None,
 ) -> OnboardResult:
     """Run extract → schema → load → scaffold-dbt → dbt build for one pipeline.
 
@@ -245,7 +246,8 @@ def run_onboard(
     one throughout: a path is read again by each step. Every step, dbt included, uses
     the lake roots in *settings* (put CLI lake flags there). Writes also go to
     *project_root* (schema, dbt models). The dbt target and analytics database still come from the
-    process environment (``DET_DBT_TARGET``, ``DET_ANALYTICS_DUCKDB``, …).
+    process environment (``DET_DBT_TARGET``, ``DET_ANALYTICS_DUCKDB``, …), and the dbt
+    profile from the project unless *dbt_profiles_dir* is given.
     Callers own approval gating: ``det onboard`` claims and consumes its approval
     around this call. Raises ``OnboardStepError`` at the first failing step, with
     the original exception as ``__cause__``. ``on_step`` errors are logged and
@@ -306,6 +308,7 @@ def run_onboard(
             with use_settings(settings):
                 result = run_dbt(
                     project_root=root,
+                    profiles_dir=dbt_profiles_dir,
                     command="build",
                     exclude=analytics_exclude(None),
                     pipeline=pipeline,
