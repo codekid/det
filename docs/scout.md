@@ -49,6 +49,7 @@ src/det/scout/
   sandbox.py       # sandbox targets (DuckDB / BigQuery) + guard, and what an approval covers
   confirm.py       # elicitation confirm -> create/claim/consume approval
   config.py        # scout.yaml loading, precedence, locks
+  page.py          # one-time browser page for clients without forms
   secrets_page.py  # one-time localhost page -> keychain/file backend
   errors.py        # error code -> plain explanation + fix
   templates/       # known APIs (YAML + recorded responses)
@@ -199,9 +200,11 @@ Recorded in spike #140 (PR #177, `tests/mcp/scout_spike/`).
   and setup files, and config changes in Scout's own project, which are journaled and can be
   undone. The form makes sure a person is asked. It can't stop an AI that controls the
   computer, or a client set to answer forms by itself.
-- **Fallback** for clients without elicitation (Claude Desktop): a one-time localhost
-  confirm page, not built yet (`scout_confirm_unsupported`). Scout will open it itself and
-  keep its address from the model, which could otherwise answer it. Never "reply yes in chat" — the model can type that.
+- **Fallback** for clients without elicitation (Claude Desktop): a one-time localhost page
+  (`page.py`). Never "reply yes in chat" — the model can type that. Scout opens the page
+  itself and never tells the model its address, which holds a random token, because the
+  model could otherwise answer it. The page takes one answer, closes after two minutes
+  (`scout_confirm_timeout`), and refuses answers sent from other websites.
 - **Sandbox guard.** Every write target (lake roots, DuckDB file, BigQuery
   project/dataset) must be the session's confirmed sandbox, else
   `scout_target_not_sandbox`. The target is in the approval `plan_digest`, so an
