@@ -232,6 +232,8 @@ Recorded in spike #140 (PR #177), and tried again with MCP 2 and Scout's own con
   package, because one in the project could be edited to name another database. Iceberg
   table properties that move a table's files are refused, also on a table that already exists. A plugin is code and could still write
   anywhere the user can: the guard stops mistakes, not hostile code.
+- **Where keys are.** `det-scout` looks in the Keychain on macOS and in `~/DET Scout/.env.secrets`
+  elsewhere, as well as in its environment, unless `DET_SECRETS_BACKEND` says otherwise.
 - **Secrets never reach the model.** Values are entered on the connect page only;
   the model sees `secret_status` booleans.
 - **No production commands.** Scout never runs `det migrate`, prune, Airflow, or

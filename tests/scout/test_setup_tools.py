@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ import requests
 from mcp import Client
 
 from det.runtime.config import load_pipeline_config
+from det.scout import server
 from det.scout.journal import Journal
 from det.scout.server import create_server
 from det.scout.session import Session
@@ -173,7 +175,18 @@ def test_saving_the_same_value_leaves_nothing_to_undo(started: Scout) -> None:
         ({"website": "https://api.acme.com/{team}"}, "in path"),
         ({"path": "/v1/{id:int}"}, "matching braces"),
         ({"path": "/v1/{id!r}"}, "matching braces"),
+        ({"path_values": {"id": " "}}, "can't be empty"),
+        ({"website": "https://api.acme\n.com"}, "spaces or line breaks"),
+        ({"path": "/v1/my orders"}, "spaces or line breaks"),
+        ({"records_at": "a[["}, "a place in the answer"),
+        ({"date_filter": {"start": "date", "end": "date"}}, "give only start"),
         ({"query": {"key": "x"}}, "set key_name instead"),
+        ({"query": {"user_token": "x"}}, "set key_name instead"),
+        ({"query": {"X-Amz-Signature": "x"}}, "set key_name instead"),
+        ({"headers": {"X-Figma-Token": "x"}}, "set key_name instead"),
+        ({"headers": {"X-Auth": "x"}}, "set key_name instead"),
+        ({"headers": {"X-Key": "x"}}, "set key_name instead"),
+        ({"headers": {"jwt": "x"}}, "set key_name instead"),
         ({"query": {"access_token": "x"}}, "set key_name instead"),
         ({"query": {"appid": "0123456789abcdef0123456789abcdef"}}, "set key_name instead"),
         ({"headers": {"X-Auth-Token": "x"}}, "set key_name instead"),
@@ -320,7 +333,8 @@ def test_page_numbers_reach_the_api(started: Scout) -> None:
 
 
 def test_ordinary_parameters_are_allowed_and_sent_as_apis_expect(started: Scout) -> None:
-    query = {"author": "octocat", "page_token": "a", "sort_key": "id", "appid": 440, "all": True}
+    query = {"author": "octocat", "page_token": "a", "nextToken": "b", "sort_key": "id"}
+    query |= {"appid": 440, "all": True}
     started.set(query=query)
     saved = load_pipeline_config(started.root / CONFIG).source.overrides["params"]
     assert saved == query | {"all": "true"}
@@ -328,7 +342,7 @@ def test_ordinary_parameters_are_allowed_and_sent_as_apis_expect(started: Scout)
 
 def test_a_key_needs_an_https_website(started: Scout, monkeypatch: Any) -> None:
     monkeypatch.setenv("ACME_API_KEY", "fake-key-value")
-    found = started.set(website="http://api.acme.com", path="/v1", key_name="ACME_API_KEY")
+    found = started.set(website="HTTP://api.acme.com", path="/v1", key_name="ACME_API_KEY")
     assert "https://" in found["next_step"]
     assert found["message"].endswith("1 of 2 setup steps are done.")
     assert "Setup is complete" in started.set(key_name=None)["next_step"]
@@ -344,3 +358,80 @@ def test_a_key_file_is_saved_where_scout_looks(started: Scout, monkeypatch: Any)
     assert root == str(started.root)
     (Path(root) / ".env.secrets").write_text("ACME_API_KEY=fake-key-value\n")
     assert "Setup is complete" in started.ok("scout_status", source=SOURCE)["next_step"]
+
+
+def test_an_address_is_saved_clean(started: Scout) -> None:
+    found = started.set(website=" https://api.acme.com/\n", path="/v1/{id}/{id} ")
+    assert found["settings"]["website"] == "https://api.acme.com"
+    assert found["next_step"].startswith("Ask for id, then")
+
+
+def test_a_key_saved_a_moment_ago_is_found(started: Scout, monkeypatch: Any) -> None:
+    monkeypatch.setenv("DET_SECRETS_BACKEND", "file")
+    monkeypatch.delenv("DET_SECRETS_FILE", raising=False)
+    file = started.root / ".env.secrets"
+    file.write_text("OTHER_KEY=other-value\n")
+    started.set(website="https://api.acme.com", path="/v1")
+    assert "No key is saved" in started.set(key_name="ACME_API_KEY")["next_step"]
+    file.write_text("OTHER_KEY=other-value\nACME_API_KEY=fake-key-value\n")
+    assert "Setup is complete" in started.ok("scout_status", source=SOURCE)["next_step"]
+    monkeypatch.setenv("DET_SECRETS_BACKEND", "env")
+    found = started.ok("scout_status", source=SOURCE)
+    assert "DET_SECRETS_BACKEND to file for det-scout" in found["next_step"]
+
+
+def test_a_path_broken_in_the_file_can_still_be_undone(started: Scout) -> None:
+    started.set(website="https://api.acme.com", path="/v1/id")
+    started.set(max_pages=5)
+    config = started.root / CONFIG
+    config.write_text(config.read_text().replace("/v1/id", "/v1/{id"))
+    found = started.ok("scout_undo", source=SOURCE)
+    assert found["message"].startswith("Undid: Set max_pages to 5.")
+    assert "saved path can't be used" in found["next_step"]
+
+
+def test_sources_can_be_started_at_the_same_time(scout: Scout) -> None:
+    names = [f"acme.s{number}" for number in range(8)]
+    failed: list[str] = []
+
+    async def main() -> None:
+        async with (
+            Client(create_server(), mode=scout.mode) as client,
+            anyio.create_task_group() as tg,
+        ):
+
+            async def start(name: str) -> None:
+                found = await client.call_tool("scout_start", {"source": name, "purpose": "x"})
+                if found.is_error:
+                    failed.append(found.content[0].text)
+
+            for name in names:
+                tg.start_soon(start, name)
+
+    anyio.run(main)
+    assert not failed
+    assert scout.ok("scout_status")["sources"] == names
+    assert not list(scout.root.rglob("*.tmp"))
+
+
+def test_a_failed_start_leaves_no_half_written_file(scout: Scout, monkeypatch: Any) -> None:
+    def full(*_args: Any) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("det.scout.tools.os.link", full)
+        scout.error("scout_start", source=SOURCE, purpose="x")
+    assert not (scout.root / CONFIG).exists()
+    assert scout.ok("scout_start", source=SOURCE, purpose="x")["message"].startswith("Started")
+
+
+@pytest.mark.parametrize(("given", "used"), [(None, "chosen"), ("", "chosen"), ("env", "env")])
+def test_keys_are_looked_for_where_scout_says_to_save_them(
+    monkeypatch: Any, given: str | None, used: str
+) -> None:
+    monkeypatch.setenv("DET_SECRETS_BACKEND", given or "")
+    if given is None:
+        monkeypatch.delenv("DET_SECRETS_BACKEND")
+    monkeypatch.setattr(server, "suggested_backend", lambda: "chosen")
+    server.use_default_key_store()
+    assert os.environ["DET_SECRETS_BACKEND"] == used

@@ -6,14 +6,16 @@ the separate process that plans or pulls (``run.py``).
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from det.errors import DetConfigError, DetNotFoundError
 from det.runtime.ids import fs_dataset_parts
-from det.runtime.secrets import secret_status, suggested_backend
+from det.runtime.secrets import invalidate_secret, secret_status, suggested_backend
 from det.scaffold.init_source import init_source
 from det.scout.journal import By, Entry, Journal
 from det.scout.sandbox import refuse_links
@@ -21,6 +23,7 @@ from det.scout.session import Session, open_session
 from det.scout.settings import (
     NEW_SOURCE,
     Settings,
+    check_path,
     from_config,
     kind,
     missing_path_values,
@@ -173,11 +176,15 @@ def _plugin_path(session: Session) -> Path:
 def _create(path: Path, text: str) -> bool:
     """Write a new file. False if there is one already, which is left alone."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    # Written elsewhere first, so that stopping half-way can't leave part of a file.
+    tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
     try:
-        with path.open("x", encoding="utf-8") as fh:
-            fh.write(text)
+        tmp.write_text(text, encoding="utf-8")
+        os.link(tmp, path)  # unlike a rename, never replaces a file
     except FileExistsError:
         return False
+    finally:
+        tmp.unlink(missing_ok=True)
     return True
 
 
@@ -200,12 +207,16 @@ def _report(session: Session) -> dict[str, Any]:
 
 
 def _steps(session: Session, saved: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
-    missing = missing_path_values(saved)
+    # Someone may have edited the path in the file.
+    wrong = _path_problem(saved)
+    missing = [] if wrong else missing_path_values(saved)
     if not saved.get("website") or not saved.get("path"):
         address = "Find the API's website and path in its documentation, then call scout_set."
+    elif wrong:
+        address = f"The saved path can't be used. {wrong} Correct it with scout_set."
     elif missing:
         address = f"Ask for {', '.join(missing)}, then call scout_set with path_values."
-    elif saved["website"].startswith("http://") and saved.get("key_name"):
+    elif str(saved["website"]).lower().startswith("http://") and saved.get("key_name"):
         address = (
             "DET never sends a key to an http:// website, because others could read it on the way. "
             "Find the API's https:// address, then call scout_set with website."
@@ -223,6 +234,14 @@ def _steps(session: Session, saved: dict[str, Any]) -> tuple[list[dict[str, Any]
     )
 
 
+def _path_problem(saved: dict[str, Any]) -> str | None:
+    try:
+        check_path(str(saved.get("path") or "/"))
+    except DetConfigError as exc:
+        return str(exc)
+    return None
+
+
 def _key_step(session: Session, saved: dict[str, Any]) -> str | None:
     """What is left to do about the key. None if nothing."""
     if "key_name" not in saved:
@@ -233,6 +252,7 @@ def _key_step(session: Session, saved: dict[str, Any]) -> str | None:
     name = saved["key_name"]
     if name is None:
         return None
+    invalidate_secret(name)  # it may have been saved in a terminal since the last look
     found = secret_status(name, project_root=session.workspace.root)
     if found["set"]:
         return None
@@ -241,7 +261,12 @@ def _key_step(session: Session, saved: dict[str, Any]) -> str | None:
             f"Scout couldn't check whether {name} is saved. Tell the person, and don't ask for it."
         )
     if found["hint"]:
-        return found["hint"]
+        store = next(s for s in ("keychain", "file") if found["stores"][s])
+        return (
+            f"{name} is saved, but Scout is set to look somewhere else. Ask the person to set "
+            f"DET_SECRETS_BACKEND to {store} for det-scout in this app's MCP settings, and then "
+            "restart the app."
+        )
     command = f"det secrets set {name} --backend {suggested_backend()}"
     if suggested_backend() == "file":  # it would be saved in the terminal's current folder
         command += f" --project-root {shlex.quote(str(session.workspace.root))}"

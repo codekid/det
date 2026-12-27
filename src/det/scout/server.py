@@ -8,9 +8,11 @@ docs/scout.md.
 
 from __future__ import annotations
 
+import os
 from typing import Any, Literal, get_type_hints
 
 from det._mcp_stdio import require_extra, serve_stdio
+from det.runtime.secrets import suggested_backend
 
 # One import per dependency of the ``scout`` extra.
 _REQUIRED_MODULES = (
@@ -97,8 +99,18 @@ def _add_tools(server) -> None:
         server.add_tool(tool)
 
 
+def use_default_key_store() -> None:
+    """Look for keys where Scout tells people to save them, unless told otherwise.
+
+    DET alone looks only in the environment, which an AI app rarely lets people set.
+    """
+    if not (os.environ.get("DET_SECRETS_BACKEND") or "").strip():
+        os.environ["DET_SECRETS_BACKEND"] = suggested_backend()
+
+
 def main() -> None:
     require_extra("det-scout", "scout", _REQUIRED_MODULES)
+    use_default_key_store()
     serve_stdio(create_server)
 
 

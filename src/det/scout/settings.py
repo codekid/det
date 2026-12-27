@@ -20,14 +20,17 @@ _KEY_ADVICE = (
     "key_name is the name a key is saved under, such as ACME_API_KEY: capital letters, digits "
     "and at least one underscore. Never put the key itself here or in the chat."
 )
-# Parameter and header names that hold a key. Not page_token or author.
+# Parameter and header names that hold a key.
 _CREDENTIAL = re.compile(
-    r"^(key|token|auth|sig|sign|signature|pwd|pw)$"
-    r"|(api|access|auth|subscription|private|client|app|account)[-_]?key"
+    r"(api|access|auth|subscription|private|client|app|account)[-_]?key"
     r"|(api|access|auth|bearer|private|session|refresh|id)[-_]?token"
-    r"|secret|passw|authorization|cookie|credential",
+    r"|^(key|pw|sign)$|secret|passw|pwd|authorization|cookie|credential",
     re.IGNORECASE,
 )
+_KEY_WORDS = {"token", "auth", "jwt", "sig", "signature"}
+# page_token and the like mark a place in the answer.
+_PAGE_WORDS = {"page", "paging", "pagination", "next", "continuation", "cursor", "sync", "start"}
+_WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 # A key for some APIs, and a plain id for others: its length tells.
 _APP_ID = re.compile(r"^app[-_]?id$", re.IGNORECASE)
 _APP_KEY_LENGTH = 20
@@ -158,11 +161,15 @@ def to_config(settings: Settings) -> dict[str, Any]:
     if given.get("website"):
         given["website"] = _website(given["website"])
     if path := given.get("path"):
-        _check_path(path)
+        given["path"] = path = path.strip()
+        check_path(path)
+    if any(not value.strip() for value in (given.get("path_values") or {}).values()):
+        raise DetConfigError("A value in path_values can't be empty.", code="scout_path")
+    if given.get("records_at"):
+        _check_place("records_at", given["records_at"])
     for name in ("query", "headers"):
         for key, value in (given.get(name) or {}).items():
-            app_key = _APP_ID.search(key) and len(str(value)) >= _APP_KEY_LENGTH
-            if app_key or _CREDENTIAL.search(key):
+            if _holds_key(key, str(value), header=name == "headers"):
                 raise DetConfigError(
                     f"{name} can't hold a key or password, and {key!r} looks like one. Scout "
                     "sends a saved key as a bearer token: set key_name instead. If this API "
@@ -179,7 +186,13 @@ def to_config(settings: Settings) -> dict[str, Any]:
                 code="scout_key_name",
             )
     if settings.date_filter:  # with its format, because DET's own default is another one
-        given["date_filter"] = settings.date_filter.model_dump(exclude_none=True)
+        given["date_filter"] = dates = settings.date_filter.model_dump(exclude_none=True)
+        if dates["start"] == dates.get("end"):
+            raise DetConfigError(
+                "date_filter needs a different parameter for start and end. If the API takes a "
+                "single date, give only start.",
+                code="scout_date_filter",
+            )
     if "paging" in given:
         given["paging"] = _paginator(settings.paging)
     for name in ("path_values", "query", "headers"):
@@ -190,6 +203,16 @@ def to_config(settings: Settings) -> dict[str, Any]:
             k: str(v).lower() if isinstance(v, bool) else v for k, v in given["query"].items()
         }
     return {_SAVED_AS[name]: value for name, value in given.items()}
+
+
+def _holds_key(name: str, value: str, *, header: bool) -> bool:
+    """Whether a parameter or header looks like it holds a key, going mostly by its name."""
+    if _CREDENTIAL.search(name) or (_APP_ID.search(name) and len(value) >= _APP_KEY_LENGTH):
+        return True
+    words = {word.lower() for word in _WORD.findall(name)}
+    if header:  # stricter: sort_key is a common parameter, but not a header
+        return bool(words & (_KEY_WORDS | {"key"}))
+    return bool(words & _KEY_WORDS) and not words & _PAGE_WORDS
 
 
 def from_config(overrides: Mapping[str, Any]) -> dict[str, Any]:
@@ -207,7 +230,8 @@ def kind(settings: Settings) -> Kind:
 
 def missing_path_values(saved: Mapping[str, Any]) -> list[str]:
     values = saved.get("path_values") or {}
-    return [name for name in _placeholders(saved.get("path") or "") if name not in values]
+    names = dict.fromkeys(_placeholders(saved.get("path") or ""))
+    return [name for name in names if not str(values.get(name, "")).strip()]
 
 
 def _paging_names(how: str) -> dict[str, str]:
@@ -216,8 +240,6 @@ def _paging_names(how: str) -> dict[str, str]:
 
 def _paginator(paging: Paging) -> str | dict[str, Any]:
     """The paginator for DET, refused here if a pull could not use it."""
-    from det.sources.rest import build_paginator  # noqa: PLC0415
-
     given = paging.model_dump(exclude_none=True, exclude={"how"})
     names = _paging_names(paging.how)
     missing = [name for name in _PAGING_NEEDS[paging.how] if name not in given]
@@ -232,14 +254,21 @@ def _paginator(paging: Paging) -> str | dict[str, Any]:
     spec = {"type": paging.how} | {names[name]: value for name, value in given.items()}
     if "total_at" in names:  # dlt would look for "total", and fail without it
         spec.setdefault("total_path", None)
+    for name in ("next_at", "total_at"):
+        if name in given:
+            _check_place(name, given[name])
+    return spec
+
+
+def _check_place(name: str, place: str) -> None:
+    from dlt.common import jsonpath  # noqa: PLC0415
+
     try:
-        build_paginator(spec)
+        jsonpath.compile_path(place)
     except Exception as exc:
         raise DetConfigError(
-            "next_at and total_at must be a place in the answer, such as meta.next.",
-            code="scout_paging",
+            f"{name} must be a place in the answer, such as meta.next.", code="scout_place"
         ) from exc
-    return spec
 
 
 def _plain_paging(spec: Any) -> Any:
@@ -257,6 +286,8 @@ def _plain_paging(spec: Any) -> Any:
 
 
 def _website(url: str) -> str:
+    url = url.strip()
+    _refuse_spaces("website", url)
     url_host(url)  # refuses an address that could mislead
     if "?" in url or "#" in url:
         raise DetConfigError(
@@ -268,10 +299,19 @@ def _website(url: str) -> str:
             "website can't hold a {name}. Put that part of the address in path.",
             code="scout_website",
         )
-    return url.rstrip("/")
+    scheme, _, rest = url.partition("://")
+    return f"{scheme.lower()}://{rest.rstrip('/')}"
 
 
-def _check_path(path: str) -> None:
+def _refuse_spaces(name: str, text: str) -> None:
+    # urlsplit drops line breaks, so url_host doesn't see them.
+    if re.search(r"[\s\x00-\x1f\x7f]", text):
+        raise DetConfigError(f"{name} can't hold spaces or line breaks.", code="scout_spaces")
+
+
+def check_path(path: str) -> None:
+    """Raise if a pull couldn't use *path*."""
+    _refuse_spaces("path", path)
     if not path.startswith("/") or path.startswith("//") or "?" in path or "#" in path:
         raise DetConfigError(
             "path must start with one / and can't hold a ? or #. Put what comes after the ? in "

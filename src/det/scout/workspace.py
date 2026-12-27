@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from importlib.resources import files
 from importlib.resources.abc import Traversable
 from pathlib import Path
+from uuid import uuid4
 
 from det.errors import DetConfigError
 from det.runtime.pipelines import pipelines_dir
@@ -36,7 +37,9 @@ class Workspace:
         """
         marker = self.root / _MARKER
         if not marker.exists():
-            if self.root.exists() and any(p.name != ".DS_Store" for p in self.root.iterdir()):
+            held = self.root.exists() and any(p.name != ".DS_Store" for p in self.root.iterdir())
+            # Looked for again: another call may be creating the project right now.
+            if held and not marker.exists():
                 raise DetConfigError(
                     f"{self.root} already exists and wasn't created by Scout. "
                     "Rename or move it, then try again.",
@@ -57,7 +60,7 @@ class Workspace:
             if not path.is_file() or path.read_bytes() != content:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 # Replaced, not written into: it could be a hard link to someone else's file.
-                tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+                tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
                 tmp.write_bytes(content)
                 os.replace(tmp, path)
 
