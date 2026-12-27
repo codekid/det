@@ -11,6 +11,7 @@ import secrets
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from html import escape
@@ -54,27 +55,27 @@ It works for {minutes} minutes.</small>"""
 class _Question(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, form: str) -> None:
+    def __init__(self, form: str, wait_seconds: float) -> None:
         super().__init__(("127.0.0.1", 0), _Handler)
         self.form = form
         self.host = f"127.0.0.1:{self.server_port}"
         self.path = f"/{secrets.token_urlsafe(32)}"
         self.answer: bool | None = None
         self.answered = threading.Event()
-        self.closed = False
+        self.deadline = time.monotonic() + wait_seconds
         self.lock = threading.Lock()
 
     def give_answer(self, answer: bool) -> bool | None:
         """The answer that counts: the first one, or None if it came too late."""
         with self.lock:
-            if self.answer is None and not self.closed:
+            if self.answer is None and time.monotonic() < self.deadline:
                 self.answer = answer
             return self.answer
 
     def close_question(self) -> bool | None:
         """Take no more answers. A connection the browser already holds outlives the server."""
         with self.lock:
-            self.closed = True
+            self.deadline = float("-inf")
             return self.answer
 
     def handle_error(self, request: object, client_address: object) -> None:
@@ -105,6 +106,13 @@ class _Handler(BaseHTTPRequestHandler):
         if counted is None:
             return self._reply(
                 HTTPStatus.GONE, "<h1>This page has expired</h1><p>Your answer wasn't used.</p>"
+            )
+        if counted != (answer == ["yes"]):
+            first = "Yes" if counted else "No"
+            return self._reply(
+                HTTPStatus.CONFLICT,
+                "<h1>This was already answered</h1>"
+                f"<p>Scout is using the first answer: {first}.</p>",
             )
         done = "Thanks, your answer was sent" if counted else "Cancelled"
         try:
@@ -153,14 +161,13 @@ async def ask_in_browser(question: str, *, yes: str, wait_seconds: float = WAIT_
         yes=escape(yes),
         minutes=round(wait_seconds / 60),
     )
-    with _serve(form) as server:
-        deadline = anyio.current_time() + wait_seconds
+    with _serve(form, wait_seconds) as server:
         opened = await _open(f"http://{server.host}{server.path}", min(_OPEN_SECONDS, wait_seconds))
         if opened or server.answered.is_set():
-            left = max(0, deadline - anyio.current_time())
+            left = max(0, server.deadline - time.monotonic())
             await anyio.to_thread.run_sync(server.answered.wait, left, abandon_on_cancel=True)
         answer = server.close_question()
-    if answer is not None:
+    if answer is not None:  # counts even if the opener never finished: the person saw the page
         return answer
     if not opened:
         raise DetError(
@@ -197,8 +204,8 @@ async def _open(url: str, seconds: float) -> bool:
 
 
 @contextmanager
-def _serve(form: str) -> Iterator[_Question]:
-    with _Question(form) as server:
+def _serve(form: str, wait_seconds: float) -> Iterator[_Question]:
+    with _Question(form, wait_seconds) as server:
         thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
         thread.start()
         try:

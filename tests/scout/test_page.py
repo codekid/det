@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import anyio
+import anyio.to_thread
 import pytest
 
 from det.errors import DetError
@@ -134,6 +135,35 @@ def test_an_answer_that_comes_too_late_is_not_thanked(monkeypatch: pytest.Monkey
     with pytest.raises(DetError, match="Nobody answered"):
         _ask(monkeypatch, person, wait=0.3)
     assert replies[0][0] == 410 and "expired" in replies[0][1]
+
+
+def test_time_runs_out_even_if_scout_is_slow_to_close_the_page() -> None:
+    with page._serve("", 0) as server:
+        status, text, _ = _send(f"http://{server.host}{server.path}", "POST", "answer=yes")
+        assert status == 410 and "expired" in text and server.answer is None
+
+
+@pytest.mark.parametrize(("first", "second"), [("yes", "no"), ("no", "yes")])
+def test_a_second_different_answer_is_told_it_does_not_count(first: str, second: str) -> None:
+    with page._serve("", 10) as server:
+        url = f"http://{server.host}{server.path}"
+        assert _send(url, "POST", f"answer={first}")[0] == 200
+        assert _send(url, "POST", f"answer={first}")[0] == 200  # a double click
+        status, text, _ = _send(url, "POST", f"answer={second}")
+        assert status == 409 and f"first answer: {first.title()}" in text
+        assert server.answer is (first == "yes")
+
+
+@pytest.mark.parametrize("answer", ["yes", "no"])
+def test_an_answer_counts_even_if_the_opener_never_finished(
+    monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    async def slow(url: str, _seconds: float) -> bool:
+        await anyio.to_thread.run_sync(_send, url, "POST", f"answer={answer}")
+        return False
+
+    monkeypatch.setattr(page, "_open", slow)
+    assert anyio.run(lambda: ask_in_browser(QUESTION, yes="Yes")) is (answer == "yes")
 
 
 def _browser(monkeypatch: pytest.MonkeyPatch, folder: Path, script: str) -> None:
