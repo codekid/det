@@ -88,6 +88,15 @@ class Entry:
     replaces: int | None = None  # an entry that failed part-way; this one says what is left
 
 
+def undoable(entries: Sequence[Entry]) -> Entry | None:
+    """The latest change that is still in place."""
+    undone = {e.undoes for e in entries} | {e.replaces for e in entries}
+    return next(
+        (e for e in reversed(entries) if e.changes and e.undoes is None and e.seq not in undone),
+        None,
+    )
+
+
 class Journal:
     """The journal of one session. Safe to share between processes."""
 
@@ -200,20 +209,29 @@ class Journal:
                 ) from exc
             return recorded
 
-    def undo(self, *, by: By = "user") -> Entry:
-        """Revert the latest change not undone yet; repeat to step further back."""
+    def with_config(self, file: str) -> tuple[str, list[Entry]]:
+        """The text of a project file and the entries, both from the same moment."""
+        path = self._project_file(file)
+        with self._editing():
+            return path.read_text(encoding="utf-8"), self.entries()
+
+    def undo(self, *, by: By = "user", seq: int | None = None) -> Entry:
+        """Revert the latest change not undone yet; repeat to step further back.
+
+        With *seq*, only if that is the latest change, so a repeated call can't undo two.
+        """
         with self._editing(), self._locked() as (fh, entries):
-            undone = {e.undoes for e in entries} | {e.replaces for e in entries}
-            last = next(
-                (
-                    e
-                    for e in reversed(entries)
-                    if e.changes and e.undoes is None and e.seq not in undone
-                ),
-                None,
-            )
+            last = undoable(entries)
             if last is None:
                 raise DetNotFoundError("There is nothing to undo.", code="scout_nothing_to_undo")
+            if seq is not None and seq != last.seq:
+                raise DetConflictError(
+                    f"Nothing was undone, because step {seq} isn't the latest change: it was "
+                    f"already undone, or something changed after it. The latest is step "
+                    f"{last.seq}: {last.summary}.",
+                    code="scout_undo_step",
+                    details={"seq": last.seq},
+                )
             texts: dict[Path, tuple[str, str]] = {}
             for change in last.changes:
                 path = self._project_file(change.file)

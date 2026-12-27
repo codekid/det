@@ -1,7 +1,7 @@
 # DET Scout
 
-**Status:** in progress. The `det-scout` server starts but has no tools yet;
-workspace, session layout and journal are in place. Work is tracked in the
+**Status:** in progress. `det-scout` can set up a source (`scout_start`, `scout_set`,
+`scout_undo`, `scout_status`), but has no tools to contact a website or get data yet. Work is tracked in the
 [DET Scout epic (#172)](https://github.com/codekid/det/issues/172) and the
 "DET Scout" GitHub Project.
 
@@ -44,6 +44,8 @@ src/det/scout/
   explain.py       # dbt errors, on top of det.runtime.explain
   run.py           # plans and pulls in a separate process with a chosen environment
   plan.py          # what one pull will do; shown, approved and enforced
+  tools.py         # what each tool does
+  settings.py      # the choices scout_set takes, in plain names
   yaml_edit.py     # change YAML values, leave other lines alone
   journal.py       # append-only journal of steps and decisions
   sandbox.py       # sandbox targets (DuckDB / BigQuery) + guard, and what an approval covers
@@ -153,21 +155,33 @@ Every tool returns plain-language `message` and `next_step` plus structured data
 
 | Tool | Writes | Confirmation | Built on |
 | --- | --- | --- | --- |
-| `scout_start(description)` | Session folder | — | new |
+| `scout_start(source, purpose)` | Session folder, new source's files | — | new |
 | `scout_templates(query)` | — | — | template catalog |
 | `scout_connect_secret(name)` | Keychain / file | The page itself | `runtime/secrets.py` |
 | `scout_secret_status(name)` | — | — | `secret_status` |
 | `scout_probe(path, params)` | — | — | `api_probe_dry_run` |
 | `scout_preview()` | — | — | `onboard_dry_run` |
-| `scout_set(decision)` | Scout's own config + journal | — (undoable) | scaffolders |
+| `scout_set(source, settings, reason, decided_by)` | Scout's own config + journal | — (undoable) | scaffolders |
 | `scout_pull(window)` | Sandbox | Elicitation | onboard chain |
-| `scout_status()` | — | — | `onboarding_status` |
+| `scout_status(source?)` | — | — | saved settings, journal, `secret_status` |
 | `scout_sample(question)` | — | — | `sample_raw`, `query_analytics` |
 | `scout_report()` | Report folder | Elicitation | `report/` |
-| `scout_undo()` | Config + journal | — | journal |
+| `scout_undo(source, step)` | Config + journal | — | journal |
 | `scout_reset()` | Deletes session sandbox data | Elicitation | new |
 | `scout_settings()` | User settings | — | `config.py` |
 | `scout_doctor()` | — | — | checks below |
+
+`scout_set` takes plain names and saves them under DET's own: `website` (`base_url`), `path`,
+`path_values` (`path_params`), `query` (`params`), `headers`, `key_name` (`auth_env`),
+`records_at` (`record_path`), `paging` (`paginator`), `max_pages`, `date_filter`
+(`interval_params`). `paging` takes the details its kind needs, such as the parameter names,
+and is refused if a pull couldn't use it. A parameter or header that looks like it holds a key
+is refused too: this goes by its name, so it can't catch every key. An error about
+`key_name` never repeats the value, which could be a real key.
+
+`scout_status` doesn't use `onboarding_status`, which loads the source's plugin. The AI can edit
+that code, so it only runs in the separate process that plans or pulls. The status shows the
+latest ten journal entries, and tells "not chosen yet" (left out) from "none" (`null`).
 
 ## Client support matrix
 
@@ -218,6 +232,8 @@ Recorded in spike #140 (PR #177), and tried again with MCP 2 and Scout's own con
   package, because one in the project could be edited to name another database. Iceberg
   table properties that move a table's files are refused, also on a table that already exists. A plugin is code and could still write
   anywhere the user can: the guard stops mistakes, not hostile code.
+- **Where keys are.** `det-scout` looks in the Keychain on macOS and in `~/DET Scout/.env.secrets`
+  elsewhere, as well as in its environment, unless `DET_SECRETS_BACKEND` says otherwise.
 - **Secrets never reach the model.** Values are entered on the connect page only;
   the model sees `secret_status` booleans.
 - **No production commands.** Scout never runs `det migrate`, prune, Airflow, or
@@ -256,7 +272,8 @@ Pull entries must name their approval id and run receipts (`write_receipt`, as p
 the sandbox lake), or give a reason why there are none, so counts and timings come from records, not the model.
 
 `scout_undo` reverts the last `scout_set` using `before`, and repeating it steps further
-back. It appends an entry whose `undoes` is the reverted `seq`; nothing is ever removed.
+back. It names the change to undo (`can_undo` in every answer), so repeating a call whose answer
+got lost can't undo a second one (`scout_undo_step`). It appends an entry whose `undoes` is the reverted `seq`; nothing is ever removed.
 If a change to several files fails part-way and one can't be put back, a second entry lists
 only the files still changed, and its `replaces` is the `seq` of the first. Readers skip
 replaced entries.
