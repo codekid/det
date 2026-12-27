@@ -12,10 +12,11 @@ import fcntl
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,9 @@ from anyio.streams.buffered import BufferedByteReceiveStream
 
 from det.errors import DetError
 from det.logging import get_logger, scrub_secrets
+from det.runtime.meta import resolve_interval
 from det.scaffold.onboard import PiiMode
+from det.scout.plan import PullPlan
 from det.scout.sandbox import refuse_links
 from det.scout.secret_names import hide_value, is_setting
 from det.scout.session import Session
@@ -110,63 +113,128 @@ def _credential(session: Session, names: Sequence[str], env: Mapping[str, str]) 
     return {}
 
 
-async def run_pull(
+async def plan_pull(
     session: Session,
     *,
     interval_start: str,
     interval_end: str,
     pii: PiiMode = "none",
     secrets: Sequence[str] = (),
-    on_step: OnStep | None = None,
+) -> PullPlan:
+    """Work out what a pull would do, for a person to confirm. Scout writes nothing here.
+
+    In a process of its own too, because it loads the source's plugin. That process gets no
+    secrets.
+    """
+    refuse_links(session)  # before the plugin loads
+    try:
+        interval_start, interval_end = resolve_interval(interval_start, interval_end)
+    except ValueError as exc:
+        raise ScoutRunError(
+            "The dates must be valid, and the end must be after the start.", code="scout_dates"
+        ) from exc
+    env = await anyio.to_thread.run_sync(run_env, session)
+    job = {"pipeline": session.source_id, "plan_only": True}
+    found: dict[str, Any] | None = None
+    async with _worker(
+        session, job, env | {"PYTHONDONTWRITEBYTECODE": "1"}, subprocess.DEVNULL
+    ) as process:
+        async for event in _events(process):
+            if "plan" in event:
+                found = event["plan"]
+                break
+    if found is None:
+        raise _died()
+    credentials, needs_key = found.pop("credentials"), found.pop("needs_key")
+    saved = await anyio.to_thread.run_sync(_credential, session, credentials, env)
+    if credentials and needs_key and not saved:
+        raise _not_saved(credentials[0])
+    for name in secrets:
+        if not await anyio.to_thread.run_sync(_credential, session, [name], env):
+            raise _not_saved(name)
+    return PullPlan(
+        interval_start=interval_start,
+        interval_end=interval_end,
+        pii=pii,
+        credential=next(iter(saved), None),
+        secrets=tuple(secrets),
+        **found,
+    )
+
+
+async def run_pull(
+    session: Session, plan: PullPlan, *, on_step: OnStep | None = None
 ) -> dict[str, Any]:
     """Pull one interval into the sandbox and build its models (``run_onboard``).
 
-    Returns ``rows``, ``schema_drafted`` and ``scaffolded``. Cancelling stops the run and
-    everything it started. The caller owns the approval, made with ``sandbox.pull_argv``.
+    Refused if the pipeline or plugin code changed since *plan* was made. Returns ``rows``,
+    ``schema_drafted`` and ``scaffolded``. Cancelling stops the run and everything it
+    started. The caller owns the approval: ``det.scout.confirm`` asks for it.
     """
-    env = await anyio.to_thread.run_sync(run_env, session, secrets)
+    env = await anyio.to_thread.run_sync(run_env, session, plan.secrets)
     job = {
         "pipeline": session.source_id,
-        "interval_start": interval_start,
-        "interval_end": interval_end,
-        "pii": pii,
-        "secrets": [name for name in secrets if name in env],
+        "plan_only": False,
+        "interval_start": plan.interval_start,
+        "interval_end": plan.interval_end,
+        "pii": plan.pii,
+        "secrets": [name for name in plan.secrets if name in env],
+        "config_digest": plan.config_digest,
+        "host": plan.host,
+        "max_pages": plan.max_pages,
     }
     refuse_links(session)  # the lock file could be a link too
     with _one_run_at_a_time(session) as lock, _sandbox_log(session) as log:
-        async with await anyio.open_process(
-            # -P: a file in the workspace must not shadow a Python module.
-            [sys.executable, "-P", "-m", "det.scout._worker", json.dumps(job)],
-            stderr=log,
-            cwd=session.workspace.root,
-            env=env,
-            start_new_session=True,
-            pass_fds=(lock,),  # if the server dies, held until the run is gone too
-        ) as process:
-            try:
-                async for event in _events(process):
-                    if "credential" in event:
-                        found = await anyio.to_thread.run_sync(
-                            _credential, session, event["credential"], env
-                        )
-                        assert process.stdin is not None  # noqa: S101 - open_process pipes it
-                        await process.stdin.send(json.dumps(found).encode() + b"\n")
-                    if "step" in event and on_step is not None:
-                        try:
-                            await on_step(*event["step"])
-                        except Exception as exc:  # noqa: BLE001 - progress must not end a run
-                            logger.warning("scout progress callback failed", error=repr(exc))
-                    if "result" in event:
-                        return event["result"]
-                    if "error" in event:
-                        raise ScoutRunError(
-                            event["error"], code=event["code"], details=event["details"]
-                        )
-            finally:
-                # The whole group: dbt is a process of its own.
-                with suppress(ProcessLookupError, PermissionError):
-                    os.killpg(process.pid, signal.SIGKILL)
-    raise ScoutRunError("The run stopped unexpectedly.", code="scout_run_died")
+        async with _worker(session, job, env, log, pass_fds=(lock,)) as process:
+            async for event in _events(process):
+                if "credential" in event:
+                    # Only the confirmed one, even if another it asks for is saved.
+                    names = [name for name in event["credential"] if name == plan.credential]
+                    found = await anyio.to_thread.run_sync(_credential, session, names, env)
+                    assert process.stdin is not None  # noqa: S101 - open_process pipes it
+                    await process.stdin.send(json.dumps(found).encode() + b"\n")
+                if "step" in event and on_step is not None:
+                    try:
+                        await on_step(*event["step"])
+                    except Exception as exc:  # noqa: BLE001 - progress must not end a run
+                        logger.warning("scout progress callback failed", error=repr(exc))
+                if "result" in event:
+                    return event["result"]
+    raise _died()
+
+
+def _died() -> ScoutRunError:
+    return ScoutRunError("The run stopped unexpectedly.", code="scout_run_died")
+
+
+def _not_saved(name: str) -> ScoutRunError:
+    return ScoutRunError(f"No key is saved under the name {name}.", code="secret_not_set")
+
+
+@asynccontextmanager
+async def _worker(
+    session: Session,
+    job: Mapping[str, Any],
+    env: Mapping[str, str],
+    log: int,
+    pass_fds: tuple[int, ...] = (),
+) -> AsyncIterator[Process]:
+    """The process that loads the source. Stopped, with all it started, on the way out."""
+    async with await anyio.open_process(
+        # -P: a file in the workspace must not shadow a Python module.
+        [sys.executable, "-P", "-m", "det.scout._worker", json.dumps(job)],
+        stderr=log,
+        cwd=session.workspace.root,
+        env=env,
+        start_new_session=True,
+        pass_fds=pass_fds,  # the lock: if the server dies, held until the run is gone too
+    ) as process:
+        try:
+            yield process
+        finally:
+            # The whole group: dbt is a process of its own.
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
 
 
 @contextmanager
@@ -221,7 +289,10 @@ async def _events(process: Process) -> AsyncIterator[dict[str, Any]]:
             line = await stream.receive_until(b"\n", _MAX_EVENT_BYTES)
         except (anyio.EndOfStream, anyio.IncompleteRead, anyio.DelimiterNotFound):
             return
-        yield json.loads(line)
+        event = json.loads(line)
+        if "error" in event:
+            raise ScoutRunError(event["error"], code=event["code"], details=event["details"])
+        yield event
 
 
 def _private(path: str, flags: int) -> int:

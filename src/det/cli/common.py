@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import typer
@@ -10,13 +9,12 @@ import typer
 from det.cli.app import logger
 from det.runtime.approval import (
     ApprovalError,
+    approval_heartbeat,
     claim_approval,
     consume_approval,
     require_approvals_enabled,
-    touch_approval_heartbeat,
 )
 from det.runtime.approval_bound import APPROVAL_BOUND_PARAMS as _BOUND_PARAMS
-from det.runtime.approval_store import DEFAULT_HEARTBEAT_INTERVAL_SEC
 from det.runtime.dbt_runner import analytics_exclude
 from det.runtime.lake import (
     is_split_lake_configured,
@@ -261,36 +259,18 @@ def _claimed_approval_work(
     settings=None,
 ) -> Iterator[None]:
     """Heartbeat while claimed; on failure print recovery hints then re-raise."""
-
-    stop = threading.Event()
-    thread: threading.Thread | None = None
-    if claimed and approval and project_root is not None:
-        root = project_root
-        active_settings = settings
-
-        def _loop() -> None:
-            while not stop.wait(DEFAULT_HEARTBEAT_INTERVAL_SEC):
-                try:
-                    touch_approval_heartbeat(root, approval, settings=active_settings)
-                except Exception:
-                    logger.debug(
-                        "approval heartbeat touch failed",
-                        approval_id=approval,
-                        exc_info=True,
-                    )
-
-        thread = threading.Thread(target=_loop, name=f"det-approval-hb-{approval}", daemon=True)
-        thread.start()
+    beat = (
+        approval_heartbeat(project_root, approval, settings=settings)
+        if claimed and approval and project_root is not None
+        else nullcontext()
+    )
     try:
-        yield
+        with beat:
+            yield
     except BaseException:
         if claimed and approval:
             _approval_failure_hint(approval)
         raise
-    finally:
-        stop.set()
-        if thread is not None:
-            thread.join(timeout=1.0)
 
 
 def _gate_approval(

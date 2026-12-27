@@ -59,6 +59,7 @@ _SQL_ERRORS = (
 # DET's own messages for these quote the URL, which can hold data.
 _HTTP_REASONS = {
     "http_insecure": "refusing to send a credential over plain http; use https",
+    "http_other_host": "refusing to send a credential to a website other than base_url's",
     "url_blocked": "the URL needs http(s), a hostname, and an address that isn't private",
 }
 

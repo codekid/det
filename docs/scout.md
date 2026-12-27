@@ -42,10 +42,11 @@ src/det/scout/
   project/         # dbt project and macros installed there
   secret_names.py  # which secrets a run may get, and masking them
   explain.py       # dbt errors, on top of det.runtime.explain
-  run.py           # pulls in a separate process with a chosen environment
+  run.py           # plans and pulls in a separate process with a chosen environment
+  plan.py          # what one pull will do; shown, approved and enforced
   yaml_edit.py     # change YAML values, leave other lines alone
   journal.py       # append-only journal of steps and decisions
-  sandbox.py       # sandbox targets (DuckDB / BigQuery) + guard
+  sandbox.py       # sandbox targets (DuckDB / BigQuery) + guard, and what an approval covers
   confirm.py       # elicitation confirm -> create/claim/consume approval
   config.py        # scout.yaml loading, precedence, locks
   secrets_page.py  # one-time localhost page -> keychain/file backend
@@ -89,9 +90,15 @@ everything it started when it is cancelled or the server exits. Only one runs at
 and `iceberg` destinations are allowed (`scout_target_not_sandbox`), because the others
 write outside the sandbox. A schema must be in the workspace's `schemas/` (`scout_schema_path`).
 
-A pipeline names its own credential and its own host, and the AI can edit both. So before a
-tool can start a run, the confirmation (#146) must show the secret's name and the host, and
-the approval must cover them.
+A pipeline names its own credential and its own host, and the AI can edit both. So the
+confirmation shows both, and the approval covers them plus a digest of the pipeline, plugin
+code and dbt SQL in the workspace. Any edit after the answer and before dbt starts stops the run
+(`scout_plan_changed`), and a run gets only the credential that was shown.
+Keys are removed again before dbt runs.
+
+The host is known only for a `RestApiSource` that just sets options. DET sends its key to
+that host only, also when the API returns a next-page link to another one. For other plugins
+the form says that the source can contact any website.
 
 Secrets come from the user's environment, Keychain, or a secrets file. With the `file`
 backend, `DET_SECRETS_FILE` must be an absolute path: Scout doesn't read a team project's
@@ -181,16 +188,20 @@ Recorded in spike #140 (PR #177, `tests/mcp/scout_spike/`).
 
 ## Safety
 
-- **Writes only through UI confirmation.** `confirm.py` shows an MCP elicitation form
-  describing the plan in plain words. On accept it builds the canonical argv
-  (`sandbox.pull_argv`: `onboard_write_argv` plus the DuckDB file, to which #146 must add the
-  secret's name and the host), calls `create_approval(...,
-  approved_by="<user>@scout")`, then claims, runs, and consumes it. The command
-  is `scout-pull`, so `det onboard` can't use the approval against the user's own database.
-  Two things need no confirmation: starting a session, which only creates folders and setup
-  files, and config changes in Scout's own project, which are journaled and can be undone.
+- **Writes only through UI confirmation.** `confirm.py` works out the plan (`plan_pull`, in
+  a separate process without secrets), then shows it in plain words in an MCP elicitation
+  form. On accept it builds the canonical argv (`sandbox.pull_argv`), calls
+  `create_approval(..., approved_by="<user>@scout")`, then claims, runs, and consumes it. Any
+  other answer writes nothing. Planning does load the plugin, so code at the top of a plugin
+  file runs before the answer, without any keys. As with the CLI, a failed run leaves its approval `claimed`.
+  The command is `scout-pull`, so `det onboard` can't use the approval against the user's own
+  database. Two things need no confirmation: starting a session, which only creates folders
+  and setup files, and config changes in Scout's own project, which are journaled and can be
+  undone. The form makes sure a person is asked. It can't stop an AI that controls the
+  computer, or a client set to answer forms by itself.
 - **Fallback** for clients without elicitation (Claude Desktop): a one-time localhost
-  confirm page. Never "reply yes in chat" — the model can type that.
+  confirm page, not built yet (`scout_confirm_unsupported`). Scout will open it itself and
+  keep its address from the model, which could otherwise answer it. Never "reply yes in chat" — the model can type that.
 - **Sandbox guard.** Every write target (lake roots, DuckDB file, BigQuery
   project/dataset) must be the session's confirmed sandbox, else
   `scout_target_not_sandbox`. The target is in the approval `plan_digest`, so an

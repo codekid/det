@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import anyio
@@ -15,6 +16,7 @@ import duckdb
 import pytest
 
 from det.runtime.approval import create_approval
+from det.scout.plan import PullPlan, config_digest
 from det.scout.run import ScoutRunError, run_env, run_pull
 from det.scout.secret_names import is_setting
 from det.scout.session import Session, open_session
@@ -116,7 +118,9 @@ def test_a_destination_changed_during_a_run_is_not_used(session: Session, tmp_pa
     assert new != PIPELINE
     # Changed after the check and before the load, as another window could.
     _plugin(session, f"Path('configs/pipelines/acme/widgets.yaml').write_text({new!r})")
-    assert _pull(session)["rows"] == 1
+    with pytest.raises(ScoutRunError) as err:
+        _pull(session)
+    assert err.value.code == "scout_plan_changed"
     assert not outside.exists()
 
 
@@ -169,13 +173,27 @@ def _configure(session: Session, old: str, new: str) -> None:
     path.write_text(path.read_text().replace(old, new))
 
 
-def _pull(session: Session, day: int = 1, **kwargs) -> dict:
+def _pull(session: Session, day: int = 1, secrets: Sequence[str] = (), **kwargs) -> dict:
     async def pull() -> dict:
-        return await run_pull(
-            session, interval_start=f"2026-01-0{day}", interval_end=f"2026-01-0{day + 1}", **kwargs
-        )
+        return await run_pull(session, _plan(session, day, secrets), **kwargs)
 
     return anyio.run(pull)
+
+
+def _plan(session: Session, day: int = 1, secrets: Sequence[str] = ()) -> PullPlan:
+    """As ``plan_pull`` makes it, without starting another process."""
+    config = session.workspace.root / "configs/pipelines/acme/widgets.yaml"
+    named = re.search(r"auth_env: (\w+)", config.read_text())
+    return PullPlan(
+        interval_start=f"2026-01-0{day}",
+        interval_end=f"2026-01-0{day + 1}",
+        pii="none",
+        credential=named[1] if named else "ACME_KEY",
+        secrets=tuple(secrets),
+        host=None,
+        max_pages=None,
+        config_digest=config_digest(session.workspace.root, "acme.widgets"),
+    )
 
 
 def _ids(session: Session) -> list[int]:
@@ -485,7 +503,7 @@ def test_cancelling_stops_everything_and_the_next_run_works(session: Session) ->
 
     async def cancel_once_started() -> None:
         async with anyio.create_task_group() as tasks:
-            tasks.start_soon(lambda: run_pull(session, **DAY))
+            tasks.start_soon(lambda: run_pull(session, _plan(session)))
             with anyio.fail_after(20):
                 while not pids.exists() or len(pids.read_text().split()) < 2:
                     await anyio.sleep(0.05)
@@ -502,7 +520,16 @@ DAY = {"interval_start": "2026-01-01", "interval_end": "2026-01-02"}
 
 
 def _start_worker(session: Session) -> subprocess.Popen[bytes]:
-    job = {"pipeline": "acme.widgets", "pii": "none", "secrets": [], **DAY}
+    job = {
+        "pipeline": "acme.widgets",
+        "plan_only": False,
+        "config_digest": config_digest(session.workspace.root, "acme.widgets"),
+        "pii": "none",
+        "secrets": [],
+        "host": None,
+        "max_pages": None,
+        **DAY,
+    }
     return subprocess.Popen(
         [sys.executable, "-P", "-m", "det.scout._worker", json.dumps(job)],
         stdin=subprocess.PIPE,
@@ -545,7 +572,7 @@ def test_one_pull_at_a_time(session: Session) -> None:
     async def on_step(number: int, *_rest: object) -> None:
         if number == 1:
             with pytest.raises(ScoutRunError) as err:
-                await run_pull(other, **DAY)
+                await run_pull(other, _plan(session))
             errors.append(err.value)
 
     assert _pull(session, on_step=on_step)["rows"] == 1

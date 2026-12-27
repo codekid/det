@@ -12,7 +12,8 @@ from typing import NoReturn
 
 from det.errors import DetConfigError
 from det.runtime.approval import onboard_write_argv
-from det.scaffold.onboard import PiiMode
+from det.runtime.discovery import project_sources_dir
+from det.scout.plan import PullPlan
 from det.scout.session import Session
 
 # Not "onboard": `det onboard` must not accept a Scout approval, because it takes the dbt
@@ -20,20 +21,25 @@ from det.scout.session import Session
 PULL_COMMAND = "scout-pull"
 
 
-def pull_argv(
-    session: Session, *, interval_start: str, interval_end: str, pii: PiiMode = "none"
-) -> list[str]:
-    """What an approval for a pull covers, including where it writes.
+def pull_argv(session: Session, plan: PullPlan) -> list[str]:
+    """What an approval for a pull covers: what it fetches, with which keys, and where to.
 
-    Refuses links, because the approval itself is saved there. Does not
-    cover the secret's name or the host yet: the confirmation (#146) must add both before
-    any tool starts a pull.
+    Refuses links, because the approval itself is saved in the sandbox.
     """
     refuse_links(session)
     argv = onboard_write_argv(
-        session.source_id, interval_start, interval_end, pii=pii, lake_path=str(session.lake)
+        session.source_id,
+        plan.interval_start,
+        plan.interval_end,
+        pii=plan.pii,
+        lake_path=str(session.lake),
     )
-    return ["pull", *argv[1:], "--duckdb", str(session.duckdb_path)]
+    argv = ["pull", *argv[1:], "--duckdb", str(session.duckdb_path)]
+    argv += ["--host", plan.host or "any"]
+    for name in (plan.credential, *plan.secrets):
+        if name:
+            argv += ["--secret-name", name]
+    return [*argv, "--config-digest", plan.config_digest]
 
 
 def refuse_links(session: Session) -> None:
@@ -43,7 +49,9 @@ def refuse_links(session: Session) -> None:
     one. Checked before every pull, because a link can appear after the session was opened.
     """
     onboard = session.workspace.root / ".det" / "onboard"  # run_onboard's markers
-    folders = (session.dir, *session.workspace.init_dirs, session.report_dir, onboard)
+    # Nothing writes to sources, but a link there would hide plugin code from the approval.
+    sources = project_sources_dir(session.workspace.root)
+    folders = (session.dir, *session.workspace.init_dirs, session.report_dir, onboard, sources)
     for path in (*session.write_paths, *folders):
         if Path(os.path.realpath(path)) != path:
             _refuse(path)
@@ -57,8 +65,9 @@ def refuse_links(session: Session) -> None:
 def _refuse(path: Path) -> NoReturn:
     target = os.path.realpath(path)
     raise DetConfigError(
-        f"{path} is a link, or is inside one, and leads to {target}. Scout could write outside "
-        "its sandbox. Replace the link with a real folder or file, then try again.",
+        f"{path} is a link, or is inside one, and leads to {target}, so Scout can't be "
+        "sure what it reads and writes. Replace the link with a real folder or file, then try "
+        "again.",
         code="scout_target_not_sandbox",
         details={"path": str(path), "target": target},
     )

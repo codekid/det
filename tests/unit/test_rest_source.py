@@ -120,13 +120,22 @@ def test_rest_bearer_refuses_a_plain_http_next_link() -> None:
     from det.sources.rest import _https_bearer  # noqa: PLC0415
 
     _client, rest_auth, _p = require_dlt_rest()
-    auth = _https_bearer(rest_auth, "tok-123")
+    auth = _https_bearer(rest_auth, "tok-123", "https://api.example.com/v1")
     ok = auth(requests.Request("GET", "https://api.example.com/v1?page=2").prepare())
     assert ok.headers["Authorization"] == "Bearer tok-123"
     plain = requests.Request("GET", "http://api.example.com/v1?page=2").prepare()
     with pytest.raises(HttpError, match="plain http"):
         auth(plain)
     assert "Authorization" not in plain.headers
+    auth(requests.Request("GET", "https://API.example.com:443/v1?page=3").prepare())
+    for url in ("https://other.example/v1?page=2", "https://api.example.com:8443/v1"):
+        other = requests.Request("GET", url).prepare()
+        with pytest.raises(HttpError, match="another website") as err:
+            auth(other)
+        assert err.value.code == "http_other_host" and "Authorization" not in other.headers
+    accented = "https://bücher.example/v1"
+    request = requests.Request("GET", accented).prepare()
+    assert "Authorization" in _https_bearer(rest_auth, "tok-123", accented)(request).headers
 
 
 def test_cli_init_source_rejects_duplicate_params(tmp_path: Path) -> None:

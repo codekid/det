@@ -23,7 +23,9 @@ import os
 import re
 import secrets
 import socket
-from collections.abc import Sequence
+import threading
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -421,6 +423,31 @@ def touch_approval_heartbeat(
 ) -> dict[str, Any]:
     """Advisory heartbeat while a CLI claim is held."""
     return _store(project_root, settings=settings).touch_heartbeat(approval_id, now=now)
+
+
+@contextmanager
+def approval_heartbeat(
+    project_root: Path, approval_id: str, *, settings: Any | None = None
+) -> Iterator[None]:
+    """Touch a claimed approval's heartbeat for as long as the block runs."""
+    stop = threading.Event()
+
+    def loop() -> None:
+        while not stop.wait(DEFAULT_HEARTBEAT_INTERVAL_SEC):
+            try:
+                touch_approval_heartbeat(project_root, approval_id, settings=settings)
+            except Exception:
+                logger.debug(
+                    "approval heartbeat touch failed", approval_id=approval_id, exc_info=True
+                )
+
+    thread = threading.Thread(target=loop, name=f"det-approval-hb-{approval_id}", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=1.0)
 
 
 def describe_approval_record(

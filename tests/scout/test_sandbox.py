@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import anyio
@@ -9,12 +10,22 @@ import pytest
 
 from det.errors import DetConfigError
 from det.runtime.approval import ApprovalError, claim_approval, create_approval, onboard_write_argv
+from det.scout.plan import PullPlan
 from det.scout.run import run_pull
 from det.scout.sandbox import PULL_COMMAND, pull_argv, refuse_links
 from det.scout.session import Session, open_session
 from det.scout.workspace import resolve_workspace
 
 DAY = {"interval_start": "2026-01-01", "interval_end": "2026-01-02"}
+PLAN = PullPlan(
+    **DAY,
+    pii="none",
+    credential="ACME_KEY",
+    secrets=("OTHER_KEY",),
+    host="api.acme.com",
+    max_pages=5,
+    config_digest="abc",
+)
 
 
 @pytest.fixture
@@ -25,7 +36,7 @@ def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Session:
 
 def _pull(session: Session) -> None:
     async def pull() -> None:
-        await run_pull(session, **DAY)
+        await run_pull(session, PLAN)
 
     anyio.run(pull)
 
@@ -42,6 +53,7 @@ def _pull(session: Session) -> None:
         "configs/pipelines/acme",
         "scout/acme.widgets",
         ".det/onboard",
+        "sources/acme",
         ".det/scout/.run.lock",
     ],
 )
@@ -101,7 +113,7 @@ def _claim(session: Session, approval: str, command: str, argv: list[str]) -> No
 
 
 def test_an_approval_works_only_for_its_own_sandbox(session: Session, tmp_path: Path) -> None:
-    argv = pull_argv(session, **DAY)
+    argv = pull_argv(session, PLAN)
     assert str(session.lake) in argv and str(session.duckdb_path) in argv
     approval = create_approval(
         session.workspace.root,
@@ -113,8 +125,17 @@ def test_an_approval_works_only_for_its_own_sandbox(session: Session, tmp_path: 
     )["id"]
 
     moved = Session(resolve_workspace(home=tmp_path / "elsewhere"), session.source_id)
-    other_file = [*argv[:-1], str(tmp_path / "team.duckdb")]
-    for other in (pull_argv(moved, **DAY), other_file):
+    changed = [
+        replace(PLAN, **{field: value})
+        for field, value in {
+            "interval_end": "2026-01-03",
+            "credential": "TEAM_KEY",
+            "secrets": (),
+            "host": "evil.example",
+            "config_digest": "def",
+        }.items()
+    ]
+    for other in (pull_argv(moved, PLAN), *(pull_argv(session, plan) for plan in changed)):
         with pytest.raises(ApprovalError) as err:
             _claim(session, approval, PULL_COMMAND, other)
         assert err.value.code == "approval_argv_mismatch"
@@ -134,5 +155,5 @@ def test_a_linked_approvals_folder_is_refused_before_an_approval(
     session.lake.mkdir()
     (session.lake / "approvals").symlink_to(tmp_path / "team")
     with pytest.raises(DetConfigError) as err:
-        pull_argv(session, **DAY)
+        pull_argv(session, PLAN)
     assert err.value.code == "scout_target_not_sandbox"

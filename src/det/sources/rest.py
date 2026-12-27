@@ -20,6 +20,8 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
+import requests
+
 from det.errors import DetConfigError
 from det.logging import get_logger
 from det.optional_deps import require_dlt_rest
@@ -101,16 +103,29 @@ def build_paginator(spec: Any) -> Any:
         raise RestConfigError(f"paginator {kind!r}: {exc}") from None
 
 
-def _https_bearer(rest_auth: Any, token: str) -> Any:
-    """Bearer auth that refuses any non-https request, including next-page links."""
+def _https_bearer(rest_auth: Any, token: str, base_url: str) -> Any:
+    """Bearer auth for *base_url*'s host over https only, including next-page links."""
+    # Spelled as requests will spell it: bücher.example becomes xn--bcher-kva.example.
+    home = str(requests.Request("GET", base_url).prepare().url)
+
+    def site(url: str) -> tuple[str | None, int]:
+        parts = urllib.parse.urlsplit(url)
+        return parts.hostname, parts.port or 443
 
     class HttpsBearerTokenAuth(rest_auth.BearerTokenAuth):
         def __call__(self, request: Any) -> Any:
-            if urllib.parse.urlsplit(str(request.url or "")).scheme != "https":
+            url = str(request.url or "")
+            if urllib.parse.urlsplit(url).scheme != "https":
                 raise HttpError(
                     "refusing to send a credential over plain http; "
-                    f"the API returned a non-https URL: {str(request.url).split('?')[0]}",
+                    f"the API returned a non-https URL: {url.split('?')[0]}",
                     code="http_insecure",
+                )
+            if site(url) != site(home):
+                raise HttpError(
+                    "refusing to send a credential to another website; "
+                    f"the API returned a link to {site(url)[0]}",
+                    code="http_other_host",
                 )
             return super().__call__(request)
 
@@ -223,7 +238,7 @@ class RestApiSource:
                 )
         client = RESTClient(
             base_url=base_url,
-            auth=_https_bearer(rest_auth, token) if token else None,
+            auth=_https_bearer(rest_auth, token, base_url) if token else None,
             paginator=build_paginator(config.get("paginator")),
             headers=headers,
             session=session,
