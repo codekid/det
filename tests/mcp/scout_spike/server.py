@@ -1,19 +1,11 @@
-"""Minimal FastMCP prototype for spike #140.
+"""Small server for trying Scout's confirmation and progress in a real MCP client.
 
-Tests two things about each MCP client:
-  1. Form elicitation  – ``scout_confirm`` asks the user to approve a plan.
-  2. Progress notifications – ``scout_progress`` reports 5 steps with a 0.5-s delay.
+It pulls nothing and writes nothing. ``scout_confirm`` runs Scout's own confirmation code
+(``det.scout.confirm``) on a made-up plan, and says how the client asked the question.
 
-Usage (manual, in each client under test):
-    uv run python -m tests.mcp.scout_spike.server   # or launch via mcp.json
+Usage: start it from the client's MCP settings, then ask the client to call ``scout_confirm``.
 
-Observed results:
-  Cursor          elicit → native form card (approved + note fields);
-                  progress → live step message shown in tool call UI (token sent)
-  Claude Desktop  elicit → not supported (McpError -32601 METHOD_NOT_FOUND);
-                  progress → not supported (no progressToken sent; notifications dropped)
-  Claude Code     elicit → native form (accept confirmed; decline/cancel untested);
-                  progress → live step message + percentage shown (token sent)
+Results are in the client support matrix in ``docs/scout.md``.
 
 Design rule: always put critical status in the tool's return value. Progress and
 elicitation are progressive enhancements; Claude Desktop needs neither.
@@ -22,65 +14,74 @@ elicitation are progressive enhancements; Claude Desktop needs neither.
 from __future__ import annotations
 
 import asyncio
+import tempfile
+from pathlib import Path
 
-from mcp.server.elicitation import AcceptedElicitation
-from mcp.server.fastmcp import Context, FastMCP
-from mcp.shared.exceptions import McpError
-from mcp.types import METHOD_NOT_FOUND
-from pydantic import BaseModel, Field
+from mcp.server.mcpserver import Context
+from mcp.types import InputRequiredResult
 
-mcp = FastMCP("scout-spike", instructions="Spike server for elicitation/progress testing.")
+from det.scout import confirm
+from det.scout.plan import PullPlan
+from det.scout.server import build_server
+from det.scout.session import Session
+from det.scout.workspace import Workspace
 
+mcp = build_server("scout-spike", "Test server for Scout's confirmation and progress.")
 
-class _Confirm(BaseModel):
-    # MCP elicitation allows only primitive types with non-null defaults.
-    approved: bool = Field(description="Approve this action?")
-    note: str = Field(default="", description="Optional note (leave blank to skip).")
-
-
-@mcp.tool(description="Ask the user to confirm a scouting action via elicitation form.")
-async def scout_confirm(plan: str, ctx: Context) -> str:
-    """Show the user the *plan* and ask them to approve it.
-
-    Returns one of:
-        ``accepted``  – user clicked Approve
-        ``declined``  – user clicked Decline
-        ``cancelled`` – user dismissed without choosing
-        ``unsupported`` – client raised NotImplementedError or McpError METHOD_NOT_FOUND
-    """
-    try:
-        result = await ctx.elicit(
-            f"Scout action: {plan}\n\nDo you approve?",
-            _Confirm,
-        )
-    except NotImplementedError as exc:
-        return f"unsupported: {exc}"
-    except McpError as exc:
-        if exc.error.code != METHOD_NOT_FOUND:
-            raise
-        return "unsupported: method not found (client does not implement elicitation)"
-    if isinstance(result, AcceptedElicitation):
-        note = result.data.note or ""
-        return f"accepted (approved={result.data.approved}, note={note!r})"
-    return result.action  # "decline" or "cancel"
+# Building these creates no files.
+_SESSION = Session(Workspace(Path(tempfile.gettempdir()) / "DET Scout test"), "acme.widgets")
+_PLAN = PullPlan(
+    interval_start="2026-01-01",
+    interval_end="2026-01-08",
+    pii="none",
+    credential="ACME_KEY",
+    secrets=(),
+    host="api.acme.com",
+    max_pages=3,
+    config_digest="",
+)
 
 
-@mcp.tool(description="Emit 5 progress notifications with a half-second gap, then return.")
+@mcp.tool()
+async def scout_confirm(ctx: Context) -> str | InputRequiredResult:
+    """Ask the person to confirm a made-up pull. This is a test: nothing is pulled."""
+    if ctx.request_state is not None:
+        _, agreed = confirm._answered(_SESSION, ctx, ctx.request_state)
+        way = "form, answered in a second call"
+    elif confirm._form_needs_second_call(ctx):
+        return confirm._question(_SESSION, _PLAN)
+    else:
+        way = "form, answered while the tool waited"
+        in_browser = confirm.ask_in_browser
+
+        async def noted(question: str, *, yes: str) -> bool:
+            nonlocal way
+            way = "browser page"
+            return await in_browser(question, yes=yes)
+
+        confirm.ask_in_browser = noted
+        try:
+            agreed = await confirm._ask(ctx, confirm.describe(_SESSION, _PLAN))
+        finally:
+            confirm.ask_in_browser = in_browser
+    forms = ctx.client_capabilities is not None and ctx.client_capabilities.elicitation is not None
+    return (
+        f"Answer: {'yes' if agreed else 'no'}. Asked with: {way}. "
+        f"Protocol: {ctx.protocol_version}. The app says it has forms: {'yes' if forms else 'no'}. "
+        "This was a test, so nothing was pulled."
+    )
+
+
+@mcp.tool()
 async def scout_progress(ctx: Context) -> str:
-    """Test whether this client displays MCP progress notifications.
-
-    Returns ``progress_complete`` with a note on whether the client sent a
-    ``progressToken``. Without a token, notifications are silently dropped by
-    the SDK and never reach the client UI.
-    """
-    has_token = bool(ctx.request_context.meta and ctx.request_context.meta.progressToken)
+    """Send five progress messages, half a second apart, to see whether the client shows them."""
+    # Without a token the SDK drops the messages.
+    token = (ctx.request_context.meta or {}).get("progress_token")
     steps = ["connecting", "probing", "sampling", "masking", "done"]
-    total = float(len(steps))
-    for i, step in enumerate(steps):
-        await ctx.report_progress(progress=float(i + 1), total=total, message=step)
+    for number, step in enumerate(steps, start=1):
+        await ctx.report_progress(progress=number, total=len(steps), message=step)
         await asyncio.sleep(0.5)
-    token_note = "progressToken=yes" if has_token else "progressToken=no (notifications dropped)"
-    return f"progress_complete ({token_note})"
+    return f"progress_complete (progress token sent: {'no' if token is None else 'yes'})"
 
 
 def main() -> None:  # pragma: no cover

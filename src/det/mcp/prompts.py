@@ -74,7 +74,7 @@ def skill_description(skill_dir: str, *, root: Path | None = None) -> str:
 
 
 def register_skill_prompts(mcp: _PromptRegistry) -> None:
-    """Register one FastMCP prompt per Cursor skill."""
+    """Register one MCPServer prompt per Cursor skill."""
     prompt = mcp.prompt
     for prompt_name, skill_dir in SKILL_PROMPTS.items():
         description = skill_description(skill_dir)

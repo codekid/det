@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
+import anyio
+import pytest
 import yaml
+from mcp import Client
+from mcp.shared.exceptions import MCPError
 
 from det.mcp.resources import pipeline_yaml, readme_pointer, schema_yaml_nested
 from det.mcp.server import create_server
@@ -26,7 +31,7 @@ def test_resources_read_pipeline_and_schema(tmp_path: Path, monkeypatch):
 
 def test_create_server_registers_tools():
     server = create_server()
-    # FastMCP keeps tools on _tool_manager
+    # MCPServer keeps tools on _tool_manager
     names = sorted(server._tool_manager._tools)
     for expected in (
         "list_pipelines",
@@ -126,3 +131,40 @@ def test_tool_string_int_params_have_descriptions():
             if not _param_description(prop).strip():
                 missing.append(f"{name}.{pname}")
     assert missing == []
+
+
+def test_tools_run_one_at_a_time():
+    """MCP 2 runs them on threads, and some reload the shared plugin modules."""
+    server, running, most = create_server(), [], []
+
+    @server.tool()
+    def slow() -> str:
+        running.append(1)
+        most.append(len(running))
+        time.sleep(0.05)
+        running.pop()
+        return "done"
+
+    async def main() -> None:
+        async with anyio.create_task_group() as tasks:
+            for _ in range(4):
+                tasks.start_soon(server.call_tool, "slow", {})
+
+    anyio.run(main)
+    assert most == [1, 1, 1, 1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_a_resource_that_is_not_there_says_why(tmp_path: Path, monkeypatch, mode: str):
+    monkeypatch.setenv("DET_PROJECT_ROOT", str(tmp_path))
+    (tmp_path / "configs" / "pipelines").mkdir(parents=True)
+    (tmp_path / "configs" / "pipelines" / "demo.yaml").write_text("name: demo\n")
+
+    async def read(uri: str) -> str:
+        async with Client(create_server(), mode=mode) as client:
+            with pytest.raises(MCPError) as err:
+                await client.read_resource(uri)
+            return str(err.value)
+
+    assert "not found" in anyio.run(read, "det://pipelines/dmeo")
+    assert "schema not found: demo.yaml" in anyio.run(read, "det://schemas/demo.yaml")

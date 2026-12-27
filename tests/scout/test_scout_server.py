@@ -6,7 +6,6 @@ import os
 import subprocess
 import sys
 import tomllib
-from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -83,14 +82,59 @@ def test_stdio_handshake(tmp_path: Path) -> None:
             ClientSession(
                 read,
                 write,
-                read_timeout_seconds=timedelta(seconds=60),
+                read_timeout_seconds=60,
                 message_handler=on_message,
             ) as client,
         ):
             info = await client.initialize()
             tools = await client.list_tools()
-            return info.serverInfo.name, [t.name for t in tools.tools]
+            return info.server_info.name, [t.name for t in tools.tools]
 
     assert anyio.run(session) == ("det-scout", [])
     # The client reports any non-JSON stdout line as an exception message.
     assert not [m for m in received if isinstance(m, Exception)]
+
+
+def test_the_newest_protocol_works_over_stdio(tmp_path: Path) -> None:
+    pytest.importorskip("mcp")
+    import anyio  # noqa: PLC0415
+    from mcp import Client, StdioServerParameters  # noqa: PLC0415
+
+    params = StdioServerParameters(
+        command=sys.executable, args=["-m", "det.scout"], env=ENV, cwd=tmp_path
+    )
+
+    async def session() -> tuple[str, list[str]]:
+        async with Client(params, read_timeout_seconds=60) as client:
+            tools = await client.list_tools()
+            return client.protocol_version, [t.name for t in tools.tools]
+
+    assert anyio.run(session) == ("2026-07-28", [])
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_errors_reach_the_model_in_plain_words(mode: str) -> None:
+    """MCP 2 alone would say only "Error executing tool pull"."""
+    pytest.importorskip("mcp")
+    import anyio  # noqa: PLC0415
+    from mcp import Client  # noqa: PLC0415
+
+    from det.scout.plan import url_host  # noqa: PLC0415
+    from det.scout.server import build_server  # noqa: PLC0415
+
+    server = build_server("test", "")
+
+    @server.tool()
+    async def pull(crash: bool) -> str:
+        if crash:
+            raise ValueError("jane@example.com")
+        return str(url_host("https://api.acme.com@evil.example"))
+
+    async def call(crash: bool) -> str:
+        async with Client(server, mode=mode) as client:
+            result = await client.call_tool("pull", {"crash": crash})
+            assert result.is_error
+            return result.content[0].text
+
+    assert "must be a plain web address" in anyio.run(call, False)
+    assert "jane" not in anyio.run(call, True)

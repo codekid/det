@@ -1,4 +1,4 @@
-"""FastMCP stdio server for DET Scout.
+"""MCP stdio server for DET Scout.
 
 Separate from ``det-mcp``, with a different write policy: Scout writes only in its own
 project, ``~/DET Scout``, and pulls and reports need a confirmation in the client UI.
@@ -6,8 +6,6 @@ Tools and the conversation prompt are not registered yet; see docs/scout.md.
 """
 
 from __future__ import annotations
-
-import warnings
 
 from det._mcp_stdio import require_extra, serve_stdio
 
@@ -33,12 +31,23 @@ _INSTRUCTIONS = (
 
 def create_server():
     require_extra("det-scout", "scout", _REQUIRED_MODULES)
-    from mcp.server.fastmcp import FastMCP  # noqa: PLC0415
+    return build_server("det-scout", _INSTRUCTIONS)
 
-    with warnings.catch_warnings():
-        # mcp's FastMCP Settings.lifespan forward ref trips pydantic-settings; harmless.
-        warnings.filterwarnings("ignore", message=r"Field 'lifespan' has an incomplete")
-        return FastMCP("det-scout", log_level="WARNING", instructions=_INSTRUCTIONS)
+
+def build_server(name: str, instructions: str):
+    from mcp.server.request_state import RequestStateSecurity  # noqa: PLC0415
+
+    from det._mcp_server import SafeServer  # noqa: PLC0415
+    from det.scout.workspace import resolve_workspace  # noqa: PLC0415
+
+    return SafeServer(
+        name,
+        root=lambda: resolve_workspace().root,
+        log_level="WARNING",
+        instructions=instructions,
+        # confirm.py has its own, shorter limit, and says what to do when it runs out.
+        request_state_security=RequestStateSecurity.ephemeral(ttl=24 * 60 * 60),
+    )
 
 
 def main() -> None:

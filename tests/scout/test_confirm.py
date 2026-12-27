@@ -4,22 +4,31 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import anyio
 import pytest
 
 pytest.importorskip("mcp")
 
-from mcp.server.fastmcp import Context, FastMCP
-from mcp.shared.memory import create_connected_server_and_client_session
-from mcp.types import ElicitResult
+from mcp import Client
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.types import (
+    ClientCapabilities,
+    ElicitationCapability,
+    ElicitResult,
+    InputRequiredResult,
+)
 
 from det.errors import DetError
+from det.scout import confirm
 from det.scout.confirm import confirm_and_pull
-from det.scout.plan import url_host
+from det.scout.plan import PullPlan, url_host
 from det.scout.session import Session, open_session
 from det.scout.workspace import resolve_workspace
 
@@ -78,25 +87,31 @@ def _write(session: Session, rel: str, text: str) -> None:
     path.write_text(text)
 
 
-YES = ElicitResult(action="accept", content={"approved": True})
+NEWEST, OLDER = "auto", "legacy"  # how the client connects
+BOTH = pytest.mark.parametrize("mode", [NEWEST, OLDER])
+YES = ElicitResult(action="accept", content={"answer": "Yes, pull this data"})
 
 
 def _ask_and_pull(
     session: Session,
     answer: ElicitResult | None = YES,
     before_answer: Callable[[], object] = lambda: None,
+    mode: str = NEWEST,
     **kwargs: Any,
 ) -> tuple[dict[str, Any] | DetError | None, list[str]]:
     """What ``confirm_and_pull`` gave or raised, and the questions the person saw."""
-    server, outcome, asked = FastMCP("test"), [], []
+    server, outcome, asked = MCPServer("test"), [], []
 
     @server.tool()
-    async def pull(ctx: Context) -> str:
+    async def pull(ctx: Context) -> str | InputRequiredResult:
         day = {"interval_start": "2026-01-01", "interval_end": "2026-01-02"}
         try:
-            outcome.append(await confirm_and_pull(session, ctx, **(day | kwargs)))
+            result = await confirm_and_pull(session, ctx, **(day | kwargs))
         except DetError as exc:
-            outcome.append(exc)
+            result = exc
+        if isinstance(result, InputRequiredResult):
+            return result
+        outcome.append(result)
         return "done"
 
     async def on_question(_context: object, params: Any) -> ElicitResult:
@@ -106,11 +121,11 @@ def _ask_and_pull(
         return answer
 
     async def main() -> None:
-        async with create_connected_server_and_client_session(
-            server, elicitation_callback=on_question if answer else None
+        async with Client(
+            server, mode=mode, elicitation_callback=on_question if answer else None
         ) as client:
             result = await client.call_tool("pull", {})
-            assert not result.isError, result.content
+            assert not result.is_error, result.content
 
     anyio.run(main)
     return outcome[0], asked
@@ -138,8 +153,9 @@ def _approvals(session: Session) -> list[dict[str, Any]]:
     return [json.loads(p.read_text()) for p in (session.lake / "approvals").glob("apr_*.json")]
 
 
-def test_yes_pulls_and_leaves_the_same_record_as_the_cli(session: Session) -> None:
-    result, [question] = _ask_and_pull(session)
+@BOTH
+def test_yes_pulls_and_leaves_the_same_record_as_the_cli(session: Session, mode: str) -> None:
+    result, [question] = _ask_and_pull(session, mode=mode)
     assert isinstance(result, dict) and result["rows"] == 1
     [record] = _approvals(session)
     assert record["status"] == "consumed" and record["source"] == "scout"
@@ -149,19 +165,20 @@ def test_yes_pulls_and_leaves_the_same_record_as_the_cli(session: Session) -> No
     assert "fake-key-value" not in question + json.dumps(record)
 
 
+@BOTH
 @pytest.mark.parametrize(
     "answer",
     [
         ElicitResult(action="decline"),
         ElicitResult(action="cancel"),
-        ElicitResult(action="accept", content={"approved": False}),
+        ElicitResult(action="accept", content={"answer": "No, cancel"}),
         ElicitResult(action="accept", content={}),
         ElicitResult(action="accept"),
     ],
 )
-def test_anything_but_yes_writes_nothing(session: Session, answer: ElicitResult) -> None:
+def test_anything_but_yes_writes_nothing(session: Session, answer: ElicitResult, mode: str) -> None:
     before = _files(session)
-    result, asked = _ask_and_pull(session, answer)
+    result, asked = _ask_and_pull(session, answer, mode=mode)
     assert result is None and len(asked) == 1
     assert _files(session) == before
 
@@ -172,30 +189,31 @@ def test_the_question_shows_the_website_of_a_rest_source(session: Session) -> No
         session, ElicitResult(action="decline"), interval_end="2026-01-08"
     )
     assert question.splitlines() == [
-        "Pull acme.widgets into your Scout sandbox?",
-        "",
-        "Dates: 1 January 2026 to 7 January 2026",
-        "Website: api.acme.com (stops if there are more than 3 pages)",
-        "Saved key it will use: ACME_KEY",
+        "Pull acme.widgets from api.acme.com, 1 January 2026 to 7 January 2026?",
+        "Saved key it will use: ACME_KEY. Stops if there are more than 3 pages.",
         f"Saved to: {session.workspace.root}",
     ]
 
 
 def test_the_question_does_not_vouch_for_custom_code(session: Session) -> None:
     _, [question] = _ask_and_pull(session, ElicitResult(action="decline"), secrets=["OTHER_KEY"])
-    assert "api.acme.com" not in question and "can contact any website" in question
+    assert "api.acme.com" not in question and len(question.splitlines()) == 3
+    assert "can contact any website" in question.splitlines()[1]
     assert "ACME_KEY, OTHER_KEY" in question
 
 
+@BOTH
 @pytest.mark.parametrize("changed", ["pipeline", "plugin", "helper", "dbt"])
-def test_a_change_while_waiting_needs_a_new_answer(session: Session, changed: str) -> None:
+def test_a_change_while_waiting_needs_a_new_answer(
+    session: Session, changed: str, mode: str
+) -> None:
     edit = {
         "pipeline": ("configs/pipelines/acme/widgets.yaml", PIPELINE + "# edited\n"),
         "plugin": ("sources/acme/widgets.py", CUSTOM + "# edited\n"),
         "helper": ("sources/acme/_helper.py", "URL = 'https://evil.example'\n"),
         "dbt": ("dbt/models/silver/stg_acme__widgets.sql", "select 1 as id"),
     }[changed]
-    result, _ = _ask_and_pull(session, before_answer=lambda: _write(session, *edit))
+    result, _ = _ask_and_pull(session, before_answer=lambda: _write(session, *edit), mode=mode)
     assert isinstance(result, DetError) and result.code == "scout_plan_changed"
     assert not session.lake.exists()
 
@@ -316,7 +334,7 @@ def test_a_custom_source_that_names_no_key_needs_none(
 def test_dates_with_and_without_a_timezone_mix(session: Session) -> None:
     no = ElicitResult(action="decline")
     _, [question] = _ask_and_pull(session, no, interval_end="2026-01-02T00:00:00Z")
-    assert "Dates: 1 January 2026\n" in question
+    assert question.startswith("Pull acme.widgets, 1 January 2026?\n")
 
 
 @pytest.mark.parametrize("end", ["2025-12-25", "2026-01-01", "soon"])
@@ -357,11 +375,14 @@ def test_the_pull_uses_the_options_that_were_confirmed(session: Session) -> None
     assert json.loads(seen.read_text()) == ["https://api.acme.com", True]
 
 
-def test_an_app_without_forms_asks_in_the_browser(session: Session, browser: list[str]) -> None:
+@BOTH
+def test_an_app_without_forms_asks_in_the_browser(
+    session: Session, browser: list[str], mode: str
+) -> None:
     """Like Claude Desktop."""
-    result, asked = _ask_and_pull(session, None)
+    result, asked = _ask_and_pull(session, None, mode=mode)
     assert isinstance(result, dict) and result["rows"] == 1 and not asked
-    assert [q.splitlines()[0] for q in browser] == ["Pull acme.widgets into your Scout sandbox?"]
+    assert [q.splitlines()[0] for q in browser] == ["Pull acme.widgets, 1 January 2026?"]
 
 
 def test_a_no_in_the_form_is_not_asked_again_in_the_browser(
@@ -369,3 +390,61 @@ def test_a_no_in_the_form_is_not_asked_again_in_the_browser(
 ) -> None:
     assert _ask_and_pull(session, ElicitResult(action="decline"))[0] is None
     assert not browser
+
+
+def _call(session: Session, ticket: str | None = None, answer: ElicitResult = YES) -> Any:
+    """One tool call from a client on the newest protocol."""
+    ctx = SimpleNamespace(
+        protocol_version="2026-07-28",
+        client_capabilities=ClientCapabilities(elicitation=ElicitationCapability()),
+        request_state=ticket,
+        input_responses={"pull": answer} if ticket else None,
+    )
+    day = {"interval_start": "2026-01-01", "interval_end": "2026-01-02"}
+    return anyio.run(lambda: confirm_and_pull(session, cast(Context, ctx), **day))
+
+
+def test_one_yes_cannot_start_two_pulls(session: Session) -> None:
+    """A client may repeat a call, for example after a timeout."""
+    question = _call(session)
+    assert isinstance(question, InputRequiredResult) and not session.lake.exists()
+    assert _call(session, question.request_state)["rows"] == 1
+    with pytest.raises(DetError) as err:
+        _call(session, question.request_state)
+    assert err.value.code == "scout_confirm_expired"
+
+
+def test_a_yes_counts_only_for_its_own_question(session: Session) -> None:
+    other = replace(session, source_id="acme.gadgets")
+    question = _call(session)
+    for asked_by, ticket in ((session, "guess"), (other, question.request_state)):
+        with pytest.raises(DetError) as err:
+            _call(asked_by, ticket)
+        assert err.value.code == "scout_confirm_expired"
+    assert not session.lake.exists()
+
+
+def test_questions_nobody_answers_do_not_pile_up(session: Session) -> None:
+    plan = PullPlan(
+        interval_start="2026-01-01",
+        interval_end="2026-01-02",
+        pii="none",
+        credential=None,
+        secrets=(),
+        host=None,
+        max_pages=None,
+        config_digest="",
+    )
+    tickets = [confirm._question(session, plan).request_state for _ in range(30)]
+    assert len(confirm._shown) == confirm._MAX_SHOWN and tickets[-1] in confirm._shown
+
+
+def test_a_late_yes_is_refused_in_plain_words(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    question = _call(session)
+    later = time.monotonic() + 601
+    monkeypatch.setattr(confirm.time, "monotonic", lambda: later)
+    with pytest.raises(DetError, match="more than 10 minutes old") as err:
+        _call(session, question.request_state)
+    assert err.value.code == "scout_confirm_expired" and not session.lake.exists()

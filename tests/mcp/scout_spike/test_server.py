@@ -1,103 +1,76 @@
-"""Unit tests for the scout-spike MCP server tools (no live MCP client needed)."""
+"""The test server, through a real MCP client in one process."""
 
 from __future__ import annotations
 
-import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from typing import Any
 
+import anyio
 import pytest
-from mcp.server.elicitation import (
-    AcceptedElicitation,
-    CancelledElicitation,
-    DeclinedElicitation,
+from mcp import Client
+from mcp.types import ElicitResult
+
+from det.scout import confirm
+
+from . import server
+
+
+def _call(
+    tool: str,
+    mode: str = "auto",
+    answer: ElicitResult | None = None,
+    **kwargs: Any,
+) -> str:
+    async def on_question(_context: object, _params: object) -> ElicitResult:
+        assert answer is not None
+        return answer
+
+    async def main() -> str:
+        async with Client(
+            server.mcp, mode=mode, elicitation_callback=on_question if answer else None
+        ) as client:
+            result = await client.call_tool(tool, {}, **kwargs)
+            assert not result.is_error, result.content
+            return result.content[0].text
+
+    return anyio.run(main)
+
+
+@pytest.mark.parametrize(
+    ("mode", "way"),
+    [("auto", "answered in a second call"), ("legacy", "answered while the tool waited")],
 )
-
-from . import server as _server
-from .server import _Confirm, scout_confirm, scout_progress
-
-
-def _ctx(elicit_result=None):
-    ctx = MagicMock()
-    ctx.elicit = AsyncMock(return_value=elicit_result)
-    ctx.report_progress = AsyncMock()
-    return ctx
-
-
-def _run(coro):
-    return asyncio.run(coro)
-
-
-def test_confirm_accepted() -> None:
-    result = _run(
-        scout_confirm(
-            "pull Jan 1–7",
-            _ctx(AcceptedElicitation(data=_Confirm(approved=True, note="looks good"))),
-        )
+@pytest.mark.parametrize("agreed", [True, False])
+def test_confirm_with_a_form(mode: str, way: str, agreed: bool) -> None:
+    answer = ElicitResult(
+        action="accept", content={"answer": "Yes, pull this data" if agreed else "No, cancel"}
     )
-    assert result.startswith("accepted") and "looks good" in result
-    # Empty note is the default.
-    assert "note=''" in _run(
-        scout_confirm("x", _ctx(AcceptedElicitation(data=_Confirm(approved=False))))
-    )
+    text = _call("scout_confirm", mode, answer)
+    assert f"Answer: {'yes' if agreed else 'no'}." in text and way in text
 
 
-def test_confirm_declined() -> None:
-    assert _run(scout_confirm("pull Jan 1–7", _ctx(DeclinedElicitation()))) == "decline"
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_confirm_without_a_form(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    async def ask(question: str, *, yes: str) -> bool:
+        return "acme.widgets" in question
+
+    monkeypatch.setattr(confirm, "ask_in_browser", ask)
+    text = _call("scout_confirm", mode)
+    assert "Answer: yes." in text and "browser page" in text and "forms: no" in text
+    assert confirm.ask_in_browser is ask
 
 
-def test_confirm_cancelled() -> None:
-    assert _run(scout_confirm("pull Jan 1–7", _ctx(CancelledElicitation()))) == "cancel"
+@pytest.mark.parametrize("listening", [True, False])
+def test_progress(monkeypatch: pytest.MonkeyPatch, listening: bool) -> None:
+    steps: list[str | None] = []
 
+    async def on_progress(_done: float, _total: float | None, message: str | None) -> None:
+        steps.append(message)
 
-def test_confirm_unsupported_notimplemented() -> None:
-    ctx = _ctx()
-    ctx.elicit = AsyncMock(side_effect=NotImplementedError("elicitation not supported"))
-    assert _run(scout_confirm("pull Jan 1–7", ctx)).startswith("unsupported")
+    async def no_wait(_seconds: float) -> None:
+        await anyio.lowlevel.checkpoint()
 
-
-def test_confirm_unsupported_method_not_found() -> None:
-    from mcp.shared.exceptions import McpError  # noqa: PLC0415
-    from mcp.types import METHOD_NOT_FOUND, ErrorData  # noqa: PLC0415
-
-    ctx = _ctx()
-    ctx.elicit = AsyncMock(
-        side_effect=McpError(ErrorData(code=METHOD_NOT_FOUND, message="Method not found"))
-    )
-    result = _run(scout_confirm("pull Jan 1–7", ctx))
-    assert result.startswith("unsupported") and "method not found" in result
-
-
-def test_confirm_reraises_non_method_not_found_mcp_errors() -> None:
-    from mcp.shared.exceptions import McpError  # noqa: PLC0415
-    from mcp.types import ErrorData  # noqa: PLC0415
-
-    ctx = _ctx()
-    ctx.elicit = AsyncMock(side_effect=McpError(ErrorData(code=-32600, message="Invalid request")))
-    with pytest.raises(McpError):
-        _run(scout_confirm("pull Jan 1–7", ctx))
-
-
-def _ctx_with_token(has_token: bool = True):
-    ctx = MagicMock()
-    ctx.report_progress = AsyncMock()
-    meta = MagicMock()
-    meta.progressToken = "tok" if has_token else None
-    ctx.request_context.meta = meta
-    return ctx
-
-
-def test_progress_emits_five_steps_with_token() -> None:
-    ctx = _ctx_with_token(True)
-    with patch(f"{_server.__name__}.asyncio.sleep", AsyncMock()):
-        result = _run(scout_progress(ctx))
-    assert "progress_complete" in result and "progressToken=yes" in result
-    assert ctx.report_progress.call_count == 5
-    _, kw = ctx.report_progress.call_args
-    assert kw["progress"] == pytest.approx(5.0) and kw["total"] == pytest.approx(5.0)
-
-
-def test_progress_reports_no_token() -> None:
-    ctx = _ctx_with_token(False)
-    with patch(f"{_server.__name__}.asyncio.sleep", AsyncMock()):
-        result = _run(scout_progress(ctx))
-    assert "progressToken=no" in result
+    monkeypatch.setattr(server.asyncio, "sleep", no_wait)
+    extra = {"progress_callback": on_progress} if listening else {}
+    text = _call("scout_progress", "legacy", **extra)
+    assert f"sent: {'yes' if listening else 'no'}" in text
+    assert steps == (["connecting", "probing", "sampling", "masking", "done"] if listening else [])

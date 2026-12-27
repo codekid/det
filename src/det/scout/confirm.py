@@ -2,20 +2,32 @@
 
 The question goes to the client's own form, or to a page in the browser if it has none. Never
 to the chat, where the model could answer it.
+
+On protocol 2026-07-28 a tool can't wait for a form: it returns the question, and the client
+calls it again with the answer. Older clients answer while the tool waits.
 """
 
 from __future__ import annotations
 
 import getpass
+import secrets as tokens
+import time
 from collections.abc import Sequence
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
-from mcp.server.elicitation import AcceptedElicitation
-from mcp.server.fastmcp import Context
-from mcp.shared.exceptions import McpError
-from mcp.types import INVALID_REQUEST, METHOD_NOT_FOUND
-from pydantic import BaseModel, Field
+from mcp.server.elicitation import AcceptedElicitation, render_elicitation_schema
+from mcp.server.mcpserver import Context
+from mcp.shared.exceptions import MCPError
+from mcp.types import (
+    INVALID_REQUEST,
+    METHOD_NOT_FOUND,
+    ElicitRequest,
+    ElicitRequestFormParams,
+    ElicitResult,
+    InputRequiredResult,
+)
+from pydantic import BaseModel, Field, ValidationError
 
 from det.runtime.approval import (
     approval_heartbeat,
@@ -31,11 +43,22 @@ from det.scout.sandbox import PULL_COMMAND, pull_argv
 from det.scout.session import Session
 
 _YES = "Yes, pull this data"
+_QUESTION = "pull"
+# Plans shown in a form and not answered yet, by one-time ticket. Taking a plan out when its
+# answer arrives means one yes can't start two pulls, even if the client repeats the call.
+_shown: dict[str, tuple[Session, PullPlan, float]] = {}
+_MAX_SHOWN = 20
+_ANSWER_SECONDS = 10 * 60
 
 
 class _Answer(BaseModel):
-    # Clients accept only primitive types, and no null defaults.
-    approved: bool = Field(default=False, title=_YES, description="Leave off to cancel.")
+    # A choice with no default, because a tick box can be submitted while it's off. Cursor sent
+    # "accept" with the box off in a test where the person was asked to tick it.
+    answer: Literal["Yes, pull this data", "No, cancel"] = Field(title="Pull this data?")
+
+    @property
+    def approved(self) -> bool:
+        return self.answer == _YES
 
 
 async def confirm_and_pull(
@@ -47,19 +70,32 @@ async def confirm_and_pull(
     pii: PiiMode = "none",
     secrets: Sequence[str] = (),
     on_step: OnStep | None = None,
-) -> dict[str, Any] | None:
+) -> dict[str, Any] | InputRequiredResult | None:
     """Pull one interval once the person agrees. None, with nothing written, if they don't.
+
+    A tool must return an ``InputRequiredResult`` as it is: it holds the question, and the
+    client will call the tool again with the answer.
 
     Returns ``run_pull``'s result and the ``approval`` id.
 
     As with the CLI, a finished pull leaves its approval ``consumed`` and a failed one
     ``claimed``. Either way the next pull asks again.
     """
-    plan = await plan_pull(
-        session, interval_start=interval_start, interval_end=interval_end, pii=pii, secrets=secrets
-    )
-    pull_argv(session, plan)  # don't ask about a pull that would be refused
-    if not await _ask(ctx, describe(session, plan)):
+    if ctx.request_state is not None:
+        plan, agreed = _answered(session, ctx, ctx.request_state)
+    else:
+        plan = await plan_pull(
+            session,
+            interval_start=interval_start,
+            interval_end=interval_end,
+            pii=pii,
+            secrets=secrets,
+        )
+        pull_argv(session, plan)  # don't ask about a pull that would be refused
+        if _form_needs_second_call(ctx):
+            return _question(session, plan)
+        agreed = await _ask(ctx, describe(session, plan))
+    if not agreed:
         return None
 
     root, settings = session.workspace.root, session.settings()
@@ -85,21 +121,18 @@ async def confirm_and_pull(
 
 
 def describe(session: Session, plan: PullPlan) -> str:
-    """The plan in plain words."""
-    pages = f" (stops if there are more than {plan.max_pages} pages)" if plan.max_pages else ""
-    site = (
-        f"{plan.host}{pages}"
-        if plan.host
-        else "not known. This source has its own code, which can contact any website"
-    )
+    """The plan in plain words, most important first.
+
+    Three lines at most: Claude Code hides the rest of a longer question.
+    """
+    site = f" from {plan.host}" if plan.host else ""
+    code = "" if plan.host else "It has its own code, which can contact any website. "
     keys = [name for name in (plan.credential, *plan.secrets) if name]
+    pages = f" Stops if there are more than {plan.max_pages} pages." if plan.max_pages else ""
     return "\n".join(
         (
-            f"Pull {session.source_id} into your Scout sandbox?",
-            "",
-            f"Dates: {_dates(plan.interval_start, plan.interval_end)}",
-            f"Website: {site}",
-            f"Saved key it will use: {', '.join(keys) or 'none'}",
+            f"Pull {session.source_id}{site}, {_dates(plan.interval_start, plan.interval_end)}?",
+            f"{code}Saved key it will use: {', '.join(keys) or 'none'}.{pages}",
             f"Saved to: {session.workspace.root}",
         )
     )
@@ -115,11 +148,51 @@ def _dates(start: str, end: str) -> str:
     return days[0] if first == last else " to ".join(days)
 
 
+def _form_needs_second_call(ctx: Context) -> bool:
+    version, client = ctx.protocol_version, ctx.client_capabilities
+    if version is None or version < "2026-07-28":
+        return False
+    elicitation = client.elicitation if client else None
+    # Declaring neither mode means forms.
+    return bool(elicitation) and (elicitation.form is not None or elicitation.url is None)
+
+
+def _question(session: Session, plan: PullPlan) -> InputRequiredResult:
+    while len(_shown) >= _MAX_SHOWN:  # questions nobody answered
+        del _shown[next(iter(_shown))]
+    ticket = tokens.token_urlsafe(16)
+    _shown[ticket] = (session, plan, time.monotonic() + _ANSWER_SECONDS)
+    form = ElicitRequestFormParams(
+        message=describe(session, plan), requested_schema=render_elicitation_schema(_Answer)
+    )
+    return InputRequiredResult(
+        input_requests={_QUESTION: ElicitRequest(params=form)}, request_state=ticket
+    )
+
+
+def _answered(session: Session, ctx: Context, ticket: str) -> tuple[PullPlan, bool]:
+    """The plan the person was shown, and whether they agreed to it."""
+    shown_for, plan, deadline = _shown.pop(ticket, (None, None, 0))
+    if plan is None or shown_for != session or time.monotonic() > deadline:
+        raise ScoutRunError(
+            "That question was already answered, or is more than 10 minutes old, so nothing was "
+            "pulled. Ask for the pull again.",
+            code="scout_confirm_expired",
+        )
+    answer = (ctx.input_responses or {}).get(_QUESTION)
+    if not isinstance(answer, ElicitResult) or answer.action != "accept":
+        return plan, False
+    try:
+        return plan, _Answer.model_validate(answer.content or {}).approved
+    except ValidationError:  # accepted, but without a usable answer
+        return plan, False
+
+
 async def _ask(ctx: Context, question: str) -> bool:
     try:
         answer = await ctx.elicit(question, _Answer)
-    except (McpError, NotImplementedError) as exc:
-        if isinstance(exc, McpError) and exc.error.code not in (METHOD_NOT_FOUND, INVALID_REQUEST):
+    except (MCPError, NotImplementedError) as exc:
+        if isinstance(exc, MCPError) and exc.error.code not in (METHOD_NOT_FOUND, INVALID_REQUEST):
             raise
         return await ask_in_browser(question, yes=_YES)
     except ValueError:  # accepted, but without a usable answer

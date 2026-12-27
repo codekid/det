@@ -36,7 +36,7 @@ trajectory evals stay valid.
 
 ```
 src/det/scout/
-  server.py        # FastMCP server: tools, prompt, progress, elicitation
+  server.py        # MCP server: tools, prompt, progress, elicitation
   session.py       # one session per source: state, workspace paths
   workspace.py     # Scout's own DET project, ~/DET Scout
   project/         # dbt project and macros installed there
@@ -171,21 +171,26 @@ Every tool returns plain-language `message` and `next_step` plus structured data
 
 ## Client support matrix
 
-Recorded in spike #140 (PR #177, `tests/mcp/scout_spike/`).
+Recorded in spike #140 (PR #177), and tried again with MCP 2 and Scout's own confirmation in #192
+(December 2026, `tests/mcp/scout_spike/`).
 
 | Client | Form elicitation | Progress notifications | Notes |
 |---|---|---|---|
-| Cursor | ✅ Native form card | ✅ Live step messages shown | Schema: non-null primitive defaults only (`str = ""` not `str \| None = None`) |
-| Claude Desktop | ❌ Not supported | ❌ Not supported | `McpError -32601 METHOD_NOT_FOUND`; no `progressToken` sent; fallback confirm page required |
-| Claude Code | ✅ Native form | ✅ Live step message + percentage | Accept confirmed; decline/cancel untested |
+| Cursor | ✅ Native form card | ✅ Live step messages shown | Protocol 2025-11-25. Non-null primitive defaults only (`str = ""` not `str \| None = None`). A tick box came back off in a test that asked for it to be ticked; a yes-or-no choice worked |
+| Claude Desktop | ❌ Not for a local server | ❌ Not supported | Protocol 2025-11-25, no form capability declared. The browser page works |
+| Claude Code | ✅ Native form | ✅ Live step message + percentage | Protocol 2026-07-28: the form is answered in a second call |
 
 **Design rules from this spike:**
 
 1. **Always put critical status in the tool's return value.** Progress and elicitation are enhancements, not requirements. Claude Desktop needs neither.
-2. **Elicitation schema constraint.** Only primitive types with non-null defaults. `Optional[str] = None` → `"default": null` → Cursor rejects.
+2. **Elicitation schema constraint.** Only primitive types with non-null defaults. `Optional[str] = None` → `"default": null` → Cursor rejects. Keep the question to three lines, most important first: Claude Code hid the rest of a six-line one ("+3"). For a yes or no, use a required choice with no default, not a tick box, which is easy to submit without ticking.
 3. **Fallback confirm page is required** for Claude Desktop. The model must never be asked to "reply yes in chat".
-4. **Catch `McpError -32601`** (`METHOD_NOT_FOUND`), not just `NotImplementedError`, for clients that don't implement elicitation.
-5. **Progress gating.** `report_progress` silently no-ops when the client sends no `progressToken`. Always include status in the final return.
+4. **Catch `MCPError -32601`** (`METHOD_NOT_FOUND`), not just `NotImplementedError`, for clients that don't implement elicitation.
+5. **Two ways to ask.** On protocol 2026-07-28 a tool can't wait for a form: it returns the
+   question (`InputRequiredResult`) and the client calls it again with the answer. `confirm.py`
+   handles both. Each question has a one-time ticket tied to the plan that was shown, so a
+   repeated call can't start a second pull (`scout_confirm_expired`).
+6. **Progress gating.** `report_progress` silently no-ops when the client sends no `progressToken`. Always include status in the final return.
 
 ## Safety
 
