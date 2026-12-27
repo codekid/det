@@ -49,6 +49,8 @@ async def confirm_and_pull(
 ) -> dict[str, Any] | None:
     """Pull one interval once the person agrees. None, with nothing written, if they don't.
 
+    Returns ``run_pull``'s result and the ``approval`` id.
+
     As with the CLI, a finished pull leaves its approval ``consumed`` and a failed one
     ``claimed``. Either way the next pull asks again.
     """
@@ -78,12 +80,12 @@ async def confirm_and_pull(
     with approval_heartbeat(root, approval, settings=settings):
         result = await run_pull(session, plan, on_step=on_step)
     consume_approval(root, approval, settings=settings)
-    return result
+    return result | {"approval": approval}  # for the journal
 
 
 def describe(session: Session, plan: PullPlan) -> str:
     """The plan in plain words."""
-    pages = f" (up to {plan.max_pages} pages)" if plan.max_pages else ""
+    pages = f" (stops if there are more than {plan.max_pages} pages)" if plan.max_pages else ""
     site = (
         f"{plan.host}{pages}"
         if plan.host

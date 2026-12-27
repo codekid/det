@@ -133,6 +133,9 @@ def test_rest_bearer_refuses_a_plain_http_next_link() -> None:
         with pytest.raises(HttpError, match="another website") as err:
             auth(other)
         assert err.value.code == "http_other_host" and "Authorization" not in other.headers
+    accented = "https://bücher.example/v1"
+    request = requests.Request("GET", accented).prepare()
+    assert "Authorization" in _https_bearer(rest_auth, "tok-123", accented)(request).headers
 
 
 def test_cli_init_source_rejects_duplicate_params(tmp_path: Path) -> None:

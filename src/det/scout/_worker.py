@@ -62,8 +62,8 @@ def _plain_rest(source: object) -> bool:
     return names <= {"name", "defaults"} and not any("__init__" in vars(cls) for cls in own)
 
 
-def _plan(config: PipelineConfig, root: Path) -> dict[str, Any]:
-    """What a person must know before this pipeline runs."""
+def _plan(config: PipelineConfig, root: Path) -> tuple[PipelineConfig, dict[str, Any]]:
+    """What a person must know before this pipeline runs, and the config that does just that."""
     load_plugins()
     source = get_source(config.source.type, project_root=root)
     options = merge_source_config(source.defaults(), config.source.overrides)
@@ -77,15 +77,22 @@ def _plan(config: PipelineConfig, root: Path) -> dict[str, Any]:
     if _plain_rest(source):
         plan["host"] = url_host(rest_request(options)[0])
         plan["max_pages"] = options.get("max_pages")
-    return plan
+    # The plugin is asked for its defaults again during the run, when it could answer
+    # differently. Overrides win over those.
+    pinned = config.source.model_copy(update={"overrides": options})
+    return config.model_copy(update={"source": pinned}), plan
 
 
 def _refuse_changes(now: Mapping[str, Any], before: Mapping[str, Any]) -> None:
     if any(now[key] != before[key] for key in now):
-        raise DetConfigError(
-            "The source's setup changed since the plan was made. Ask for the pull again.",
-            code="scout_plan_changed",
-        )
+        raise _changed()
+
+
+def _changed() -> DetConfigError:
+    return DetConfigError(
+        "The source's setup changed since the plan was made. Ask for the pull again.",
+        code="scout_plan_changed",
+    )
 
 
 def _refuse_other_targets(config: PipelineConfig, root: Path) -> None:
@@ -164,7 +171,7 @@ def main() -> None:
         pipeline = resolve_pipeline_ref(job["pipeline"], project_root=root).path
         config = load_pipeline_config(pipeline)
         _refuse_other_targets(config, root)
-        plan = _plan(config, root)
+        config, plan = _plan(config, root)
         # Taken again: what was just loaded must be what the digest describes.
         _refuse_changes({"digest": config_digest(root, job["pipeline"])}, {"digest": digest})
         if job["plan_only"]:
@@ -183,6 +190,11 @@ def main() -> None:
             if name == "load":  # dbt needs no keys, and its SQL could read them
                 for key in (*credential, *job["secrets"]):
                     os.environ.pop(key, None)
+                # Pulling can take long. Checked now, before DET adds dbt models of its own.
+                if config_digest(root, job["pipeline"]) != digest:
+                    changed = _changed()
+                    send(error=str(changed), code=changed.code, details={})
+                    raise SystemExit  # the caller only logs an Exception
             send(step=(number, total, name, clean(detail)))
 
         done = run_onboard(

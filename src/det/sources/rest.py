@@ -20,6 +20,8 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
+import requests
+
 from det.errors import DetConfigError
 from det.logging import get_logger
 from det.optional_deps import require_dlt_rest
@@ -103,6 +105,8 @@ def build_paginator(spec: Any) -> Any:
 
 def _https_bearer(rest_auth: Any, token: str, base_url: str) -> Any:
     """Bearer auth for *base_url*'s host over https only, including next-page links."""
+    # Spelled as requests will spell it: bücher.example becomes xn--bcher-kva.example.
+    home = str(requests.Request("GET", base_url).prepare().url)
 
     def site(url: str) -> tuple[str | None, int]:
         parts = urllib.parse.urlsplit(url)
@@ -117,7 +121,7 @@ def _https_bearer(rest_auth: Any, token: str, base_url: str) -> Any:
                     f"the API returned a non-https URL: {url.split('?')[0]}",
                     code="http_insecure",
                 )
-            if site(url) != site(base_url):
+            if site(url) != site(home):
                 raise HttpError(
                     "refusing to send a credential to another website; "
                     f"the API returned a link to {site(url)[0]}",

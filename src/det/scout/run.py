@@ -121,11 +121,12 @@ async def plan_pull(
     pii: PiiMode = "none",
     secrets: Sequence[str] = (),
 ) -> PullPlan:
-    """Work out what a pull would do, for a person to confirm. Writes nothing.
+    """Work out what a pull would do, for a person to confirm. Scout writes nothing here.
 
     In a process of its own too, because it loads the source's plugin. That process gets no
     secrets.
     """
+    refuse_links(session)  # before the plugin loads
     try:
         interval_start, interval_end = resolve_interval(interval_start, interval_end)
     except ValueError as exc:

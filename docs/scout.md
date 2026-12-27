@@ -92,7 +92,7 @@ write outside the sandbox. A schema must be in the workspace's `schemas/` (`scou
 
 A pipeline names its own credential and its own host, and the AI can edit both. So the
 confirmation shows both, and the approval covers them plus a digest of the pipeline, plugin
-code and dbt SQL in the workspace. Any edit after the answer stops the run
+code and dbt SQL in the workspace. Any edit after the answer and before dbt starts stops the run
 (`scout_plan_changed`), and a run gets only the credential that was shown.
 Keys are removed again before dbt runs.
 
@@ -192,7 +192,8 @@ Recorded in spike #140 (PR #177, `tests/mcp/scout_spike/`).
   a separate process without secrets), then shows it in plain words in an MCP elicitation
   form. On accept it builds the canonical argv (`sandbox.pull_argv`), calls
   `create_approval(..., approved_by="<user>@scout")`, then claims, runs, and consumes it. Any
-  other answer writes nothing. As with the CLI, a failed run leaves its approval `claimed`.
+  other answer writes nothing. Planning does load the plugin, so code at the top of a plugin
+  file runs before the answer, without any keys. As with the CLI, a failed run leaves its approval `claimed`.
   The command is `scout-pull`, so `det onboard` can't use the approval against the user's own
   database. Two things need no confirmation: starting a session, which only creates folders
   and setup files, and config changes in Scout's own project, which are journaled and can be

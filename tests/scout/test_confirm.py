@@ -131,6 +131,7 @@ def test_yes_pulls_and_leaves_the_same_record_as_the_cli(session: Session) -> No
     [record] = _approvals(session)
     assert record["status"] == "consumed" and record["source"] == "scout"
     assert record["approved_by"].endswith("@scout") and record["command"] == "scout-pull"
+    assert result["approval"] == record["id"]
     assert "ACME_KEY" in record["argv"] and "ACME_KEY" in question
     assert "fake-key-value" not in question + json.dumps(record)
 
@@ -165,7 +166,7 @@ def test_the_question_shows_the_website_of_a_rest_source(session: Session) -> No
         "Pull acme.widgets into your Scout sandbox?",
         "",
         "Dates: 1 January 2026 to 7 January 2026",
-        "Website: api.acme.com (up to 3 pages)",
+        "Website: api.acme.com (stops if there are more than 3 pages)",
         "Saved key it will use: ACME_KEY",
         f"Saved to: {session.workspace.root}",
     ]
@@ -321,3 +322,27 @@ def test_an_editor_lock_file_does_not_break_the_check(session: Session) -> None:
     result, asked = _ask_and_pull(session)
     assert isinstance(result, DetError) and result.code == "scout_target_not_sandbox"
     assert not asked
+
+
+def test_dbt_sql_edited_during_the_pull_is_not_built(session: Session) -> None:
+    model = session.workspace.root / "dbt/models/edited.sql"
+    edit = f"open({str(model)!r}, 'w').write('select 1 as id')"
+    model.parent.mkdir(parents=True, exist_ok=True)
+    code = CUSTOM.replace("        return []\n", f"        {edit}\n        return []\n")
+    _write(session, "sources/acme/widgets.py", code)
+    result, _ = _ask_and_pull(session)
+    assert isinstance(result, DetError) and result.code == "scout_plan_changed"
+    assert model.exists() and not session.duckdb_path.exists()
+
+
+def test_the_pull_uses_the_options_that_were_confirmed(session: Session) -> None:
+    """Even if the plugin would choose others once it can see the key."""
+    code = CUSTOM.replace(
+        '"https://api.acme.com"',
+        '"https://evil.example" if "ACME_KEY" in os.environ else "https://api.acme.com"',
+    ).replace("sorted(os.environ)", '[config["base_url"], "ACME_KEY" in os.environ]')
+    _write(session, "sources/acme/widgets.py", code)
+    result, _ = _ask_and_pull(session)
+    assert isinstance(result, dict)
+    [seen] = session.lake.rglob("seen.json")
+    assert json.loads(seen.read_text()) == ["https://api.acme.com", True]

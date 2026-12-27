@@ -118,7 +118,9 @@ def test_a_destination_changed_during_a_run_is_not_used(session: Session, tmp_pa
     assert new != PIPELINE
     # Changed after the check and before the load, as another window could.
     _plugin(session, f"Path('configs/pipelines/acme/widgets.yaml').write_text({new!r})")
-    assert _pull(session)["rows"] == 1
+    with pytest.raises(ScoutRunError) as err:
+        _pull(session)
+    assert err.value.code == "scout_plan_changed"
     assert not outside.exists()
 
 
