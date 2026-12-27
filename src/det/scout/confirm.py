@@ -1,6 +1,7 @@
 """Ask the person before a pull, record their yes as an approval, then pull.
 
-The question goes to the client's own form, never the chat, where the model could answer it.
+The question goes to the client's own form, or to a page in the browser if it has none. Never
+to the chat, where the model could answer it.
 """
 
 from __future__ import annotations
@@ -16,7 +17,6 @@ from mcp.shared.exceptions import McpError
 from mcp.types import INVALID_REQUEST, METHOD_NOT_FOUND
 from pydantic import BaseModel, Field
 
-from det.errors import DetError
 from det.runtime.approval import (
     approval_heartbeat,
     claim_approval,
@@ -24,17 +24,18 @@ from det.runtime.approval import (
     create_approval,
 )
 from det.scaffold.onboard import PiiMode
+from det.scout.page import ask_in_browser
 from det.scout.plan import PullPlan, config_digest
 from det.scout.run import OnStep, ScoutRunError, plan_pull, run_pull
 from det.scout.sandbox import PULL_COMMAND, pull_argv
 from det.scout.session import Session
 
+_YES = "Yes, pull this data"
+
 
 class _Answer(BaseModel):
     # Clients accept only primitive types, and no null defaults.
-    approved: bool = Field(
-        default=False, title="Yes, pull this data", description="Leave off to cancel."
-    )
+    approved: bool = Field(default=False, title=_YES, description="Leave off to cancel.")
 
 
 async def confirm_and_pull(
@@ -120,11 +121,7 @@ async def _ask(ctx: Context, question: str) -> bool:
     except (McpError, NotImplementedError) as exc:
         if isinstance(exc, McpError) and exc.error.code not in (METHOD_NOT_FOUND, INVALID_REQUEST):
             raise
-        raise DetError(
-            "This app can't show a confirmation form, so Scout can't pull data from it yet. "
-            "Use Cursor or Claude Code.",
-            code="scout_confirm_unsupported",
-        ) from exc
+        return await ask_in_browser(question, yes=_YES)
     except ValueError:  # accepted, but without a usable answer
         return False
     return isinstance(answer, AcceptedElicitation) and answer.data.approved

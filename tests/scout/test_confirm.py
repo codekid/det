@@ -116,6 +116,19 @@ def _ask_and_pull(
     return outcome[0], asked
 
 
+@pytest.fixture(autouse=True)
+def browser(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The questions asked in the browser. Never opens a real one."""
+    asked: list[str] = []
+
+    async def ask(question: str, *, yes: str) -> bool:
+        asked.append(question)
+        return True
+
+    monkeypatch.setattr("det.scout.confirm.ask_in_browser", ask)
+    return asked
+
+
 def _files(session: Session) -> set[str]:
     root = session.workspace.root
     return {str(p.relative_to(root)) for p in root.rglob("*")}
@@ -144,16 +157,12 @@ def test_yes_pulls_and_leaves_the_same_record_as_the_cli(session: Session) -> No
         ElicitResult(action="accept", content={"approved": False}),
         ElicitResult(action="accept", content={}),
         ElicitResult(action="accept"),
-        None,  # the app has no forms, like Claude Desktop
     ],
 )
-def test_anything_but_yes_writes_nothing(session: Session, answer: ElicitResult | None) -> None:
+def test_anything_but_yes_writes_nothing(session: Session, answer: ElicitResult) -> None:
     before = _files(session)
     result, asked = _ask_and_pull(session, answer)
-    if answer is None:
-        assert isinstance(result, DetError) and result.code == "scout_confirm_unsupported"
-    else:
-        assert result is None and len(asked) == 1
+    assert result is None and len(asked) == 1
     assert _files(session) == before
 
 
@@ -346,3 +355,17 @@ def test_the_pull_uses_the_options_that_were_confirmed(session: Session) -> None
     assert isinstance(result, dict)
     [seen] = session.lake.rglob("seen.json")
     assert json.loads(seen.read_text()) == ["https://api.acme.com", True]
+
+
+def test_an_app_without_forms_asks_in_the_browser(session: Session, browser: list[str]) -> None:
+    """Like Claude Desktop."""
+    result, asked = _ask_and_pull(session, None)
+    assert isinstance(result, dict) and result["rows"] == 1 and not asked
+    assert [q.splitlines()[0] for q in browser] == ["Pull acme.widgets into your Scout sandbox?"]
+
+
+def test_a_no_in_the_form_is_not_asked_again_in_the_browser(
+    session: Session, browser: list[str]
+) -> None:
+    assert _ask_and_pull(session, ElicitResult(action="decline"))[0] is None
+    assert not browser
