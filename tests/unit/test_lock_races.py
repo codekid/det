@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from det.runtime.approval import ApprovalError
+from det.runtime.approval_store.lake_store import LakeApprovalStore
 from det.runtime.lake import LakeRef, clear_memory_lakes, open_lake
 from det.runtime.lake.backends.fsspec_backend import _FsspecBackend
 from det.runtime.lease import LeaseHeldError, dataset_lock_body, dataset_lock_lake, lake_store
@@ -62,6 +64,11 @@ class FakeGcs:
         if key not in self.files:
             raise FileNotFoundError(key)
         return io.BytesIO(self.files[key][1])
+
+    def rm(self, key: str) -> None:
+        if self.files.pop(key, None) is None:
+            raise FileNotFoundError(key)
+        self.invalidate_cache(key)
 
     def pipe(self, key: str, data: bytes, mode: str) -> None:
         self._check(key, 0)
@@ -264,3 +271,95 @@ def test_a_holder_that_lost_track_can_still_renew_and_release(store: LakeDataset
     _shared(store, "third")
     store.release(mine)
     assert _owners(store) == ["other", "third"]
+
+
+def test_a_lock_recreated_while_being_read_can_be_taken(
+    store: LakeDatasetLockStore, monkeypatch: Any
+) -> None:
+    first = _shared(store, "first")
+    real, ran = LakeRef.object_version, []
+
+    def version(ref: LakeRef) -> str | None:
+        if ran:
+            return real(ref)
+        ran.append(True)
+        store.release(first)
+        missing = real(ref)
+        _shared(store, "other")
+        return missing
+
+    monkeypatch.setattr(LakeRef, "object_version", version)
+    _shared(store, "mine")
+    assert _owners(store) == ["mine", "other"]
+
+
+APPROVAL = "apr_0123456789abcdef"
+
+
+@pytest.fixture
+def approvals(lake: LakeRef) -> LakeApprovalStore:
+    store = LakeApprovalStore(lake)
+    expires = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    store.create({"id": APPROVAL, "status": "unused", "expires_at": expires})
+    return store
+
+
+def _after_first_load(
+    store: LakeApprovalStore, monkeypatch: Any, act: Callable[[], object]
+) -> list[bool]:
+    real, ran = store._load_versioned, []
+
+    def load(approval_id: str) -> tuple[dict[str, Any], str]:
+        found = real(approval_id)
+        if not ran:
+            ran.append(True)
+            act()
+        return found
+
+    monkeypatch.setattr(store, "_load_versioned", load)
+    return ran
+
+
+@pytest.mark.parametrize("change", ["release", "consume", "touch_heartbeat"])
+def test_a_new_claim_is_left_alone(
+    approvals: LakeApprovalStore, monkeypatch: Any, change: str
+) -> None:
+    """The first run's claim was released, and another run claimed the approval."""
+    approvals.claim(APPROVAL, claimed_by="dead")
+
+    def reclaim() -> None:
+        approvals.release(APPROVAL, released_by="someone")
+        approvals.claim(APPROVAL, claimed_by="alive")
+
+    ran = _after_first_load(approvals, monkeypatch, reclaim)
+    options = {"released_by": "ops"} if change == "release" else {}
+    with pytest.raises(ApprovalError) as exc:
+        getattr(approvals, change)(APPROVAL, **options)
+    assert ran
+    assert exc.value.code == "approval_conflict"
+    now = approvals.load(APPROVAL)
+    assert (now["status"], now["claimed_by"]) == ("claimed", "alive")
+    assert approvals._claim_ref(APPROVAL).exists()
+
+
+def test_finishing_unclaimed_work_does_not_use_up_a_new_claim(
+    approvals: LakeApprovalStore, monkeypatch: Any
+) -> None:
+    _after_first_load(approvals, monkeypatch, lambda: approvals.claim(APPROVAL, claimed_by="cli"))
+    with pytest.raises(ApprovalError) as exc:
+        approvals.consume(APPROVAL)
+    assert exc.value.code == "approval_conflict"
+    assert approvals.load(APPROVAL)["status"] == "claimed"
+    assert approvals.consume(APPROVAL)["status"] == "consumed"
+
+
+def test_a_heartbeat_does_not_stop_the_same_run_finishing(
+    approvals: LakeApprovalStore, monkeypatch: Any
+) -> None:
+    approvals.claim(APPROVAL, claimed_by="cli")
+    later = datetime.now(UTC) + timedelta(seconds=30)
+    ran = _after_first_load(
+        approvals, monkeypatch, lambda: approvals.touch_heartbeat(APPROVAL, now=later)
+    )
+    assert approvals.consume(APPROVAL)["status"] == "consumed"
+    assert ran

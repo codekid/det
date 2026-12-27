@@ -27,6 +27,15 @@ def _validate_id(approval_id: str) -> None:
         raise ApprovalError("approval_not_found", f"invalid approval id {approval_id!r}")
 
 
+def _refuse_other_claim(first: dict[str, Any], now: dict[str, Any]) -> None:
+    """After a conflict, retry only for the claim read first, not one another run made since."""
+    if any(first.get(key) != now.get(key) for key in ("status", "claimed_at", "claimed_by")):
+        raise ApprovalError(
+            "approval_conflict",
+            f"approval {now['id']} was claimed or released by another run meanwhile",
+        )
+
+
 class LakeApprovalStore:
     def __init__(self, ops_lake: LakeRef) -> None:
         self.ops = ops_lake
@@ -154,11 +163,14 @@ class LakeApprovalStore:
         *,
         now: datetime | None = None,
     ) -> dict[str, Any]:
+        first: dict[str, Any] | None = None
         for _ in range(2):
             rec, version = self._load_versioned(approval_id)
             status = effective_status(rec, now=now)
             if status not in {"unused", "claimed"}:
                 raise ApprovalError(f"approval_{status}", f"approval {approval_id} is {status}")
+            first = first or dict(rec)
+            _refuse_other_claim(first, rec)
             rec["status"] = "consumed"
             rec["consumed_at"] = _iso(now or _utcnow())
             try:
@@ -184,8 +196,12 @@ class LakeApprovalStore:
         released_by: str,
         now: datetime | None = None,
     ) -> dict[str, Any]:
+        first: dict[str, Any] | None = None
         for _ in range(2):
             rec, version = self._load_versioned(approval_id)
+            # Before the orphan check: a new claimer's marker must not be cleared either.
+            first = first or dict(rec)
+            _refuse_other_claim(first, rec)
             status = effective_status(rec, now=now)
             claim = self._claim_ref(approval_id)
             claim_exists = claim.exists()
@@ -241,6 +257,7 @@ class LakeApprovalStore:
     ) -> dict[str, Any]:
 
         # Retry once on CAS conflict; never overwrite a consume/release that won.
+        first: dict[str, Any] | None = None
         for _ in range(2):
             rec, version = self._load_versioned(approval_id)
             if effective_status(rec, now=now) != "claimed":
@@ -248,6 +265,8 @@ class LakeApprovalStore:
                     "approval_not_claimed",
                     f"approval {approval_id} is not claimed; cannot heartbeat",
                 )
+            first = first or dict(rec)
+            _refuse_other_claim(first, rec)
             rec["heartbeat_at"] = _iso(now or _utcnow())
             if not rec.get("heartbeat_interval_sec"):
                 rec["heartbeat_interval_sec"] = DEFAULT_HEARTBEAT_INTERVAL_SEC

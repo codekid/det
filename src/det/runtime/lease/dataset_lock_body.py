@@ -131,11 +131,11 @@ def _read_for_update(
             return _empty_body(dataset_id), None, False
         version = path.object_version()
         body = read_dataset_lock(path)
-        if body is not None:
+        if body is not None and version is not None:
             return body, version, True
-        if path.exists():
+        if body is None and path.exists():
             break
-        # Released since the first check: look again.
+        # Released since the first check, and maybe taken again: look again.
     raise LeaseHeldError(
         f"dataset lock exists but is unreadable at {path}",
         payload={},

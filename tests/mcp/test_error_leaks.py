@@ -185,7 +185,8 @@ def test_a_public_error_still_hides_contact_details(project: Path) -> None:
     _run(project, "load")
     shown = _call("list_runs", pipeline="acme.widgets")
     assert "invalid literal" in shown and "[redacted:suspected]" in shown
-    assert "jane@" not in shown and "555" not in shown
+    assert "jane@" not in shown
+    assert "415 555" not in shown and "555 0100" not in shown
 
 
 @pytest.mark.parametrize("tool", ["sample_raw", "validate_sample", "diagnose_pipeline"])

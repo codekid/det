@@ -76,6 +76,8 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   that its holder renews at the last moment is no longer taken over (#196).
 - `gs://` lakes: when two processes changed a lock or approval at the same time, one failed with
   `ObjectCasUnsupported` instead of trying again or reporting the conflict (#196).
+- Lake approvals: when a change is retried after a conflict, it no longer consumes, releases or
+  renews a claim that another run made in the meantime (`approval_conflict`) (#196).
 - `det-mcp` without the `mcp` extra now exits with an install hint instead of a
   `ModuleNotFoundError` traceback.
 - `det-mcp` starts without the `iceberg` extra; it used to fail importing `pyiceberg`.
