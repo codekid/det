@@ -27,6 +27,7 @@ from anyio.streams.buffered import BufferedByteReceiveStream
 from det.errors import DetError
 from det.logging import get_logger, scrub_secrets
 from det.scaffold.onboard import PiiMode
+from det.scout.sandbox import refuse_links_out
 from det.scout.secret_names import hide_value, is_setting
 from det.scout.session import Session
 
@@ -121,7 +122,7 @@ async def run_pull(
     """Pull one interval into the sandbox and build its models (``run_onboard``).
 
     Returns ``rows``, ``schema_drafted`` and ``scaffolded``. Cancelling stops the run and
-    everything it started. The caller owns the approval.
+    everything it started. The caller owns the approval, made with ``sandbox.pull_argv``.
     """
     env = await anyio.to_thread.run_sync(run_env, session, secrets)
     job = {
@@ -131,7 +132,8 @@ async def run_pull(
         "pii": pii,
         "secrets": [name for name in secrets if name in env],
     }
-    with _one_run_at_a_time(session) as lock, _scrubbed_log(session.run_log) as log:
+    refuse_links_out(session)  # the lock file could be a link too
+    with _one_run_at_a_time(session) as lock, _sandbox_log(session) as log:
         async with await anyio.open_process(
             # -P: a file in the workspace must not shadow a Python module.
             [sys.executable, "-P", "-m", "det.scout._worker", json.dumps(job)],
@@ -165,6 +167,15 @@ async def run_pull(
                 with suppress(ProcessLookupError, PermissionError):
                     os.killpg(process.pid, signal.SIGKILL)
     raise ScoutRunError("The run stopped unexpectedly.", code="scout_run_died")
+
+
+@contextmanager
+def _sandbox_log(session: Session) -> Iterator[int]:
+    """The run's log, opened only once nothing would be written outside the sandbox."""
+    refuse_links_out(session)
+    session.workspace.ensure()  # restores edited dbt files
+    with _scrubbed_log(session.run_log) as log:
+        yield log
 
 
 @contextmanager

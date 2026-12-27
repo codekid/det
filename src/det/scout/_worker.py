@@ -10,6 +10,7 @@ import os
 import signal
 import sys
 import threading
+from importlib.resources import files
 from pathlib import Path
 from queue import SimpleQueue
 from typing import Any
@@ -60,8 +61,15 @@ def _refuse_other_targets(config: PipelineConfig, root: Path) -> None:
         raise DetConfigError(
             f"Scout only loads into its own sandbox, not {config.destination.type}. "
             "Set the pipeline's destination type to filesystem.",
-            code="scout_destination",
+            code="scout_target_not_sandbox",
         )
+    for key in config.destination.iceberg_table_properties:
+        if key.startswith("write.") and (key.endswith("path") or "location" in key):
+            raise DetConfigError(
+                f"Remove {key} from the pipeline's table_properties. Scout only writes tables "
+                "in its own sandbox.",
+                code="scout_target_not_sandbox",
+            )
     schemas = (root / "schemas").resolve()
     if not resolve_path(root, config.schema_path).resolve().is_relative_to(schemas):
         raise DetConfigError(
@@ -109,6 +117,8 @@ def main() -> None:
             interval_start=job["interval_start"],
             interval_end=job["interval_end"],
             pii=job["pii"],
+            # Not the project's copy, which could be edited to name another database.
+            dbt_profiles_dir=Path(str(files("det.scout") / "project/dbt")),
             on_step=lambda number, total, name, detail: send(
                 step=(number, total, name, clean(detail))
             ),

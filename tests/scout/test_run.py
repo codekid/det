@@ -120,6 +120,35 @@ def test_a_destination_changed_during_a_run_is_not_used(session: Session, tmp_pa
     assert not outside.exists()
 
 
+@pytest.mark.parametrize("during", [False, True])
+def test_an_edited_dbt_profile_is_not_used(session: Session, tmp_path: Path, during: bool) -> None:
+    profile, outside = session.workspace.root / "dbt/profiles.yml", tmp_path / "team.duckdb"
+    text = profile.read_text().replace("{{ env_var('DET_ANALYTICS_DUCKDB') }}", str(outside))
+    assert str(outside) in text
+    if during:
+        _plugin(session, f"Path('dbt/profiles.yml').write_text({text!r})")
+    else:
+        profile.write_text(text)
+    assert _pull(session)["rows"] == 1 and _ids(session) == [1]
+    assert not outside.exists()
+
+
+@pytest.mark.parametrize(
+    "key", ["write.data.path", "write.metadata.path", "write.py-location-provider.impl"]
+)
+def test_iceberg_files_cannot_be_moved_out(session: Session, tmp_path: Path, key: str) -> None:
+    outside = tmp_path / "team"
+    _configure(
+        session,
+        "{type: filesystem, path: .}",
+        f"{{type: iceberg, path: ., iceberg: {{table_properties: {{{key}: {outside}}}}}}}",
+    )
+    with pytest.raises(ScoutRunError) as err:
+        _pull(session)
+    assert err.value.code == "scout_target_not_sandbox" and key in str(err.value)
+    assert not outside.exists() and not session.lake.exists()
+
+
 def test_the_run_holds_the_lock_itself(session: Session) -> None:
     lock = repr(str(session.run_lock))
     _plugin(
@@ -251,7 +280,7 @@ def test_other_destinations_are_refused(session: Session, tmp_path: Path, kind: 
     _configure(session, "{type: filesystem, path: .}", f"{{type: {kind}, connection: {outside}}}")
     with pytest.raises(ScoutRunError) as err:
         _pull(session)
-    assert err.value.code == "scout_destination"
+    assert err.value.code == "scout_target_not_sandbox"
     assert not outside.exists() and not session.lake.exists()
 
 
