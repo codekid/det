@@ -10,7 +10,7 @@ import pytest
 from det.errors import DetConfigError
 from det.runtime.approval import ApprovalError, claim_approval, create_approval, onboard_write_argv
 from det.scout.run import run_pull
-from det.scout.sandbox import PULL_COMMAND, pull_argv, refuse_links_out
+from det.scout.sandbox import PULL_COMMAND, pull_argv, refuse_links
 from det.scout.session import Session, open_session
 from det.scout.workspace import resolve_workspace
 
@@ -65,15 +65,33 @@ def test_a_link_to_another_sessions_sandbox_is_refused(session: Session) -> None
     linked.dir.symlink_to(other.dir)
     for each in (session, linked):
         with pytest.raises(DetConfigError) as err:
-            refuse_links_out(each)
+            refuse_links(each)
         assert err.value.code == "scout_target_not_sandbox"
 
 
-def test_a_link_inside_the_project_is_allowed(session: Session) -> None:
+def test_a_link_inside_the_project_is_refused_too(session: Session, tmp_path: Path) -> None:
+    """It can lead to a second link that leaves the project."""
     root = session.workspace.root
-    (root / "schemas/shared").mkdir()
-    (root / "schemas/acme").symlink_to(root / "schemas/shared")
-    refuse_links_out(session)
+    (root / "shared").mkdir()
+    (root / "shared/stg_acme__widgets.sql").symlink_to(tmp_path / "team.sql")
+    (root / "dbt/models").mkdir(exist_ok=True)
+    (root / "dbt/models/silver").symlink_to(root / "shared")
+    with pytest.raises(DetConfigError) as err:
+        refuse_links(session)
+    assert err.value.code == "scout_target_not_sandbox"
+
+
+def test_restoring_a_dbt_file_leaves_a_hard_linked_one_alone(
+    session: Session, tmp_path: Path
+) -> None:
+    ours, team = session.workspace.root / "dbt/dbt_project.yml", tmp_path / "team.yml"
+    packaged = ours.read_text()
+    team.write_text("name: team\n")
+    ours.unlink()
+    ours.hardlink_to(team)
+    session.workspace.ensure()
+    assert ours.read_text() == packaged and team.read_text() == "name: team\n"
+    assert not list(ours.parent.glob("*.tmp")) and not list(ours.parent.glob(".*.tmp"))
 
 
 def _claim(session: Session, approval: str, command: str, argv: list[str]) -> None:

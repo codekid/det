@@ -6,6 +6,7 @@ config, and it ignores ``DET_PROJECT_ROOT`` and the current folder.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from dataclasses import dataclass
 from importlib.resources import files
@@ -55,7 +56,10 @@ class Workspace:
                 )
             if not path.is_file() or path.read_bytes() != content:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(content)
+                # Replaced, not written into: it could be a hard link to someone else's file.
+                tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+                tmp.write_bytes(content)
+                os.replace(tmp, path)
 
 
 def resolve_workspace(home: Path | None = None) -> Workspace:

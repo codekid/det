@@ -27,7 +27,7 @@ from anyio.streams.buffered import BufferedByteReceiveStream
 from det.errors import DetError
 from det.logging import get_logger, scrub_secrets
 from det.scaffold.onboard import PiiMode
-from det.scout.sandbox import refuse_links_out
+from det.scout.sandbox import refuse_links
 from det.scout.secret_names import hide_value, is_setting
 from det.scout.session import Session
 
@@ -132,7 +132,7 @@ async def run_pull(
         "pii": pii,
         "secrets": [name for name in secrets if name in env],
     }
-    refuse_links_out(session)  # the lock file could be a link too
+    refuse_links(session)  # the lock file could be a link too
     with _one_run_at_a_time(session) as lock, _sandbox_log(session) as log:
         async with await anyio.open_process(
             # -P: a file in the workspace must not shadow a Python module.
@@ -172,7 +172,7 @@ async def run_pull(
 @contextmanager
 def _sandbox_log(session: Session) -> Iterator[int]:
     """The run's log, opened only once nothing would be written outside the sandbox."""
-    refuse_links_out(session)
+    refuse_links(session)
     session.workspace.ensure()  # restores edited dbt files
     with _scrubbed_log(session.run_log) as log:
         yield log

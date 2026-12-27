@@ -194,10 +194,10 @@ Recorded in spike #140 (PR #177, `tests/mcp/scout_spike/`).
 - **Sandbox guard.** Every write target (lake roots, DuckDB file, BigQuery
   project/dataset) must be the session's confirmed sandbox, else
   `scout_target_not_sandbox`. The target is in the approval `plan_digest`, so an
-  approval cannot be pointed elsewhere. Before each approval and pull, Scout refuses
-  links that lead out of the sandbox or its project. dbt uses the profile in the installed
+  approval cannot be pointed elsewhere. Before each approval and pull, Scout refuses any
+  link in the folders it writes to. dbt uses the profile in the installed
   package, because one in the project could be edited to name another database. Iceberg
-  table properties that move a table's files are refused. A plugin is code and could still write
+  table properties that move a table's files are refused, also on a table that already exists. A plugin is code and could still write
   anywhere the user can: the guard stops mistakes, not hostile code.
 - **Secrets never reach the model.** Values are entered on the connect page only;
   the model sees `secret_status` booleans.

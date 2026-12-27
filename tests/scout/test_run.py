@@ -571,3 +571,29 @@ def test_an_iceberg_pull_stays_in_the_sandbox(session: Session, tmp_path: Path) 
     assert _pull(session)["rows"] == 1 and _ids(session) == [1]
     assert any((session.lake / "bronze").rglob("*.metadata.json"))
     assert {p.name for p in tmp_path.iterdir()} == {"DET Scout"}
+
+
+@pytest.mark.parametrize("moved_by", ["property", "location"])
+def test_an_existing_table_with_files_elsewhere_is_refused(
+    session: Session, tmp_path: Path, moved_by: str
+) -> None:
+    pytest.importorskip("pyiceberg")
+    _configure(session, "type: filesystem", "type: iceberg")
+    _pull(session)
+    outside = tmp_path / "team"
+    for path in (session.lake / "bronze").rglob("*.metadata.json"):
+        table = json.loads(path.read_text())
+        if moved_by == "property":
+            table["properties"]["write.data.path"] = str(outside)
+        else:
+            table["location"] = outside.as_uri()
+        path.write_text(json.dumps(table))
+    with pytest.raises(ScoutRunError) as err:
+        _pull(session, day=2)
+    assert err.value.code == "scout_target_not_sandbox" and not outside.exists()
+
+
+def test_an_iceberg_table_can_be_pulled_into_again(session: Session) -> None:
+    pytest.importorskip("pyiceberg")
+    _configure(session, "type: filesystem", "type: iceberg")
+    assert _pull(session)["rows"] == 1 and _pull(session, day=2)["rows"] == 1

@@ -7,8 +7,8 @@ covers the folders themselves, and ties an approval to one sandbox.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
 from pathlib import Path
+from typing import NoReturn
 
 from det.errors import DetConfigError
 from det.runtime.approval import onboard_write_argv
@@ -25,53 +25,40 @@ def pull_argv(
 ) -> list[str]:
     """What an approval for a pull covers, including where it writes.
 
-    Refuses links out of the sandbox, because the approval itself is saved there. Does not
+    Refuses links, because the approval itself is saved there. Does not
     cover the secret's name or the host yet: the confirmation (#146) must add both before
     any tool starts a pull.
     """
-    refuse_links_out(session)
+    refuse_links(session)
     argv = onboard_write_argv(
         session.source_id, interval_start, interval_end, pii=pii, lake_path=str(session.lake)
     )
     return ["pull", *argv[1:], "--duckdb", str(session.duckdb_path)]
 
 
-def refuse_links_out(session: Session) -> None:
-    """Raise if a link would send a pull's writes somewhere else.
+def refuse_links(session: Session) -> None:
+    """Raise if a link could send a pull's writes somewhere else.
 
-    Checked before every pull, because a link can appear after the session was opened.
+    Any link is refused, even to a place inside the project: it can lead on to another
+    one. Checked before every pull, because a link can appear after the session was opened.
     """
-    root = session.workspace.root
-    for path in session.write_paths:
-        _refuse_outside(path, root)
-    for path in _project_dirs(session):
-        _refuse_outside(path, root)
-    # Session data must also stay out of other sessions' sandboxes.
-    _refuse_outside(session.dir, session.dir)
-    for folder, home in ((session.dir, session.dir), *((d, root) for d in _project_dirs(session))):
-        for link in _links(folder):
-            _refuse_outside(link, home)
-
-
-def _project_dirs(session: Session) -> tuple[Path, ...]:
     onboard = session.workspace.root / ".det" / "onboard"  # run_onboard's markers
-    return (*session.workspace.init_dirs, session.report_dir, onboard)
+    folders = (session.dir, *session.workspace.init_dirs, session.report_dir, onboard)
+    for path in (*session.write_paths, *folders):
+        if Path(os.path.realpath(path)) != path:
+            _refuse(path)
+    for folder in folders:
+        for parent, dirs, files in os.walk(folder):
+            for name in (*dirs, *files):
+                if (path := Path(parent, name)).is_symlink():
+                    _refuse(path)
 
 
-def _links(folder: Path) -> Iterator[Path]:
-    for parent, dirs, files in os.walk(folder):
-        for name in (*dirs, *files):
-            path = Path(parent, name)
-            if path.is_symlink():
-                yield path
-
-
-def _refuse_outside(path: Path, home: Path) -> None:
-    target = Path(os.path.realpath(path))
-    if not target.is_relative_to(home):
-        raise DetConfigError(
-            f"{path} is a link to {target}, which is outside Scout's sandbox. "
-            "Replace it with a real folder or file, then try again.",
-            code="scout_target_not_sandbox",
-            details={"path": str(path), "target": str(target)},
-        )
+def _refuse(path: Path) -> NoReturn:
+    target = os.path.realpath(path)
+    raise DetConfigError(
+        f"{path} is a link, or is inside one, and leads to {target}. Scout could write outside "
+        "its sandbox. Replace the link with a real folder or file, then try again.",
+        code="scout_target_not_sandbox",
+        details={"path": str(path), "target": target},
+    )
