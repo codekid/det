@@ -17,6 +17,7 @@ import asyncio
 import tempfile
 from pathlib import Path
 
+import anyio
 from mcp.server.mcpserver import Context
 from mcp.types import InputRequiredResult
 
@@ -27,6 +28,9 @@ from det.scout.session import Session
 from det.scout.workspace import Workspace
 
 mcp = build_server("scout-spike", "Test server for Scout's confirmation and progress.")
+
+# One at a time, because watching for the browser page replaces a shared function.
+_WATCHING = anyio.Lock()
 
 # Building these creates no files.
 _SESSION = Session(Workspace(Path(tempfile.gettempdir()) / "DET Scout test"), "acme.widgets")
@@ -52,22 +56,23 @@ async def scout_confirm(ctx: Context) -> str | InputRequiredResult:
         return confirm._question(_SESSION, _PLAN)
     else:
         way = "form, answered while the tool waited"
-        in_browser = confirm.ask_in_browser
+        async with _WATCHING:
+            in_browser = confirm.ask_in_browser
 
-        async def noted(question: str, *, yes: str) -> bool:
-            nonlocal way
-            way = "browser page"
-            return await in_browser(question, yes=yes)
+            async def noted(question: str, *, yes: str) -> bool:
+                nonlocal way
+                way = "browser page"
+                return await in_browser(question, yes=yes)
 
-        confirm.ask_in_browser = noted
-        try:
-            agreed = await confirm._ask(ctx, confirm.describe(_SESSION, _PLAN))
-        finally:
-            confirm.ask_in_browser = in_browser
-    forms = ctx.client_capabilities is not None and ctx.client_capabilities.elicitation is not None
+            confirm.ask_in_browser = noted
+            try:
+                agreed = await confirm._ask(ctx, confirm.describe(_SESSION, _PLAN))
+            finally:
+                confirm.ask_in_browser = in_browser
+    forms = "yes" if confirm.has_forms(ctx) else "no"
     return (
         f"Answer: {'yes' if agreed else 'no'}. Asked with: {way}. "
-        f"Protocol: {ctx.protocol_version}. The app says it has forms: {'yes' if forms else 'no'}. "
+        f"Protocol: {ctx.protocol_version}. The app says it has forms: {forms}. "
         "This was a test, so nothing was pulled."
     )
 

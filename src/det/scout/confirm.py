@@ -149,12 +149,16 @@ def _dates(start: str, end: str) -> str:
 
 
 def _form_needs_second_call(ctx: Context) -> bool:
-    version, client = ctx.protocol_version, ctx.client_capabilities
-    if version is None or version < "2026-07-28":
-        return False
+    version = ctx.protocol_version
+    return version is not None and version >= "2026-07-28" and has_forms(ctx)
+
+
+def has_forms(ctx: Context) -> bool:
+    """Whether the client says it can show a form."""
+    client = ctx.client_capabilities
     elicitation = client.elicitation if client else None
     # Declaring neither mode means forms.
-    return bool(elicitation) and (elicitation.form is not None or elicitation.url is None)
+    return elicitation is not None and (elicitation.form is not None or elicitation.url is None)
 
 
 def _question(session: Session, plan: PullPlan) -> InputRequiredResult:

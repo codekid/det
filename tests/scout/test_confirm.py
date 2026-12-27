@@ -392,7 +392,9 @@ def test_a_no_in_the_form_is_not_asked_again_in_the_browser(
     assert not browser
 
 
-def _call(session: Session, ticket: str | None = None, answer: ElicitResult = YES) -> Any:
+async def _call_async(
+    session: Session, ticket: str | None = None, answer: ElicitResult = YES
+) -> Any:
     """One tool call from a client on the newest protocol."""
     ctx = SimpleNamespace(
         protocol_version="2026-07-28",
@@ -401,7 +403,11 @@ def _call(session: Session, ticket: str | None = None, answer: ElicitResult = YE
         input_responses={"pull": answer} if ticket else None,
     )
     day = {"interval_start": "2026-01-01", "interval_end": "2026-01-02"}
-    return anyio.run(lambda: confirm_and_pull(session, cast(Context, ctx), **day))
+    return await confirm_and_pull(session, cast(Context, ctx), **day)
+
+
+def _call(session: Session, ticket: str | None = None) -> Any:
+    return anyio.run(_call_async, session, ticket)
 
 
 def test_one_yes_cannot_start_two_pulls(session: Session) -> None:
@@ -448,3 +454,43 @@ def test_a_late_yes_is_refused_in_plain_words(
     with pytest.raises(DetError, match="more than 10 minutes old") as err:
         _call(session, question.request_state)
     assert err.value.code == "scout_confirm_expired" and not session.lake.exists()
+
+
+def test_an_answer_repeated_during_the_pull_does_not_start_another(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pulls: list[str] = []
+
+    async def main() -> None:
+        started, finish = anyio.Event(), anyio.Event()
+
+        async def slow_pull(*_args: object, **_kwargs: object) -> dict[str, Any]:
+            pulls.append("pull")
+            started.set()
+            await finish.wait()
+            return {}
+
+        monkeypatch.setattr(confirm, "run_pull", slow_pull)
+        ticket = (await _call_async(session)).request_state
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(_call_async, session, ticket)
+            await started.wait()
+            try:
+                with pytest.raises(DetError) as err, anyio.fail_after(10):
+                    await _call_async(session, ticket)
+            finally:
+                finish.set()
+        assert err.value.code == "scout_confirm_expired"
+
+    anyio.run(main)
+    assert pulls == ["pull"]
+
+
+@pytest.mark.parametrize(
+    ("elicitation", "forms"),
+    [(None, False), ({}, True), ({"form": {}}, True), ({"url": {}}, False)],
+)
+def test_a_client_with_only_links_has_no_forms(elicitation: dict | None, forms: bool) -> None:
+    client = ClientCapabilities.model_validate({"elicitation": elicitation})
+    ctx = SimpleNamespace(client_capabilities=client)
+    assert confirm.has_forms(cast(Context, ctx)) is forms

@@ -59,6 +59,33 @@ def test_confirm_without_a_form(monkeypatch: pytest.MonkeyPatch, mode: str) -> N
     assert confirm.ask_in_browser is ask
 
 
+def test_overlapping_calls_do_not_mix_up_how_they_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def ask(question: str, *, yes: str) -> bool:
+        await anyio.sleep(0.05)
+        return True
+
+    monkeypatch.setattr(confirm, "ask_in_browser", ask)
+    texts: list[str] = []
+
+    async def on_question(_context: object, _params: object) -> ElicitResult:
+        await anyio.sleep(0.02)
+        return ElicitResult(action="decline")
+
+    async def call(callback: Any) -> None:
+        async with Client(server.mcp, mode="legacy", elicitation_callback=callback) as client:
+            texts.append((await client.call_tool("scout_confirm", {})).content[0].text)
+
+    async def main() -> None:
+        async with anyio.create_task_group() as tasks:
+            for callback in (on_question, None, on_question, None):
+                tasks.start_soon(call, callback)
+
+    anyio.run(main)
+    assert sorted("browser page" in text for text in texts) == [False, False, True, True]
+    assert all(("browser page" in text) == ("forms: no" in text) for text in texts)
+    assert confirm.ask_in_browser is ask
+
+
 @pytest.mark.parametrize("listening", [True, False])
 def test_progress(monkeypatch: pytest.MonkeyPatch, listening: bool) -> None:
     steps: list[str | None] = []
