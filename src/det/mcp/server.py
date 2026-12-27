@@ -1,8 +1,7 @@
-"""FastMCP stdio server for DET (read-only + dry-run)."""
+"""MCP stdio server for DET (read-only + dry-run)."""
 
 from __future__ import annotations
 
-import warnings
 from typing import Any
 
 from det._mcp_stdio import require_extra, serve_stdio
@@ -16,39 +15,27 @@ _REQUIRED_MODULES = ("mcp",)
 
 def create_server():
     require_extra("det-mcp", "mcp", _REQUIRED_MODULES)
-    from mcp.server.fastmcp import FastMCP  # noqa: PLC0415
+    import anyio  # noqa: PLC0415 - ships with the mcp extra
 
-    with warnings.catch_warnings():
-        # mcp's FastMCP Settings.lifespan forward ref trips pydantic-settings; harmless.
-        warnings.filterwarnings("ignore", message=r"Field 'lifespan' has an incomplete")
-        mcp = _build(FastMCP)
-    return mcp
+    from det._mcp_server import SafeServer  # noqa: PLC0415
+
+    class OneAtATime(SafeServer):
+        # Tools run on worker threads, and some reload the shared plugin modules.
+        _turn = anyio.Semaphore(1)
+
+        async def call_tool(self, name, arguments, context=None):
+            async with self._turn:
+                return await super().call_tool(name, arguments, context)
+
+    return _build(OneAtATime)
 
 
-def _with_safe_errors(FastMCP):  # noqa: N803
-    """FastMCP, but a tool's unhandled error can't quote source data to the agent."""
-    from mcp.server.fastmcp.exceptions import ToolError  # noqa: PLC0415
-
+def _build(server_class):
     from det.mcp.context import project_root  # noqa: PLC0415
-    from det.runtime.explain import reached_det, safe_error  # noqa: PLC0415
 
-    class SafeMCP(FastMCP):
-        async def call_tool(self, name, arguments):
-            try:
-                return await super().call_tool(name, arguments)
-            except ToolError as exc:
-                # No cause: unknown tool. The rest: the agent's own arguments were invalid.
-                if exc.__cause__ is None or not reached_det(exc.__cause__):
-                    raise
-                text = safe_error(exc.__cause__, project_root())
-                raise ToolError(f"Error executing tool {name}: {text}") from None
-
-    return SafeMCP
-
-
-def _build(FastMCP):  # noqa: N803
-    mcp = _with_safe_errors(FastMCP)(
+    mcp = server_class(
         "det",
+        root=project_root,
         log_level="WARNING",
         instructions=(
             "DET (Data Extract Tool) MCP v1: read-only inspect and dry-run tools. "

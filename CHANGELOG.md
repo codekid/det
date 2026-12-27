@@ -46,6 +46,9 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ### Changed
 
+- The `mcp` extra now needs `mcp` 2.4 or later. `det-mcp` works the same, and still runs one
+  tool at a time. Reinstall the extra after upgrading.
+
 - `RestApiSource` sends its credential only to `base_url`'s host. A next-page link to
   another host now fails with `HttpError` code `http_other_host`, as one over plain http
   already did.

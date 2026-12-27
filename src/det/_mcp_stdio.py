@@ -48,7 +48,7 @@ def reserve_stdout_for_protocol() -> TextIO:
 
 
 def serve_stdio(create_server: Callable[[], Any]) -> None:
-    """Build a FastMCP server and run it over stdio with stdout reserved for JSON-RPC."""
+    """Build an MCP server and run it over stdio with stdout reserved for JSON-RPC."""
     import anyio  # noqa: PLC0415 - ships with the mcp extra
     from mcp.server.stdio import stdio_server  # noqa: PLC0415
 
@@ -60,7 +60,7 @@ def serve_stdio(create_server: Callable[[], Any]) -> None:
 
     async def serve() -> None:
         async with stdio_server(stdout=anyio.wrap_file(channel)) as (read, write):
-            low = server._mcp_server  # noqa: SLF001 - FastMCP.run_stdio_async with our stream
+            low = server._lowlevel_server  # noqa: SLF001 - run_stdio_async with our stream
             await low.run(read, write, low.create_initialization_options())
 
     anyio.run(serve)

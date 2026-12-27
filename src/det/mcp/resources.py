@@ -44,7 +44,7 @@ def pipeline_yaml(name: str, *, root: Path | None = None) -> str:
 
 def schema_yaml(relative_path: str, *, root: Path | None = None) -> str:
     base = root.resolve() if root is not None else project_root()
-    # FastMCP templates match [^/]+; nested paths may arrive percent-encoded.
+    # MCPServer templates match [^/]+; nested paths may arrive percent-encoded.
     rel = unquote(relative_path).lstrip("/")
     if rel.startswith("schemas/"):
         path = resolve_under_root(rel, root=base)

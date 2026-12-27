@@ -1,4 +1,4 @@
-"""Annotated MCP parameter types so FastMCP JSON Schema carries descriptions."""
+"""Annotated MCP parameter types so MCPServer JSON Schema carries descriptions."""
 
 from __future__ import annotations
 
