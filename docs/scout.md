@@ -1,7 +1,7 @@
 # DET Scout
 
-**Status:** in progress. The `det-scout` server starts but has no tools yet;
-workspace, session layout and journal are in place. Work is tracked in the
+**Status:** in progress. `det-scout` can set up a source (`scout_start`, `scout_set`,
+`scout_undo`, `scout_status`), but has no tools to contact a website or get data yet. Work is tracked in the
 [DET Scout epic (#172)](https://github.com/codekid/det/issues/172) and the
 "DET Scout" GitHub Project.
 
@@ -44,6 +44,8 @@ src/det/scout/
   explain.py       # dbt errors, on top of det.runtime.explain
   run.py           # plans and pulls in a separate process with a chosen environment
   plan.py          # what one pull will do; shown, approved and enforced
+  tools.py         # what each tool does
+  settings.py      # the choices scout_set takes, in plain names
   yaml_edit.py     # change YAML values, leave other lines alone
   journal.py       # append-only journal of steps and decisions
   sandbox.py       # sandbox targets (DuckDB / BigQuery) + guard, and what an approval covers
@@ -153,21 +155,33 @@ Every tool returns plain-language `message` and `next_step` plus structured data
 
 | Tool | Writes | Confirmation | Built on |
 | --- | --- | --- | --- |
-| `scout_start(description)` | Session folder | — | new |
+| `scout_start(source, purpose)` | Session folder, new source's files | — | new |
 | `scout_templates(query)` | — | — | template catalog |
 | `scout_connect_secret(name)` | Keychain / file | The page itself | `runtime/secrets.py` |
 | `scout_secret_status(name)` | — | — | `secret_status` |
 | `scout_probe(path, params)` | — | — | `api_probe_dry_run` |
 | `scout_preview()` | — | — | `onboard_dry_run` |
-| `scout_set(decision)` | Scout's own config + journal | — (undoable) | scaffolders |
+| `scout_set(source, settings, reason, decided_by)` | Scout's own config + journal | — (undoable) | scaffolders |
 | `scout_pull(window)` | Sandbox | Elicitation | onboard chain |
-| `scout_status()` | — | — | `onboarding_status` |
+| `scout_status(source?)` | — | — | saved settings, journal, `secret_status` |
 | `scout_sample(question)` | — | — | `sample_raw`, `query_analytics` |
 | `scout_report()` | Report folder | Elicitation | `report/` |
-| `scout_undo()` | Config + journal | — | journal |
+| `scout_undo(source)` | Config + journal | — | journal |
 | `scout_reset()` | Deletes session sandbox data | Elicitation | new |
 | `scout_settings()` | User settings | — | `config.py` |
 | `scout_doctor()` | — | — | checks below |
+
+`scout_set` takes plain names and saves them under DET's own: `website` (`base_url`), `path`,
+`path_values` (`path_params`), `query` (`params`), `headers`, `key_name` (`auth_env`),
+`records_at` (`record_path`), `paging` (`paginator`), `max_pages`, `date_filter`
+(`interval_params`). `paging` takes the details its kind needs, such as the parameter names,
+and is refused if a pull couldn't use it. A parameter or header that looks like it holds a key
+is refused too: this goes by its name, so it can't catch every key. An error about
+`key_name` never repeats the value, which could be a real key.
+
+`scout_status` doesn't use `onboarding_status`, which loads the source's plugin. The AI can edit
+that code, so it only runs in the separate process that plans or pulls. The status shows the
+latest ten journal entries, and tells "not chosen yet" (left out) from "none" (`null`).
 
 ## Client support matrix
 

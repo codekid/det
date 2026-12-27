@@ -12,6 +12,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 ENV = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+TOOLS = ["scout_start", "scout_set", "scout_undo", "scout_status"]
 
 
 def _run_without(module: str, server: str) -> subprocess.CompletedProcess[str]:
@@ -90,7 +91,7 @@ def test_stdio_handshake(tmp_path: Path) -> None:
             tools = await client.list_tools()
             return info.server_info.name, [t.name for t in tools.tools]
 
-    assert anyio.run(session) == ("det-scout", [])
+    assert anyio.run(session) == ("det-scout", TOOLS)
     # The client reports any non-JSON stdout line as an exception message.
     assert not [m for m in received if isinstance(m, Exception)]
 
@@ -109,7 +110,7 @@ def test_the_newest_protocol_works_over_stdio(tmp_path: Path) -> None:
             tools = await client.list_tools()
             return client.protocol_version, [t.name for t in tools.tools]
 
-    assert anyio.run(session) == ("2026-07-28", [])
+    assert anyio.run(session) == ("2026-07-28", TOOLS)
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
