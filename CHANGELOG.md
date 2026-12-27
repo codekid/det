@@ -71,6 +71,11 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ### Fixed
 
+- Lake dataset lock: two holders that took the lock at almost the same moment could leave only
+  one listed, so `det migrate` could start while a load was still running. An expired lake lease
+  that its holder renews at the last moment is no longer taken over (#196).
+- `gs://` lakes: when two processes changed a lock or approval at the same time, one failed with
+  `ObjectCasUnsupported` instead of trying again or reporting the conflict (#196).
 - `det-mcp` without the `mcp` extra now exits with an install hint instead of a
   `ModuleNotFoundError` traceback.
 - `det-mcp` starts without the `iceberg` extra; it used to fail importing `pyiceberg`.
