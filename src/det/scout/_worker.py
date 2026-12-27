@@ -1,6 +1,6 @@
-"""The process behind ``det.scout.run``: one pull, reported as JSON lines on stdout.
+"""The process behind ``det.scout.run``: one plan or pull, reported as JSON lines on stdout.
 
-It first asks for the source's credential, and gets one JSON line back on stdin.
+A pull first asks for the source's credential, and gets one JSON line back on stdin.
 """
 
 from __future__ import annotations
@@ -31,9 +31,11 @@ from det.runtime.registry import get_source
 from det.runtime.settings import DetSettings
 from det.scaffold.onboard import run_onboard
 from det.scout.explain import dbt_log_size, explain
+from det.scout.plan import config_digest, url_host
 from det.scout.secret_names import hide_value
 from det.sources.base import merge_source_config
 from det.sources.http_json import source_credential_names
+from det.sources.rest import RestApiSource, rest_request
 from det.validation.jsonschema_validator import load_json_schema
 
 logger = get_logger(__name__)
@@ -50,13 +52,40 @@ def _listen(answers: SimpleQueue[bytes]) -> None:
     os.killpg(os.getpgrp(), signal.SIGKILL)
 
 
-def _credential_names(config: PipelineConfig, root: Path) -> tuple[str, ...]:
+def _plain_rest(source: object) -> bool:
+    """A ``RestApiSource`` that only sets options, so ``base_url`` says where it goes."""
+    kind = type(source)
+    if not issubclass(kind, RestApiSource):
+        return False
+    own = kind.__mro__[: kind.__mro__.index(RestApiSource)]
+    names = {name for cls in own for name in vars(cls) if not name.startswith("__")}
+    return names <= {"name", "defaults"} and not any("__init__" in vars(cls) for cls in own)
+
+
+def _plan(config: PipelineConfig, root: Path) -> dict[str, Any]:
+    """What a person must know before this pipeline runs."""
     load_plugins()
-    source = config.source
-    defaults = get_source(source.type, project_root=root).defaults()
-    return source_credential_names(
-        merge_source_config(defaults, source.overrides), source_name=source.type
-    )
+    source = get_source(config.source.type, project_root=root)
+    options = merge_source_config(source.defaults(), config.source.overrides)
+    plan: dict[str, Any] = {
+        "credentials": source_credential_names(options, source_name=config.source.type),
+        # A plugin that names no key may not use one, though DET has default names to try.
+        "needs_key": "auth_env" in options or _plain_rest(source),
+        "host": None,
+        "max_pages": None,
+    }
+    if _plain_rest(source):
+        plan["host"] = url_host(rest_request(options)[0])
+        plan["max_pages"] = options.get("max_pages")
+    return plan
+
+
+def _refuse_changes(now: Mapping[str, Any], before: Mapping[str, Any]) -> None:
+    if any(now[key] != before[key] for key in now):
+        raise DetConfigError(
+            "The source's setup changed since the plan was made. Ask for the pull again.",
+            code="scout_plan_changed",
+        )
 
 
 def _refuse_other_targets(config: PipelineConfig, root: Path) -> None:
@@ -124,20 +153,38 @@ def main() -> None:
 
     root, job = Path.cwd(), json.loads(sys.argv[1])
     log_start = dbt_log_size(root)
-    (root / "dbt/target/run_results.json").unlink(missing_ok=True)  # an earlier run's
+    if not job["plan_only"]:
+        (root / "dbt/target/run_results.json").unlink(missing_ok=True)  # an earlier run's
     answers: SimpleQueue[bytes] = SimpleQueue()
     threading.Thread(target=_listen, args=(answers,), daemon=True).start()
     try:
-        for name in job["secrets"]:
+        for name in job.get("secrets", ()):
             hide_value(os.environ[name])
+        digest = config_digest(root, job["pipeline"])
         pipeline = resolve_pipeline_ref(job["pipeline"], project_root=root).path
         config = load_pipeline_config(pipeline)
         _refuse_other_targets(config, root)
-        send(credential=_credential_names(config, root))
+        plan = _plan(config, root)
+        # Taken again: what was just loaded must be what the digest describes.
+        _refuse_changes({"digest": config_digest(root, job["pipeline"])}, {"digest": digest})
+        if job["plan_only"]:
+            send(plan=plan | {"config_digest": digest})
+            return
+        # A plugin's options can also come from places the digest doesn't cover.
+        approved = {"config_digest": digest, "host": plan["host"], "max_pages": plan["max_pages"]}
+        _refuse_changes(approved, job)
+        send(credential=plan["credentials"])
         credential = json.loads(answers.get())
         for value in credential.values():
             hide_value(value)
         os.environ.update(credential)
+
+        def on_step(number: int, total: int, name: str, detail: str) -> None:
+            if name == "load":  # dbt needs no keys, and its SQL could read them
+                for key in (*credential, *job["secrets"]):
+                    os.environ.pop(key, None)
+            send(step=(number, total, name, clean(detail)))
+
         done = run_onboard(
             config,  # the one just checked, even if the file changes meanwhile
             project_root=root,
@@ -147,9 +194,7 @@ def main() -> None:
             pii=job["pii"],
             # Not the project's copy, which could be edited to name another database.
             dbt_profiles_dir=Path(str(files("det.scout") / "project/dbt")),
-            on_step=lambda number, total, name, detail: send(
-                step=(number, total, name, clean(detail))
-            ),
+            on_step=on_step,
         )
     except Exception as exc:  # noqa: BLE001 - every failure goes back to the server
         logger.exception("scout run failed")

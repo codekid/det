@@ -46,6 +46,10 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ### Changed
 
+- `RestApiSource` sends its credential only to `base_url`'s host. A next-page link to
+  another host now fails with `HttpError` code `http_other_host`, as one over plain http
+  already did.
+
 - Run receipts and `det-mcp` errors no longer quote source data. Unless a pipeline is
   `classification.tier: public` with no `x-det-pii` tags, a receipt's `error_message` now
   says where and why the run failed instead of repeating the error (new optional key
