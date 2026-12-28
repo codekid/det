@@ -101,7 +101,7 @@ jobs:
         run: |
           COMPOSE="docker compose -f docker/polaris-minio/docker-compose.yml"
           for attempt in 1 2 3; do
-            if $COMPOSE pull minio setup_bucket polaris; then
+            if $COMPOSE pull minio setup_bucket polaris polaris-setup; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
