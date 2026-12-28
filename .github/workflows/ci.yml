@@ -14,6 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The storage stand-ins and coverage run on 3.12 only: they cost minutes, and a
+        # problem with them on 3.13 alone is unlikely.
         python-version: ["3.12", "3.13"]
     env:
       # Approvals on by default. CI runs no writing det commands (only det check,
@@ -88,6 +90,7 @@ jobs:
           exit 1
       - name: Start MinIO + Polaris
         id: soak_minio_polaris
+        if: matrix.python-version == '3.12'
         # Shared MinIO for -m minio and -m polaris (docker/polaris-minio).
         # compose --wait treats one-shot exits (setup_bucket, polaris-setup) as
         # failure even when ExitCode is 0, so wait only on long-running daemons
@@ -130,7 +133,7 @@ jobs:
           $COMPOSE logs >&2 || true
           exit 1
       - name: Disable MinIO/Polaris soaks if compose unavailable
-        if: steps.soak_minio_polaris.outcome != 'success'
+        if: matrix.python-version == '3.12' && steps.soak_minio_polaris.outcome != 'success'
         run: |
           echo "::warning::MinIO/Polaris images unavailable (often Docker Hub rate limit); skipping -m minio/-m polaris"
           echo "AWS_ENDPOINT_URL=" >> "$GITHUB_ENV"
@@ -139,6 +142,7 @@ jobs:
           echo "DET_ICEBERG_REST_CREDENTIAL=" >> "$GITHUB_ENV"
       - name: Start fake-gcs-server
         id: soak_gcs
+        if: matrix.python-version == '3.12'
         # STORAGE_EMULATOR_HOST-compatible (same env as localgcp GCS).
         continue-on-error: true
         run: |
@@ -168,7 +172,7 @@ jobs:
           docker logs det-gcs >&2 || true
           exit 1
       - name: Disable GCS soak if emulator unavailable
-        if: steps.soak_gcs.outcome != 'success'
+        if: matrix.python-version == '3.12' && steps.soak_gcs.outcome != 'success'
         run: |
           echo "::warning::fake-gcs-server unavailable (often Docker Hub rate limit); skipping -m gcs"
           echo "STORAGE_EMULATOR_HOST=" >> "$GITHUB_ENV"
@@ -199,9 +203,25 @@ jobs:
           fi
       - name: dbt parse
         run: uv run dbt parse --project-dir dbt --profiles-dir dbt
-      - name: Pytest
-        # -m "not lakehouse": live GCP Lakehouse REST needs ADC + billing; never CI.
-        run: uv run pytest -q -m "not lakehouse" --cov=det --cov-report=term-missing:skip-covered
+      # lakehouse: live GCP Lakehouse REST needs ADC + billing; never CI.
+      - name: Pytest (in parallel)
+        # loadgroup: tests marked with the same xdist_group stay on one worker.
+        run: >
+          uv run pytest -q -n auto --dist loadgroup --durations=30
+          -m "not (lakehouse or postgres or minio or polaris or gcs)"
+          ${{ matrix.python-version == '3.12' && '--cov=det --cov-report=' || '' }}
+      - name: Pytest (live services, one at a time)
+        # These share databases, tables and buckets, so they can't run side by side.
+        if: matrix.python-version == '3.12'
+        run: >
+          uv run pytest -q --durations=10
+          -m "(postgres or minio or polaris or gcs) and not lakehouse"
+          --cov=det --cov-append --cov-report=term-missing:skip-covered
+      - name: Pytest (Postgres, one at a time)
+        if: matrix.python-version != '3.12'
+        run: >
+          uv run pytest -q --durations=10
+          -m "postgres and not (lakehouse or minio or polaris or gcs)"
 
   minimal:
     runs-on: ubuntu-latest
