@@ -34,7 +34,7 @@ from det.logging import get_logger, scrub_secrets
 from det.runtime.meta import resolve_interval
 from det.scaffold.onboard import ONBOARD_STEPS, PiiMode
 from det.scout.plan import PullPlan
-from det.scout.samples import Sample, interrupted, rebuild, recover, sort_out
+from det.scout.samples import Sample, interrupted, rebuild, recover, run_receipts, sort_out
 from det.scout.sandbox import refuse_links
 from det.scout.secret_names import hide_value, is_setting
 from det.scout.session import Session
@@ -190,7 +190,11 @@ async def plan_pull(
         **found,
     )
     joins, replaces = await anyio.to_thread.run_sync(_sort_out, session, plan)
-    overlaps = [(old.start, old.end) for old in replaces if plan.dated and old.setup == plan.setup]
+    overlaps = [
+        (old.start, old.end)
+        for old in replaces
+        if plan.dated and plan.bounded and old.setup == plan.setup
+    ]
     return replace(plan, joins=_runs(joins), replaces=_runs(replaces), overlaps=tuple(overlaps))
 
 
@@ -201,7 +205,8 @@ def _sort_out(session: Session, plan: PullPlan) -> tuple[list[Sample], list[Samp
         setup=plan.setup,
         start=plan.interval_start,
         end=plan.interval_end,
-        dated=plan.dated,
+        # Without an end, even far apart days can overlap.
+        dated=plan.dated and plan.bounded,
     )
 
 
@@ -247,6 +252,7 @@ async def run_pull(
         "config_digest": plan.config_digest,
         "host": plan.host,
         "max_pages": plan.max_pages,
+        "setup": plan.setup,
     }
     refuse_links(session)  # the lock file could be a link too
     with _one_run_at_a_time(session) as lock, _sandbox_log(session) as log:
@@ -261,7 +267,7 @@ async def run_pull(
                 )
             job["earlier"] = [(old.start, old.end, old.run) for old in joins]
         await _tell(on_step, 0, len(ONBOARD_STEPS), "start", "")
-        receipts = _receipts(session)
+        earlier = run_receipts(session)
         with nullcontext() if plan.setup is None else rebuild(session) as work:
             result: dict[str, Any] | None = None
             async with _worker(session, job, env, log, pass_fds=(lock,)) as process:
@@ -286,7 +292,7 @@ async def run_pull(
                     pages=result["pages"],
                 )
                 work.keep([*joins, new])
-            return result | {"receipts": sorted(_receipts(session) - receipts)}
+            return result | {"receipts": sorted(run_receipts(session) - earlier)}
 
 
 async def _tell(on_step: OnStep | None, number: int, total: int, name: str, detail: str) -> None:
@@ -296,13 +302,6 @@ async def _tell(on_step: OnStep | None, number: int, total: int, name: str, deta
         await on_step(number, total, name, detail)
     except Exception as exc:  # noqa: BLE001 - progress must not end a run
         logger.warning("scout progress callback failed", error=repr(exc))
-
-
-def _receipts(session: Session) -> set[str]:
-    return {
-        path.relative_to(session.lake).as_posix()
-        for path in (session.lake / "runs").rglob("*.json")
-    }
 
 
 async def look(

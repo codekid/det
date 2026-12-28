@@ -90,7 +90,11 @@ class DateFilter(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     start: str = Field(min_length=1, description="Parameter for the first day, e.g. since")
-    end: str | None = Field(default=None, description="Parameter for the day after the last one")
+    end: str | None = Field(
+        default=None,
+        description="Parameter for the day after the last one. "
+        "Without it, samples of different days replace each other",
+    )
     format: Literal["date", "iso"] = Field(default="date", description="2026-01-31, or with a time")
 
 

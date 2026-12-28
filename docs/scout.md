@@ -222,13 +222,25 @@ the journal records it.
 different times and see how the data changes. The fields are worked out again from every kept
 sample, and the tables are built again from all of them, so a new, missing or empty field or
 another type doesn't stop a pull. Three things replace a sample instead: days that
-overlap it, settings that can change the API's answer (all but `max_pages`), and any new sample of a source
-without a `date_filter`. The question says which it will be, and the approval names the samples.
+overlap it, settings that can change the API's answer (all but `max_pages` and `field_names`), and any new
+sample of a source whose `date_filter` has no `end`, or that has none. Without an end, the API may
+send everything since the first day, so even days far apart can overlap. The question says which it will be, and the approval names the samples.
 
 The old schema, dbt models, tables and bronze files are set aside in the session's `before` folder
 during a pull. They are deleted only when the new ones have passed their tests, and are put back
 if the pull fails, or at the next pull if Scout itself was stopped. Because the schema is worked
 out again, edits made to it by hand in `~/DET Scout` are lost at the next pull.
+
+What was replaced is deleted once the new sample is in place, or at the next pull if that was cut
+off. A failed or cut-off pull is in the journal, with the receipts DET wrote for it. A rebuild
+loads every kept sample again, and each load has a receipt, so adding up the rows in receipts
+counts some twice. Each sample's own count is in `samples.json`.
+
+Two things to know:
+- **A source's own code runs before the question.** Scout loads it, without any keys, to learn
+  which key and website to name. Scout never writes such code: someone put it in the project.
+- **Scout can't tell two accounts apart.** Saving another account's key under the same name adds
+  its samples to those of the first. Use another name for the key: that starts over.
 
 After a no, every tool tells the AI that the person saw the question, and not to press for a yes.
 

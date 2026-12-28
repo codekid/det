@@ -15,12 +15,16 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from det.logging import get_logger
 from det.runtime.config import load_pipeline_config, resolve_path
 from det.runtime.ids import dbt_model_slug
 from det.runtime.pipelines import resolve_pipeline_ref
+from det.scout.journal import Journal
 from det.scout.sandbox import refuse_links
 from det.scout.session import Session
 from det.scout.workspace import Workspace
+
+logger = get_logger(__name__)
 
 _RUN = "__extract_run_datetime="
 
@@ -50,16 +54,44 @@ def run_name(folder: str) -> str:
     return folder.removeprefix(_RUN)
 
 
+def _replaced(session: Session) -> Path:
+    """Where ``before`` goes once a pull has worked, until what it replaced is deleted."""
+    return session.dir / "replaced"
+
+
+def run_receipts(session: Session) -> set[str]:
+    """DET's receipts of every run in the sandbox, as paths in its lake."""
+    return {
+        path.relative_to(session.lake).as_posix()
+        for path in (session.lake / "runs").rglob("*.json")
+    }
+
+
 def _raw_runs(session: Session) -> dict[str, Path]:
     return {run_name(path.name): path for path in (session.lake / "raw").rglob(f"{_RUN}*")}
 
 
+def unfinished(session: Session) -> bool:
+    """Whether a pull is running, or was cut off and not undone yet."""
+    return (_before(session) / "there.json").is_file()
+
+
+def _read(path: Path) -> list[Sample]:
+    return [Sample(**s) for s in json.loads(path.read_text())] if path.is_file() else []
+
+
 def saved(session: Session) -> list[Sample]:
-    """Every sample in the sandbox, oldest first."""
-    path = _list(session)
-    listed = [Sample(**s) for s in json.loads(path.read_text())] if path.is_file() else []
+    """Every finished sample in the sandbox, oldest first."""
+    before = _before(session)
+    if unfinished(session):
+        there = json.loads((before / "there.json").read_text(encoding="utf-8"))
+        listed, runs = _read(before / "samples.json"), there["raw"]
+    else:
+        listed, runs = _read(_list(session)), sorted(_raw_runs(session))
+        if _replaced(session).exists():  # the others are waiting to be deleted
+            runs = []
     known = {sample.run for sample in listed}
-    return [*(Sample(run) for run in sorted(_raw_runs(session)) if run not in known), *listed]
+    return [*(Sample(run) for run in runs if run not in known), *listed]
 
 
 def sort_out(
@@ -87,16 +119,26 @@ class Rebuild:
         session, before = self._session, _before(self._session)
         wanted = {sample.run for sample in samples}
         assert wanted <= _raw_runs(session).keys()  # noqa: S101 - or this would delete a sample
+        shutil.rmtree(_replaced(session), ignore_errors=True)  # its place is needed
         path = _list(session)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps([asdict(s) for s in samples], indent=1), encoding="utf-8")
         tmp.replace(path)
-        before.rename(before.with_suffix(".old"))  # from here on, nothing is put back
+        before.rename(_replaced(session))  # from here on, nothing is put back
         self.kept = True
+        _delete_replaced(session)
+
+
+def _delete_replaced(session: Session) -> None:
+    """Tried again at the next pull if it fails or is cut off: this data isn't masked."""
+    wanted = {sample.run for sample in _read(_list(session))}
+    try:
         for run, folder in _raw_runs(session).items():
             if run not in wanted:
-                shutil.rmtree(folder, ignore_errors=True)
-        shutil.rmtree(before.with_suffix(".old"), ignore_errors=True)
+                shutil.rmtree(folder)
+        shutil.rmtree(_replaced(session))
+    except OSError as exc:
+        logger.warning("could not delete a replaced sample yet", error=repr(exc))
 
 
 @contextmanager
@@ -115,15 +157,23 @@ def rebuild(session: Session) -> Iterator[Rebuild]:
 
 
 def recover(workspace: Workspace) -> None:
-    """Put back what a pull set aside if Scout was stopped during it. Needs the run lock."""
-    for before in (workspace.root / ".det" / "scout").glob("*/before"):
-        session = Session(workspace, before.parent.name)
+    """Finish what a pull left undone when Scout was stopped. Needs the run lock."""
+    for folder in _left_over(workspace):
+        session = Session(workspace, folder.parent.name)
         refuse_links(session)  # it may not be the source being pulled
-        _put_back(session)
+        if folder.name == "before":
+            _put_back(session, cut_off=True)
+        else:
+            _delete_replaced(session)
 
 
 def interrupted(workspace: Workspace) -> bool:
-    return any((workspace.root / ".det" / "scout").glob("*/before"))
+    return bool(_left_over(workspace))
+
+
+def _left_over(workspace: Workspace) -> list[Path]:
+    sessions = workspace.root / ".det" / "scout"
+    return [*sessions.glob("*/before"), *sessions.glob("*/replaced")]
 
 
 def _moved(session: Session) -> dict[str, Path]:
@@ -175,6 +225,7 @@ def _set_aside(session: Session) -> None:
     there = {
         "schema": schema,
         "raw": sorted(_raw_runs(session)),
+        "receipts": sorted(run_receipts(session)),
         "moved": [name for name, path in _moved(session).items() if path.exists()],
     }
     (tmp / "there.json").write_text(json.dumps(there), encoding="utf-8")
@@ -183,7 +234,7 @@ def _set_aside(session: Session) -> None:
         _moved(session)[name].rename(before / name)
 
 
-def _put_back(session: Session) -> None:
+def _put_back(session: Session, *, cut_off: bool = False) -> None:
     """Can be repeated if it is interrupted too."""
     before, root = _before(session), session.workspace.root
     there = json.loads((before / "there.json").read_text(encoding="utf-8"))
@@ -205,6 +256,13 @@ def _put_back(session: Session) -> None:
     for run, folder in _raw_runs(session).items():
         if run not in there["raw"]:
             shutil.rmtree(folder, ignore_errors=True)
+    if cut_off:  # nobody was there to write it down
+        Journal(session).append(
+            "error",
+            "A pull was cut off because Scout stopped. What was there before it is back.",
+            by="scout",
+            receipts=sorted(run_receipts(session) - set(there["receipts"])),
+        )
     done = before.with_suffix(".old")
     shutil.rmtree(done, ignore_errors=True)
     before.rename(done)

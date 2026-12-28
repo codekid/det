@@ -20,6 +20,7 @@ from det.scout.journal import Journal
 from det.scout.look import Result, chosen_days, count, website_problem
 from det.scout.plan import PullPlan, url_host
 from det.scout.run import recover_interrupted
+from det.scout.samples import run_receipts
 from det.scout.samples import saved as saved_samples
 from det.scout.session import Session
 from det.scout.tools import find_setup, only_settings
@@ -53,11 +54,17 @@ async def pull(
     first, _, end = chosen_days(first_day, last_day)
     plain = await anyio.to_thread.run_sync(only_settings, session)
     await anyio.to_thread.run_sync(recover_interrupted, session)
+    earlier: set[str] = set()
     reached: list[str] = []  # empty until the person has agreed and the pull has begun
 
     async def on_step(number: int, total: int, name: str, _detail: str) -> None:
+        if not reached:
+            earlier.update(run_receipts(session))
         reached.append(name)
         await ctx.report_progress(number, total, _STEPS.get(name, name))
+
+    def new_receipts() -> list[str]:
+        return sorted(run_receipts(session) - earlier)
 
     def stopped_at() -> str:
         return ("start", *ONBOARD_STEPS)[min(len(reached), len(ONBOARD_STEPS))]
@@ -78,11 +85,16 @@ async def pull(
             raise
         website = url_host(saved["website"]) if plain else None
         return await anyio.to_thread.run_sync(
-            _stopped, session, exc, stopped_at(), website, saved.get("key_name")
+            _stopped, session, exc, stopped_at(), website, saved.get("key_name"), new_receipts()
         )
     except BaseException:  # the app gave up waiting, or a bug
         if reached:
-            Journal(session).append("error", f"A pull was cut off ({stopped_at()}).", by="scout")
+            Journal(session).append(
+                "error",
+                f"A pull was cut off ({stopped_at()}).",
+                by="scout",
+                receipts=new_receipts(),
+            )
         raise
     if isinstance(done, InputRequiredResult):
         return done
@@ -134,7 +146,12 @@ def _pulled(session: Session, done: dict[str, Any], plain: bool) -> dict[str, An
     )
     if plain and done["pages"] == 1:
         limits += "Compare the number of records with what the API's documentation or answer says. "
-    if days:
+    if days and not plan.bounded:
+        limits += (
+            "The API isn't told the last day, so the sample may hold later days too, and the next "
+            "one replaces it. "
+        )
+    elif days:
         limits += "To see whether the data differs over time, pull other days too: they add up. "
     return {
         "message": f"{entry.summary}{together} It is saved on this computer, and the tables passed "
@@ -150,7 +167,12 @@ def _pulled(session: Session, done: dict[str, Any], plain: bool) -> dict[str, An
 
 
 def _stopped(
-    session: Session, exc: DetError, step: str, website: str | None, key: str | None
+    session: Session,
+    exc: DetError,
+    step: str,
+    website: str | None,
+    key: str | None,
+    receipts: list[str],
 ) -> dict[str, Any]:
     """What a pull that failed on the way says. *exc* holds no source data (``explain``)."""
     code, details = error_code(exc), error_details(exc)
@@ -179,7 +201,10 @@ def _stopped(
             "pull again. If you can't tell, say in plain words what stopped it.",
             "details": details,
         }
-    Journal(session).append("error", f"A pull stopped ({step}): {found['message']}", by="scout")
+    # Only where the receipts are: their error text can quote the data.
+    Journal(session).append(
+        "error", f"A pull stopped ({step}): {found['message']}", by="scout", receipts=receipts
+    )
     message = (
         f"The pull didn't finish. {found['message']} Samples from before it are still there."
         if saved_samples(session)

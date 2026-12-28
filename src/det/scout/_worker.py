@@ -139,12 +139,14 @@ def _plan(config: PipelineConfig, root: Path) -> tuple[PipelineConfig, dict[str,
         "host": None,
         "max_pages": None,
         "dated": True,
+        "bounded": True,
         "setup": _setup(options, root, _plain_rest(source)),
     }
     if _plain_rest(source):
         plan["host"] = url_host(rest_request(options)[0])
         plan["max_pages"] = options.get("max_pages")
-        plan["dated"] = bool(options.get("interval_params"))
+        dates = options.get("interval_params") or {}
+        plan["dated"], plan["bounded"] = bool(dates), bool(dates.get("end"))
     # The plugin is asked for its defaults again during the run, when it could answer
     # differently. Overrides win over those.
     pinned = config.source.model_copy(update={"overrides": options})
@@ -267,6 +269,8 @@ def main() -> None:
             return
         # A plugin's options can also come from places the digest doesn't cover.
         approved = {"config_digest": digest, "host": plan["host"], "max_pages": plan["max_pages"]}
+        if job.get("setup"):  # it also decides which samples are combined
+            approved["setup"] = plan["setup"]
         _refuse_changes(approved, job)
         if plan["host"]:
             _stay_on_website(plan["host"])

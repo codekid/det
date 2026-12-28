@@ -36,6 +36,8 @@ class PullPlan:
     pages: int | None = None
     # Whether the days change what the API is asked for.
     dated: bool = True
+    # Whether the API is told the last day too. If not, a sample may hold everything after it.
+    bounded: bool = True
     # Leave the plugin's file alone: it was checked to hold no code.
     settings_only: bool = False
     # A digest of what decides the API's answer. None: nothing is kept or replaced.

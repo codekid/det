@@ -25,7 +25,7 @@ from det.runtime.secrets import (
 )
 from det.scaffold.init_source import init_source
 from det.scout.journal import By, Entry, Journal, undoable
-from det.scout.samples import Sample
+from det.scout.samples import Sample, unfinished
 from det.scout.samples import saved as saved_samples
 from det.scout.sandbox import refuse_links
 from det.scout.session import Session, open_session
@@ -45,6 +45,10 @@ from det.scout.workspace import Workspace
 from det.scout.yaml_edit import YamlDoc, join_key
 
 _RECENT = 10
+_UNFINISHED = (
+    "A pull is running, or was cut off. If it was cut off, the next scout_pull first puts back "
+    "what was there."
+)
 GUESSED_MARKS = (
     "Marks for personal data are only a guess and can miss some, so ask about every field."
 )
@@ -288,6 +292,7 @@ def _report(session: Session) -> dict[str, Any]:
         "can_undo": {"step": last.seq, "what": last.summary} if last else None,
         "last_pull": _line(pulls[-1]) if pulls else None,
         "samples": [_sample(sample) for sample in saved_samples(session)],
+        "unfinished_pull": _UNFINISHED if unfinished(session) else None,
         "recent": [_line(entry) for entry in entries[-_RECENT:]],
         # An AI that picks up an earlier session may call nothing else.
         "good_to_know": [about_max_pages(saved.get("max_pages")), GUESSED_MARKS],

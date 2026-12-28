@@ -25,7 +25,7 @@ from test_look import (  # noqa: F401
     scout,
 )
 
-from det.scout import pull, run, samples
+from det.scout import confirm, pull, run, samples
 from det.scout.journal import Journal
 from det.scout.session import Session
 from det.scout.workspace import resolve_workspace
@@ -119,6 +119,9 @@ def test_a_refusal_says_what_to_do_and_is_recorded(pages: Scout, api: Api) -> No
     assert "didn't finish" in found["message"] and "HTTP 401" in found["message"]
     assert "key is still valid" in found["next_step"] and found["stopped_at"] == "extract"
     assert _entries()[-1].kind == "error" and "HTTP 401" in _entries()[-1].summary
+    [receipt] = _entries()[-1].receipts
+    lake = Session(resolve_workspace(), SOURCE).lake
+    assert json.loads((lake / receipt).read_text())["status"] != "ok"
     assert pages.ok("scout_status")["last_pull"] is None
 
 
@@ -301,9 +304,69 @@ def test_a_pull_cut_off_with_the_server_is_undone(dated: Scout, moved: bool) -> 
     mine = root / "dbt/models/mine.sql"  # someone's own work, saved during the pull
     mine.write_text("select 1 as id")
     before[str(mine)] = b"select 1 as id"
+    (session.lake / "raw/acme/__extract_run_datetime=2026-06-30T00:00:00Z").mkdir(parents=True)
+    receipt = session.lake / "runs/dt=2026-06-30/half.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text("{}")
+    status = dated.ok("scout_status")
+    assert len(status["samples"]) == 1 and "cut off" in status["unfinished_pull"]
     dated.answer = NO  # undone before the question, so that it describes what is there
     dated.ok("scout_pull", **JUNE)
     assert _state() == before
+
+    entry = _entries()[-1]
+    assert "Scout stopped" in entry.summary and entry.receipts == ("runs/dt=2026-06-30/half.json",)
+    dated.ok("scout_pull", **JUNE)
+    assert _entries()[-1].seq == entry.seq  # noted once
+    status = dated.ok("scout_status")
+    assert len(status["samples"]) == 1 and status["unfinished_pull"] is None
+
+
+def test_what_was_replaced_is_deleted_even_after_a_stop(
+    dated: Scout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dated.ok("scout_pull", **JAN)
+    with monkeypatch.context() as patch:
+        patch.setattr(samples, "_delete_replaced", lambda _session: None)
+        dated.ok("scout_pull", **JAN)
+    raw = Session(resolve_workspace(), SOURCE).lake / "raw"
+    assert len(list(raw.glob("**/manifest.json"))) == 2
+    assert len(dated.ok("scout_status")["samples"]) == 1
+    dated.answer = NO
+    dated.ok("scout_pull", **JAN)
+    assert len(list(raw.glob("**/manifest.json"))) == 1 and len(_rows()) == 1
+
+
+def test_only_a_first_day_means_that_samples_may_overlap(dated: Scout) -> None:
+    dated.set(date_filter={"start": "since"})
+    found = dated.ok("scout_pull", **JAN)
+    assert "may hold later days too" in found["next_step"] and "add up" not in found["next_step"]
+    assert dated.ok("scout_pull", **JUNE)["samples"] == 1
+    assert "Replaces the earlier sample. " in dated.questions[-1]
+
+
+def test_code_that_changes_its_mind_after_the_question(
+    dated: Scout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    region, plugin = dated.root / "region.txt", dated.root / "sources/acme/widgets.py"
+    region.write_text("a")
+    code = """
+    def defaults(self):
+        from pathlib import Path
+
+        return super().defaults() | {"params": {"region": Path("region.txt").read_text()}}
+"""
+    plugin.write_text(plugin.read_text() + code)
+    dated.ok("scout_pull", **JAN)
+    before, approve = _state(), confirm.create_approval
+
+    def changes(*args: Any, **kwargs: Any) -> Any:
+        region.write_text("b")
+        return approve(*args, **kwargs)
+
+    monkeypatch.setattr(confirm, "create_approval", changes)
+    found = dated.ok("scout_pull", **JUNE)
+    assert "setup changed" in found["message"] and _state() == before
 
 
 def test_a_link_in_another_source_is_not_followed(dated: Scout, tmp_path: Any) -> None:
