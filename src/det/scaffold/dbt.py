@@ -76,6 +76,7 @@ from det.scaffold.dbt_yaml import (  # noqa: F401
     _sources_has_table,
     _table_entry_yaml,
     _yaml_block,
+    accepts_blank,
     is_nullable,
 )
 from det.scaffold.flatten import iter_relation_paths
@@ -303,16 +304,20 @@ def scaffold_dbt(
         classification=config.classification,
         pii_columns=bronze_pii_meta(schema),
     )
+    # Flattened objects have no column of their own in silver.
+    never_null = [
+        c
+        for c in required
+        if c in {col["name"] for col in columns} and not is_nullable((props or {}).get(c))
+    ]
+    # Load already refuses a missing or null value, so a test would only fail on a blank.
+    may_be_blank = [c for c in never_null if accepts_blank((props or {}).get(c), schema)]
     _merge_silver_models_yml(
         models_dir / "_silver__models.yml",
         dataset=model_slug,
         silver=silver,
-        # Flattened objects have no column of their own in silver.
-        required=[
-            c
-            for c in required
-            if c in {col["name"] for col in columns} and not is_nullable((props or {}).get(c))
-        ],
+        required=[c for c in never_null if c not in may_be_blank],
+        untested=may_be_blank,
         force=force,
         dry_run=dry_run,
         actions=actions,

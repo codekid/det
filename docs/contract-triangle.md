@@ -33,6 +33,7 @@ explicit SemVer change — do not invent silent knobs.
 | Analytics-only (rename, coalesce, map) | Pipeline `dbt.stg` knobs | `det scaffold-dbt -p <pipeline> --force` |
 | Nested array load strategy | Pipeline `dbt.stg.relations.*.load` | Re-scaffold; silver only (`stg` stays view when `load` is set) |
 | Silver tests / materialization | Pipeline `dbt.silver` | Re-scaffold or hand-edit `silver_*.sql` / `_silver__models.yml` |
+| `not_null` on a required text field | Schema `pattern: '\S'`, or `dbt.silver.not_null` | Re-scaffold. Not added by default: a blank passes `type: string`, and staging makes it null. `minLength: 1` still allows a space |
 
 ## Verify
 

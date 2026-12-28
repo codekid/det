@@ -76,6 +76,11 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ### Fixed
 
+- `det scaffold-dbt` / `det onboard`: a blank value in a required text field no longer fails the
+  dbt build. Staging makes a blank null, so silver gets an automatic `not_null` test only where
+  the schema rules a blank out (an `enum`, or `pattern: '\S'`). Keys and `dbt.silver.not_null` are
+  tested as before. An existing project keeps the test: remove it from `_silver__models.yml` by
+  hand, or scaffold again with `--force`, which also overwrites hand-edited stg/silver SQL (#200).
 - Lake dataset lock: two holders that took the lock at almost the same moment could leave only
   one listed, so `det migrate` could start while a load was still running. An expired lake lease
   that its holder renews at the last moment is no longer taken over (#196).

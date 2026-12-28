@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import yaml
+from jsonschema import Draft202012Validator
 
 from det.logging import get_logger
 from det.runtime.config import ClassificationConfig, DbtDocsConfig, DbtSilverConfig
@@ -39,6 +41,17 @@ def is_nullable(prop: Any) -> bool:
     """Whether a JSON Schema property admits null (``required`` only means the key exists)."""
     # Declared: some ``type`` lists null. Accepted: null validates against every keyword.
     return isinstance(prop, dict) and _declares_null(prop) and _accepts_null(prop)
+
+
+def accepts_blank(prop: Any, schema: dict[str, Any]) -> bool:
+    """Whether an empty text or one of spaces passes the check at load. Staging makes it null.
+
+    An ``enum`` or ``pattern: '\\S'`` rules both out; ``minLength: 1`` still allows a space.
+    *schema* is the whole one, for a ``$ref``.
+    """
+    prop = prop if isinstance(prop, dict) else {}
+    check = Draft202012Validator(schema).evolve(schema=prop)
+    return any(check.is_valid(" " * n) for n in (0, 1, prop.get("minLength", 1)))
 
 
 def _type_admits_null(types: Any) -> bool:
@@ -387,6 +400,7 @@ def _merge_silver_models_yml(
     force: bool,
     dry_run: bool,
     actions: list[Any],
+    untested: Sequence[str] = (),
     model_description: str | None = None,
     column_descriptions: dict[str, str] | None = None,
     docs: DbtDocsConfig | None = None,
@@ -448,6 +462,13 @@ def _merge_silver_models_yml(
         entry["tests"] = tests
         columns_out.append(entry)
         seen.add(name)
+    for name in untested:
+        if name not in seen and (text := _desc_for(name)):
+            described: dict[str, Any] = {"name": name, "description": text}
+            if name in pii:
+                described["config"] = {"meta": {"det_pii": pii[name]}}
+            columns_out.append(described)
+            seen.add(name)
     # Docs-only columns (no tests) so analytics overlays aren't dropped.
     for name, text in docs_cols.items():
         if name in seen:
