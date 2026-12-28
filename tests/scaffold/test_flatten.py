@@ -123,6 +123,32 @@ def test_plan_flatten_accepts_a_wider_sibling_type_beside_a_nullable_anyof():
     assert [leaf.column_name for leaf in leaves] == ["license__spdx_id"]
 
 
+def test_accepts_blank():
+    from det.scaffold.dbt_yaml import accepts_blank  # noqa: PLC0415
+
+    schema = {"$defs": {"name": {"type": "string"}, "state": {"enum": ["open", "closed"]}}}
+    for prop in (
+        {"type": "string"},
+        {"type": "string", "format": "date"},  # load doesn't check formats
+        {"type": ["integer", "string"]},
+        {},
+        None,
+        {"$ref": "#/$defs/name"},
+        {"type": "string", "minLength": 1},  # a space
+        {"type": "string", "minLength": 5},
+        {"type": "string", "pattern": "^.+$"},
+    ):
+        assert accepts_blank(prop, schema), prop
+    for prop in (
+        {"type": "integer"},
+        {"type": "object"},
+        {"type": "string", "enum": ["a"]},
+        {"type": "string", "pattern": "\\S"},
+        {"$ref": "#/$defs/state"},
+    ):
+        assert not accepts_blank(prop, schema), prop
+
+
 def test_is_nullable_respects_sibling_constraints():
     from det.scaffold.dbt_yaml import is_nullable  # noqa: PLC0415
 

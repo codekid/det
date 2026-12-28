@@ -481,14 +481,17 @@ destination:
     assert any(isinstance(t, dict) and "accepted_values" in t for t in col_tests["event_severity"])
 
 
-def test_scaffold_not_null_skips_nullable_and_flattened_required(tmp_path: Path):
+def test_scaffold_not_null_only_where_silver_cannot_be_null(tmp_path: Path):
     schema = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
-        "required": ["id", "name", "description", "license", "owner"],
+        "required": ["id", "name", "description", "license", "owner", "code", "state", "note"],
         "properties": {
             "id": {"type": "integer"},
-            "name": {"type": "string"},
+            "name": {"type": "string", "description": "Full name"},
+            "code": {"type": "string", "pattern": "\\S"},
+            "state": {"enum": ["open", "closed"]},
+            "note": {"type": "string"},
             "description": {"type": ["null", "string"]},
             "license": {
                 "anyOf": [
@@ -513,6 +516,7 @@ schema: schemas/example_api/orders/orders.schema.yaml
 dbt:
   silver:
     unique_key: [id]
+    not_null: [note]
     order_by: ["__extract_run_datetime desc"]
 destination:
   type: filesystem
@@ -526,8 +530,10 @@ destination:
     doc = yaml.safe_load((models / "_silver__models.yml").read_text(encoding="utf-8"))
     silver = next(m for m in doc["models"] if m["name"] == "silver_example_api__orders")
     tested = {c["name"] for c in silver["columns"] if "not_null" in (c.get("tests") or [])}
-    assert {"id", "name"} <= tested
-    assert not tested & {"description", "license", "owner"}
+    # A blank name passes the schema, and staging makes it null. Someone asked for note.
+    assert {"id", "code", "state", "note"} <= tested
+    assert not tested & {"name", "description", "license", "owner"}
+    assert {"name": "name", "description": "Full name"} in silver["columns"]
 
     sources = yaml.safe_load((models / "sources.yml").read_text(encoding="utf-8"))
     table = sources["sources"][0]["tables"][0]
