@@ -359,6 +359,9 @@ def test_an_old_sample_that_could_not_be_deleted_is_not_listed(
     session = Session(resolve_workspace(), SOURCE)
     shutil.rmtree(samples._replaced(session))  # as when the next pull was stopped too
     assert len(dated.ok("scout_status")["samples"]) == 1
+    samples._set_aside(session)
+    status = dated.ok("scout_status")
+    assert status["unfinished_pull"] and len(status["samples"]) == 1
     dated.ok("scout_pull", **JAN)
     assert "Replaces the earlier sample of these days." in dated.questions[-1]
     assert len(list(session.lake.glob("raw/**/manifest.json"))) == 1

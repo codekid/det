@@ -87,13 +87,12 @@ def saved(session: Session) -> list[Sample]:
     before = _before(session)
     if unfinished(session):
         there = json.loads((before / "there.json").read_text(encoding="utf-8"))
-        listed, runs = _read(before / "samples.json"), there["raw"]
+        path, runs = before / "samples.json", there["raw"]
     else:
-        listed, runs = _read(_list(session)), sorted(_raw_runs(session))
-        if _list(session).is_file():  # the others are waiting to be deleted
-            runs = []
-    known = {sample.run for sample in listed}
-    return [*(Sample(run) for run in runs if run not in known), *listed]
+        path, runs = _list(session), sorted(_raw_runs(session))
+    if path.is_file():  # any run that isn't on it is waiting to be deleted
+        return _read(path)
+    return [Sample(run) for run in runs]  # from before Scout kept a list
 
 
 def sort_out(
