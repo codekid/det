@@ -55,19 +55,25 @@ def _record_lists(node: Any, parts: tuple[str, ...] = ()) -> Iterator[tuple[tupl
             yield from _record_lists(value, here)
 
 
-def _next_url(node: Any, parts: tuple[str, ...] = ()) -> str | None:
-    """Where a web address with a name like ``next`` is, for APIs that put it elsewhere."""
+def _next_urls(node: Any, parts: tuple[str, ...] = ()) -> Iterator[tuple[str, str]]:
+    """Web addresses with a name like ``next``, and where, for APIs that put them elsewhere."""
     if len(parts) >= _MAX_DEPTH or not isinstance(node, Mapping):
-        return None
+        return
     for key, value in node.items():
-        if "." in str(key):
-            continue
         name = str(key).lower().replace("_", "").replace("-", "")
         if name in _NEXT_URL_NAMES and str(value).startswith(("https://", "http://")):
-            return ".".join((*parts, str(key)))
-        if found := _next_url(value, (*parts, str(key))):
-            return found
-    return None
+            yield ".".join((*parts, str(key))), str(value)
+        yield from _next_urls(value, (*parts, str(key)))
+
+
+def _leads_to(place: str, value: str, body: Any) -> bool:
+    """Whether dlt's paginator finds *value* at *place*. Not if a name has a dot or a space."""
+    from dlt.common import jsonpath  # noqa: PLC0415
+
+    try:
+        return jsonpath.find_values(place, body) == [value]
+    except Exception:  # noqa: BLE001 - a name its parser refuses
+        return False
 
 
 def _has_next_link(link_header: str | None) -> bool:
@@ -101,12 +107,13 @@ def suggest_rest_config(
         paginator = "header_link"
     elif isinstance(body, Mapping):
         next_url = next(
-            (p for p in _NEXT_URL_PATHS if isinstance(_get(body, p), str) and _get(body, p)),
-            _next_url(body),
+            (p for p in _NEXT_URL_PATHS if isinstance(_get(body, p), str) and _get(body, p)), None
         )
         cursor = next((p for p in _CURSOR_PATHS if _get(body, p) not in (None, "")), None)
         page_total = next((p for p in _PAGE_TOTAL_PATHS if _get(body, p) is not None), None)
         offset_total = next((p for p in _OFFSET_TOTAL_PATHS if _get(body, p) is not None), None)
+        if not next_url and not cursor and record_path:  # else it may be one item's own link
+            next_url = next((p for p, url in _next_urls(body) if _leads_to(p, url, body)), None)
         sent = {str(k).lower() for k in (params or {})}
         if next_url:
             paginator = {"type": "json_link", "next_url_path": next_url}

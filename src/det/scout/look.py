@@ -145,7 +145,7 @@ async def _ask_api(
     )
     if left:
         return {"message": f"{source} isn't set up yet, so nothing was asked.", "next_step": left}
-    # Before planning, which runs the code.
+    # Its file is never loaded here, so say so if that would leave something out.
     if not await anyio.to_thread.run_sync(only_settings, session):
         raise _own_code()
     plan = await _plan(session, options, first, last)
@@ -176,6 +176,7 @@ async def _plan(session: Session, options: Mapping[str, Any], first: date, last:
         interval_start=first.isoformat(),
         interval_end=(last + timedelta(days=1)).isoformat(),
         options=options,
+        settings_only=True,
     )
     if plan.host is None:
         raise _own_code()

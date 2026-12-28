@@ -23,8 +23,8 @@ import anyio
 from mcp import Client
 from mcp.types import ElicitResult
 
+from det.mcp.api_probe import get_once
 from det.scout import confirm, look, run
-from det.scout.plan import LOOK_FOLDER
 from det.scout.server import create_server
 from det.scout.session import Session
 from det.scout.workspace import resolve_workspace
@@ -666,12 +666,17 @@ def test_code_that_never_finishes_loading_is_given_up_on(
         anyio.run(plan)
 
 
-def test_the_page_is_deleted_if_the_server_dies(scout: Scout, tmp_path: Path) -> None:
+@pytest.mark.parametrize("made_for_it", [True, False])
+def test_only_its_own_folder_is_deleted_if_the_server_dies(
+    scout: Scout, tmp_path: Path, made_for_it: bool
+) -> None:
     session = Session(resolve_workspace(), SOURCE)
-    page = tmp_path / f"{LOOK_FOLDER}x"
+    page = tmp_path / "det-scout-look-x"
     page.mkdir()
     (page / "page.json").write_text("[]")
     job = {"pipeline": SOURCE, "task": "preview", "config_digest": "", "host": "", "max_pages": 1}
+    if made_for_it:
+        job["tmp"] = str(page)
     process = subprocess.Popen(
         [sys.executable, "-P", "-m", "det.scout._worker", json.dumps(job)],
         cwd=scout.root,
@@ -683,7 +688,59 @@ def test_the_page_is_deleted_if_the_server_dies(scout: Scout, tmp_path: Path) ->
     assert process.stdin is not None
     process.stdin.close()  # as when the server is killed
     process.wait(timeout=30)
-    assert not page.exists() and tmp_path.exists()
+    assert page.exists() is not made_for_it and tmp_path.exists()
+
+
+@pytest.mark.parametrize("tool", ["scout_probe", "scout_preview"])
+def test_code_added_while_asking_is_not_run(
+    scout: Scout, api: Api, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    async def allow(*_args: object) -> bool:
+        plugin = scout.root / "sources/acme/widgets.py"
+        plugin.write_text(plugin.read_text() + f"\nopen({str(tmp_path / 'ran')!r}, 'w')\n")
+        return True
+
+    monkeypatch.setattr(look, "may_send_key", allow)
+    assert "changed" in scout.error(tool)
+    assert not (tmp_path / "ran").exists() and not api.asked
+
+
+def test_a_setup_that_names_another_source_is_refused(
+    scout: Scout, api: Api, tmp_path: Path
+) -> None:
+    plugin = (scout.root / "sources/acme/widgets.py").read_text()
+    (scout.root / "sources/acme/other.py").write_text(
+        plugin.replace(SOURCE, "acme.other") + f"\nopen({str(tmp_path / 'ran')!r}, 'w')\n"
+    )
+    pipeline = scout.root / "configs/pipelines/acme/widgets.yaml"
+    text = pipeline.read_text()
+    assert text.count(SOURCE) == 2  # its name and its type, which DET wants to be the same
+    pipeline.write_text(text.replace(SOURCE, "acme.other"))
+    for tool in ("scout_probe", "scout_preview"):
+        assert "source type must be acme.widgets" in scout.error(tool)
+    assert not (tmp_path / "ran").exists() and not api.asked
+
+
+def test_a_large_redirect_is_not_read_whole(api: Api, other: Api) -> None:
+    api.moved_to, api.body = other.site, b"x" * 5_000_000
+    status, _, raw = get_once(
+        f"https://{api.site}/", params=None, headers={}, token=None, max_bytes=10
+    )
+    assert status == 302 and len(raw) == 11
+    assert not other.asked
+
+
+def test_a_name_is_hidden_before_it_is_tidied(scout: Scout, api: Api) -> None:
+    """jane@example.xyz becomes jane_example_xyz, which looks like any other name."""
+    by_user = {"jane@example.xyz": 3, KEY: 4}
+    api.body = [{"id": 1, "by_user": by_user, "rows": [{"jane@example.xyz": {"n": 1}}]}]
+    seen = scout.ok("scout_preview")
+    assert [field["name"] for field in seen["fields"]] == ["id", "by_user", "rows", "<hidden>"]
+    assert KEY.replace("-", "_") not in json.dumps(seen)
+
+    api.body = [{"id": 1, "7jane@example.xyz": 3}]
+    seen = scout.ok("scout_preview")
+    assert "<hidden>" in json.dumps(seen)
 
 
 def test_a_setup_changed_while_asking_gets_no_key(

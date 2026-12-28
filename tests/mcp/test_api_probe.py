@@ -8,6 +8,7 @@ import pytest
 import requests
 
 from det.mcp.api_probe import _mask_body, api_probe_dry_run, probe_url
+from det.mcp.rest_suggest import suggest_rest_config
 from det.runtime.registry import clear_registries
 from det.scaffold.init_source import init_source, rest_overrides
 
@@ -58,7 +59,7 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             },
         )
 
-    monkeypatch.setattr(requests, "get", fake_get)
+    monkeypatch.setattr(requests.Session, "get", staticmethod(fake_get))
     return calls
 
 
@@ -112,7 +113,9 @@ def test_probe_without_secret_points_to_secret_status(
 
 def test_probe_hides_non_json(sent: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        requests, "get", lambda url, **kw: _FakeResponse(f"<html>{TOKEN}</html>".encode())
+        requests.Session,
+        "get",
+        staticmethod(lambda url, **kw: _FakeResponse(f"<html>{TOKEN}</html>".encode())),
     )
     out = api_probe_dry_run("example_api.orders", "/v1/orders", root=REPO)
     assert "body" not in out and TOKEN not in json.dumps(out)
@@ -144,7 +147,7 @@ def test_probe_rest_pipeline_defaults_path_and_suggests_overrides(
             ).encode()
         )
 
-    monkeypatch.setattr(requests, "get", fake_get)
+    monkeypatch.setattr(requests.Session, "get", staticmethod(fake_get))
     out = api_probe_dry_run("acme.items", root=tmp_path)
     assert calls["url"] == "https://api.acme.dev/v1/items"
     assert calls["params"] == {"per_page": "5"}
@@ -159,3 +162,31 @@ def test_probe_path_keeps_base_prefix() -> None:
     assert (
         probe_url("https://api.example.com/v2/", "/orders") == "https://api.example.com/v2/orders"
     )
+
+
+@pytest.mark.parametrize(
+    ("body", "paginator"),
+    [
+        (
+            {"info": {"next": "https://x.test/2"}},
+            {"type": "json_link", "next_url_path": "info.next"},
+        ),
+        # dlt can't follow these places, so the next clue counts.
+        ({"page.info": {"next": "https://x.test/2"}}, "single_page"),
+        ({"page info": {"next": "https://x.test/2"}, "total_pages": 9}, "page_number"),
+        ({"a b": {"next": "https://x.test/2"}, "c": {"next": "https://x.test/2"}}, "json_link"),
+        # A marker is a better clue than a link that may belong to one item.
+        ({"item": {"next": "https://x.test/p/2"}, "next_cursor": "abc"}, "cursor"),
+        ({"links": {"next": "https://x.test/2"}, "next_cursor": "abc"}, "json_link"),
+    ],
+)
+def test_next_page_suggestions(body: dict[str, Any], paginator: Any) -> None:
+    found = suggest_rest_config({"data": [{"id": 1}], **body}, {})["paginator"]
+    if isinstance(paginator, str) and isinstance(found, dict):
+        found = found["type"]
+    assert found == paginator
+
+
+def test_a_single_record_with_a_next_link_is_not_paging() -> None:
+    body = {"id": 1, "chapter": {"next": "https://x.test/chapters/2"}}
+    assert suggest_rest_config(body, {})["paginator"] == "single_page"

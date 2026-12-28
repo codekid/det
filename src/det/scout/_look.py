@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Set
 from pathlib import Path
 from typing import Any
 
@@ -176,7 +176,9 @@ def preview(config: PipelineConfig, root: Path, interval: Interval) -> dict[str,
     schema = load_json_schema(resolve_path(root, config.schema_path)) if kept else draft.schema
     tags = {tuple(tag["path"].split(".")): tag["category"] for tag in draft.pii}
     named = [apply_naming(record, config.bronze.naming) for record in records]
-    fields, more, personal = _describe(named, _MAX_FIELDS, tags=tags)
+    fields, more, personal = _describe(
+        named, _MAX_FIELDS, tags=tags, hide=_hidden_paths(records, named)
+    )
     return {
         "records": len(records),
         "fields": fields,
@@ -201,8 +203,34 @@ def _names_problem(config: PipelineConfig, records: list[dict[str, Any]]) -> dic
         }
     )
     left = _bad_names(original, records)
+    hide: set[Path_] = set()
+    if bad and not left:
+        named = [apply_naming(record, config.bronze.naming) for record in records]
+        hide = _hidden_paths(records, named)
     # Those that stay bad are the ones to tell about.
-    return {"bad_names": [_safe_name(n) for n in left or bad], "original_helps": left is None}
+    names = [_HIDDEN if (name,) in hide else _safe_name(name) for name in left or bad]
+    return {"bad_names": names, "original_helps": left is None}
+
+
+def _hidden_paths(raw: Iterable[Any], named: Iterable[Any], at: Path_ = ()) -> set[Path_]:
+    """Where *named* has a name that looked like data before ``apply_naming`` tidied it.
+
+    ``jane@example.xyz`` becomes ``jane_example_xyz``, which looks like any other name.
+    """
+    found: set[Path_] = set()
+    for old, new in zip(raw, named, strict=True):
+        if not isinstance(old, dict):
+            continue
+        kept = [(str(key), value) for key, value in old.items() if key is not None]
+        for (key, value), (name, tidied) in zip(kept, new.items(), strict=True):
+            path = (*at, name)
+            if _safe_name(key) != key:
+                found.add(path)
+            elif isinstance(value, dict):
+                found |= _hidden_paths([value], [tidied], path)
+            elif isinstance(value, list):
+                found |= _hidden_paths(value, tidied, path)
+    return found
 
 
 def _bad_names(config: PipelineConfig, records: list[dict[str, Any]]) -> list[str] | None:
@@ -239,6 +267,7 @@ def _describe(
     *,
     skip: Path_ | None = None,
     tags: Mapping[Path_, str] | None = None,
+    hide: Set[Path_] = frozenset(),
 ) -> tuple[list[dict[str, str]], int, int]:
     """Each field's name, type and shape, how many didn't fit, and how many may be personal.
 
@@ -278,7 +307,7 @@ def _describe(
         looks = next((c for p, c in (tags or {}).items() if path[: len(p)] == p), None)
         personal += looks is not None
         name = ".".join(_safe_name(part) for part in path)
-        if _HIDDEN in name:
+        if _HIDDEN in name or any(path[:n] in hide for n in range(1, len(path) + 1)):
             hidden = True
             continue
         field = {"name": name, "type": " or ".join(k for k in kinds if k != "empty") or "empty"}

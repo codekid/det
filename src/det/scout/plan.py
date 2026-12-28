@@ -13,9 +13,6 @@ from det.runtime.discovery import project_sources_dir
 from det.runtime.pipelines import resolve_pipeline_ref
 from det.scaffold.onboard import PiiMode
 
-# How the temporary folder of a preview starts.
-LOOK_FOLDER = "det-scout-look-"
-
 _DBT_CODE = ("models", "macros", "tests", "seeds", "snapshots")
 _HOST = re.compile(r"[A-Za-z0-9.-]+(:\d+)?|\[[0-9A-Fa-f:.]+\](:\d+)?")
 

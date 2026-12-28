@@ -188,8 +188,8 @@ show, such as the name of the page parameter, it says to look up instead of gues
 answer is shown the same way, so the AI sees which fields it has but not its text.
 `scout_preview` fetches the first page with the saved settings, and lists the fields a pull would
 save, which may be personal, and the tables. Neither saves anything, and both run in the separate
-process, because they load the source's plugin. They read its text first, and refuse a plugin with code of
-its own without running it. They give up after 90 seconds.
+process, but never load the source's plugin: they read its text, refuse one with code of its own, and use
+its settings only. They give up after 90 seconds.
 
 The AI picks the website, so a mistake could give the key to a stranger. Both tools therefore ask
 the person before a key first goes to a website (`may_send_key`), in the same form or browser page

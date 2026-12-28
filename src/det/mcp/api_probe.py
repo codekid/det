@@ -52,6 +52,13 @@ def probe_url(base_url: str, path: str) -> str:
     return url
 
 
+class _NoRedirects(requests.Session):
+    """``allow_redirects=False`` alone still reads a redirect's whole body into memory."""
+
+    def get_redirect_target(self, resp: requests.Response) -> None:
+        return None
+
+
 def get_once(
     url: str,
     *,
@@ -74,15 +81,18 @@ def get_once(
             )
         # shortcut: Bearer only (every in-tree plugin); add a plugin knob for api-key headers.
         headers["Authorization"] = f"Bearer {token}"
-    with requests.get(
-        url,
-        params=params,
-        headers=headers,
-        auth=lambda request: request,  # else requests adds a login from ~/.netrc
-        timeout=_TIMEOUT,
-        allow_redirects=False,
-        stream=True,
-    ) as resp:
+    with (
+        _NoRedirects() as session,
+        session.get(
+            url,
+            params=params,
+            headers=headers,
+            auth=lambda request: request,  # else requests adds a login from ~/.netrc
+            timeout=_TIMEOUT,
+            allow_redirects=False,
+            stream=True,
+        ) as resp,
+    ):
         raw = resp.raw.read(max_bytes + 1, decode_content=True)
         return resp.status_code, {k.lower(): v for k, v in resp.headers.items()}, raw
 

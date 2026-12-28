@@ -32,7 +32,7 @@ from det.errors import DetError
 from det.logging import get_logger, scrub_secrets
 from det.runtime.meta import resolve_interval
 from det.scaffold.onboard import PiiMode
-from det.scout.plan import LOOK_FOLDER, PullPlan
+from det.scout.plan import PullPlan
 from det.scout.sandbox import refuse_links
 from det.scout.secret_names import hide_value, is_setting
 from det.scout.session import Session
@@ -128,10 +128,12 @@ async def plan_pull(
     pii: PiiMode = "none",
     secrets: Sequence[str] = (),
     options: Mapping[str, Any] | None = None,
+    settings_only: bool = False,
 ) -> PullPlan:
     """Work out what a pull would do, for a person to confirm. Scout writes nothing here.
 
-    *options* replace saved source options, for a ``look`` that is given the same ones.
+    For a ``look``, *options* replace saved source options (give it the same ones), and
+    *settings_only* leaves the plugin's file alone: the caller has checked it has no code.
 
     In a process of its own too, because it loads the source's plugin. That process gets no
     secrets.
@@ -144,7 +146,12 @@ async def plan_pull(
             "The dates must be valid, and the end must be after the start.", code="scout_dates"
         ) from exc
     env = await anyio.to_thread.run_sync(run_env, session)
-    job = {"pipeline": session.source_id, "task": "plan", "options": options}
+    job = {
+        "pipeline": session.source_id,
+        "task": "plan",
+        "options": options,
+        "settings_only": settings_only,
+    }
     found: dict[str, Any] | None = None
     with anyio.move_on_after(_PLAN_SECONDS) as limit:
         async with _worker(
@@ -231,6 +238,7 @@ async def look(
     job = {
         "pipeline": session.source_id,
         "task": task,
+        "settings_only": True,
         "options": options,
         "interval_start": plan.interval_start,
         "interval_end": plan.interval_end,
@@ -241,8 +249,9 @@ async def look(
     refuse_links(session)
     # A preview puts the page in a temporary file. Deleted here, because the process may be
     # stopped before it can. If this server dies instead, the process deletes it.
-    with tempfile.TemporaryDirectory(prefix=LOOK_FOLDER) as tmp:
+    with tempfile.TemporaryDirectory(prefix="det-scout-") as tmp:
         env |= {"PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": tmp}
+        job["tmp"] = tmp
         with anyio.move_on_after(_LOOK_SECONDS) as limit:
             async with _worker(session, job, env, subprocess.DEVNULL) as process:
                 async for event in _events(process):
