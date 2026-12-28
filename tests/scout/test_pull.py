@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from datetime import date, timedelta
 from typing import Any
 
@@ -324,6 +325,43 @@ def test_a_pull_cut_off_with_the_server_is_undone(dated: Scout, moved: bool) -> 
     assert _entries()[-1].seq == entry.seq  # noted once
     status = dated.ok("scout_status")
     assert len(status["samples"]) == 1 and status["unfinished_pull"] is None
+
+
+def test_a_second_stop_does_not_repeat_the_note(
+    dated: Scout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dated.ok("scout_pull", **JAN)
+    before, session = _state(), Session(resolve_workspace(), SOURCE)
+    samples._set_aside(session)
+    note = samples._note_cut_off
+
+    def stops(*args: Any) -> None:
+        note(*args)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(samples, "_note_cut_off", stops)
+        with pytest.raises(KeyboardInterrupt):
+            samples.recover(session.workspace)
+    assert samples.unfinished(session)
+    samples.recover(session.workspace)
+    assert [e.summary for e in _entries()].count(samples._CUT_OFF) == 1
+    assert _state() == before and not samples.unfinished(session)
+
+
+def test_an_old_sample_that_could_not_be_deleted_is_not_listed(
+    dated: Scout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dated.ok("scout_pull", **JAN)
+    with monkeypatch.context() as patch:
+        patch.setattr(samples, "_delete_replaced", lambda _session: None)
+        dated.ok("scout_pull", **JAN)
+    session = Session(resolve_workspace(), SOURCE)
+    shutil.rmtree(samples._replaced(session))  # as when the next pull was stopped too
+    assert len(dated.ok("scout_status")["samples"]) == 1
+    dated.ok("scout_pull", **JAN)
+    assert "Replaces the earlier sample of these days." in dated.questions[-1]
+    assert len(list(session.lake.glob("raw/**/manifest.json"))) == 1
 
 
 def test_what_was_replaced_is_deleted_even_after_a_stop(

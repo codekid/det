@@ -14,6 +14,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 from det.logging import get_logger
 from det.runtime.config import load_pipeline_config, resolve_path
@@ -26,6 +27,7 @@ from det.scout.workspace import Workspace
 
 logger = get_logger(__name__)
 
+_CUT_OFF = "A pull was cut off because Scout stopped. What was there before it is back."
 _RUN = "__extract_run_datetime="
 
 
@@ -88,7 +90,7 @@ def saved(session: Session) -> list[Sample]:
         listed, runs = _read(before / "samples.json"), there["raw"]
     else:
         listed, runs = _read(_list(session)), sorted(_raw_runs(session))
-        if _replaced(session).exists():  # the others are waiting to be deleted
+        if _list(session).is_file():  # the others are waiting to be deleted
             runs = []
     known = {sample.run for sample in listed}
     return [*(Sample(run) for run in runs if run not in known), *listed]
@@ -226,6 +228,7 @@ def _set_aside(session: Session) -> None:
         "schema": schema,
         "raw": sorted(_raw_runs(session)),
         "receipts": sorted(run_receipts(session)),
+        "entries": len(Journal(session).entries()),
         "moved": [name for name, path in _moved(session).items() if path.exists()],
     }
     (tmp / "there.json").write_text(json.dumps(there), encoding="utf-8")
@@ -257,16 +260,20 @@ def _put_back(session: Session, *, cut_off: bool = False) -> None:
         if run not in there["raw"]:
             shutil.rmtree(folder, ignore_errors=True)
     if cut_off:  # nobody was there to write it down
-        Journal(session).append(
-            "error",
-            "A pull was cut off because Scout stopped. What was there before it is back.",
-            by="scout",
-            receipts=sorted(run_receipts(session) - set(there["receipts"])),
-        )
+        _note_cut_off(session, there)
     done = before.with_suffix(".old")
     shutil.rmtree(done, ignore_errors=True)
     before.rename(done)
     shutil.rmtree(done, ignore_errors=True)
+
+
+def _note_cut_off(session: Session, there: dict[str, Any]) -> None:
+    journal = Journal(session)
+    # Scout may have been stopped again, right after writing this.
+    if any(e.summary == _CUT_OFF for e in journal.entries()[there["entries"] :]):
+        return
+    receipts = sorted(run_receipts(session) - set(there["receipts"]))
+    journal.append("error", _CUT_OFF, by="scout", receipts=receipts)
 
 
 def _remove(path: Path) -> None:
