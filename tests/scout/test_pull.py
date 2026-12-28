@@ -207,7 +207,8 @@ def test_days_that_overlap_replace_the_older_sample(dated: Scout, api: Api) -> N
         "Replaces the earlier sample of 1 January 2026 to 31 January 2026, which has some of "
         "these days." in dated.questions[-1]
     )
-    assert "It replaced 1 earlier sample." in found["message"] and found["samples"] == 1
+    said = "Replaced 1 earlier sample (2026-01-01 to 2026-01-31): some of the days are the same."
+    assert said in found["message"] and said in _entries()[-1].summary and found["samples"] == 1
     assert "holds the real values" in found["message"]
     assert [(r["id"], r["price"]) for r in _rows()] == [(1, 6)]
     # The day after it ends is not one of its days.
@@ -242,6 +243,8 @@ def test_another_setup_starts_over(dated: Scout, api: Api) -> None:
     )  # not "as far as this version goes"
     found = dated.ok("scout_pull", **JAN)
     assert "Replaces the earlier samples." in dated.questions[-1] and found["samples"] == 1
+    days = "2026-01-01 to 2026-01-31, 2026-06-01 to 2026-06-30"
+    assert f"Replaced 2 earlier samples ({days}): made with other" in _entries()[-1].summary
     [row] = _rows()
     assert row["name"] == "x" and "price" not in row
 
@@ -256,6 +259,7 @@ def test_without_a_date_filter_a_sample_replaces_the_last(pages: Scout) -> None:
     pages.ok("scout_pull", pages=2)
     found = pages.ok("scout_pull", pages=2)
     assert "Replaces the earlier sample." in pages.questions[-1] and found["samples"] == 1
+    assert "Replaced 1 earlier sample: the source can't be" in _entries()[-1].summary
     assert len(_rows()) == 4
 
 

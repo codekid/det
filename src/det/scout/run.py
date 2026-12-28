@@ -231,9 +231,9 @@ async def run_pull(
     """Pull one interval into the sandbox and build its models (``run_onboard``).
 
     Refused if the pipeline or plugin code changed since *plan* was made. Returns ``rows``,
-    ``pages``, ``tables``, ``schema_drafted``, ``scaffolded`` and ``receipts``, which are paths
-    in the sandbox lake. Cancelling stops the run and everything it
-    started. The caller owns the approval: ``det.scout.confirm`` asks for it.
+    ``pages``, ``tables``, ``schema_drafted``, ``scaffolded``, ``replaced`` (samples) and
+    ``receipts``, which are paths in the sandbox lake. Cancelling stops the run and everything
+    it started. The caller owns the approval: ``det.scout.confirm`` asks for it.
 
     A run that fails or is cancelled leaves the earlier samples and tables as they were.
     *on_step* also gets a step 0, ``start``, once the run begins.
@@ -258,6 +258,7 @@ async def run_pull(
     with _one_run_at_a_time(session) as lock, _sandbox_log(session) as log:
         await anyio.to_thread.run_sync(recover, session.workspace)
         joins: list[Sample] = []
+        replaces: list[Sample] = []
         if plan.setup is not None:
             joins, replaces = _sort_out(session, plan)
             if (_runs(joins), _runs(replaces)) != (plan.joins, plan.replaces):
@@ -292,7 +293,10 @@ async def run_pull(
                     pages=result["pages"],
                 )
                 work.keep([*joins, new])
-            return result | {"receipts": sorted(run_receipts(session) - earlier)}
+            return result | {
+                "receipts": sorted(run_receipts(session) - earlier),
+                "replaced": replaces,
+            }
 
 
 async def _tell(on_step: OnStep | None, number: int, total: int, name: str, detail: str) -> None:

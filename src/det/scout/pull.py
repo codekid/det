@@ -20,7 +20,7 @@ from det.scout.journal import Journal
 from det.scout.look import Result, chosen_days, count, website_problem
 from det.scout.plan import PullPlan, url_host
 from det.scout.run import recover_interrupted
-from det.scout.samples import run_receipts
+from det.scout.samples import Sample, run_receipts
 from det.scout.samples import saved as saved_samples
 from det.scout.session import Session
 from det.scout.tools import find_setup, only_settings
@@ -124,7 +124,7 @@ def _pulled(session: Session, done: dict[str, Any], plain: bool) -> dict[str, An
     when = f", {' to '.join(dict.fromkeys(days.values()))}" if days else ""
     entry = Journal(session).append(
         "pull",
-        f"Pulled {what}{when}. {more}",
+        f"Pulled {what}{when}. {more}{_replaced(plan, done['replaced'])}",
         by="user",
         approval=done["approval"],
         receipts=done["receipts"],
@@ -136,8 +136,6 @@ def _pulled(session: Session, done: dict[str, Any], plain: bool) -> dict[str, An
             f" Together with {count(len(plan.joins), 'earlier sample')}, the tables are built from "
             f"{count(done['total_rows'], 'record')}."
         )
-    if plan.replaces:
-        together += f" It replaced {count(len(plan.replaces), 'earlier sample')}."
     limits = (
         "Tell the person it is only a sample: it can't show totals, may miss rare fields, and the "
         "first pages may not be typical. "
@@ -164,6 +162,25 @@ def _pulled(session: Session, done: dict[str, Any], plain: bool) -> dict[str, An
         "saved_to": str(session.workspace.root),
         **days,
     }
+
+
+def _replaced(plan: PullPlan, old: list[Sample]) -> str:
+    """For the journal too: the replaced samples are gone from the list."""
+    if not old:
+        return ""
+    if len(plan.overlaps) == len(old):
+        why = "some of the days are the same"
+    elif any(sample.setup != plan.setup for sample in old):
+        why = "made with other settings, or by an older Scout"
+    else:
+        why = "the source can't be limited to some days"
+    days = [
+        f"{sample.start[:10]} to {date.fromisoformat(sample.end[:10]) - timedelta(days=1)}"
+        for sample in old
+        if sample.dated
+    ]
+    which = f" ({', '.join(days)})" if days else ""
+    return f" Replaced {count(len(old), 'earlier sample')}{which}: {why}."
 
 
 def _stopped(
