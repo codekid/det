@@ -98,7 +98,7 @@ def _add_tools(server) -> None:
         """Show what is set up for a source and what to do next, or list all sources."""
         return tools.status(resolve_workspace(), source)
 
-    async def scout_probe(
+    async def scout_inspect(
         ctx: Context,
         source: str,
         path: str | None = None,
@@ -108,9 +108,9 @@ def _add_tools(server) -> None:
 
         Values are never shown, only their shape: aaa@aaa.aa is an email address. path and
         query try something other than the saved settings, for this request only; query is added
-        to the saved one. The person is asked before a key first goes to a website.
+        to the saved one. The person is asked before Scout first contacts a website.
         """
-        return await look.probe(resolve_workspace(), ctx, source, path, query)
+        return await look.inspect(resolve_workspace(), ctx, source, path, query)
 
     async def scout_preview(
         ctx: Context, source: str, first_day: str | None = None, last_day: str | None = None
@@ -118,14 +118,15 @@ def _add_tools(server) -> None:
         """Show which fields and tables a pull would give, from the first page. Saves nothing.
 
         first_day and last_day, such as 2026-01-31, are both included. Only a source with a
-        date_filter uses them; without them it is yesterday.
+        date_filter uses them; without them it is yesterday. The person is asked before Scout
+        first contacts a website.
         """
         return await look.preview(resolve_workspace(), ctx, source, first_day, last_day)
 
     # Their annotations are looked up when they are added.
     names = {"Any": Any, "Literal": Literal, "Settings": Settings, "Context": Context}
     names["InputRequiredResult"] = InputRequiredResult
-    for tool in (scout_start, scout_set, scout_undo, scout_status, scout_probe, scout_preview):
+    for tool in (scout_start, scout_set, scout_undo, scout_status, scout_inspect, scout_preview):
         tool.__annotations__ = get_type_hints(tool, localns=names)
         server.add_tool(tool)
 

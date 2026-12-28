@@ -1,6 +1,6 @@
 """The process behind ``det.scout.run``: one job, reported as JSON lines on stdout.
 
-The job is a ``plan``, ``pull``, ``probe`` or ``preview``. All but a plan
+The job is a ``plan``, ``pull``, ``inspect`` or ``preview``. All but a plan
 first ask for the source's credential, and get one JSON line back on stdin.
 """
 
@@ -17,6 +17,10 @@ from importlib.resources import files
 from pathlib import Path
 from queue import SimpleQueue
 from typing import Any
+from urllib.parse import urljoin
+
+import requests
+from requests import Session
 
 from det._mcp_stdio import reserve_stdout_for_protocol
 from det.errors import DetConfigError
@@ -32,11 +36,12 @@ from det.runtime.pipelines import resolve_pipeline_ref
 from det.runtime.registry import get_source, register_source
 from det.runtime.settings import DetSettings
 from det.scaffold.onboard import run_onboard
-from det.scout._look import preview, probe
+from det.scout._look import inspect, preview
 from det.scout.explain import dbt_log_size, explain
-from det.scout.plan import config_digest, url_host
+from det.scout.plan import config_digest, host_url, url_host
 from det.scout.secret_names import hide_value
 from det.sources.base import Interval, merge_source_config
+from det.sources.http import HttpError
 from det.sources.http_json import source_credential_names
 from det.sources.rest import RestApiSource, rest_request
 from det.validation.jsonschema_validator import load_json_schema
@@ -69,6 +74,39 @@ def _plain_rest(source: object) -> bool:
     own = kind.__mro__[: kind.__mro__.index(RestApiSource)]
     names = {name for cls in own for name in vars(cls) if not name.startswith("__")}
     return names <= {"name", "defaults"} and not any("__init__" in vars(cls) for cls in own)
+
+
+def _stay_on_website(host: str) -> None:
+    """Contact no website but *host*, the one the person agreed to.
+
+    For this whole process, because DET and dlt make their own sessions. A website is a host,
+    port and scheme, but http may become https: what ``requests`` goes by to drop a key.
+    """
+    base, target, send = host_url(host), Session.get_redirect_target, Session.send
+
+    def same_website(self: Session, resp: requests.Response) -> str | None:
+        to = target(self, resp)
+        if to and self.should_strip_auth(base, urljoin(resp.url, to)):
+            raise HttpError(
+                "the website redirects to another one, and Scout doesn't follow it",
+                code="http_other_host",
+                details={"status": resp.status_code},
+            )
+        return to
+
+    def send_there(
+        self: Session, request: requests.PreparedRequest, **kwargs: Any
+    ) -> requests.Response:
+        if self.should_strip_auth(base, request.url or ""):  # such as a next-page link
+            raise HttpError(
+                "the API's answer leads to another website, and Scout only contacts the one that "
+                "was agreed to",
+                code="http_other_host",
+            )
+        return send(self, request, **kwargs)
+
+    Session.get_redirect_target = same_website
+    Session.send = send_there
 
 
 def _use_settings_only(config: PipelineConfig, pipeline: str) -> None:
@@ -211,15 +249,19 @@ def main() -> None:
         # A plugin's options can also come from places the digest doesn't cover.
         approved = {"config_digest": digest, "host": plan["host"], "max_pages": plan["max_pages"]}
         _refuse_changes(approved, job)
+        if plan["host"]:
+            _stay_on_website(plan["host"])
         send(credential=plan["credentials"])
         credential = json.loads(answers.get())
         for value in credential.values():
             hide_value(value)
         os.environ.update(credential)
-        if job["task"] in ("probe", "preview"):
+        if job["task"] in ("inspect", "preview"):
             interval = Interval(start=job["interval_start"], end=job["interval_end"])
-            probing = job["task"] == "probe"
-            send(result=probe(config, interval) if probing else preview(config, root, interval))
+            inspecting = job["task"] == "inspect"
+            send(
+                result=inspect(config, interval) if inspecting else preview(config, root, interval)
+            )
             return
 
         def on_step(number: int, total: int, name: str, detail: str) -> None:

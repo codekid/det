@@ -30,7 +30,7 @@ Kind = Literal[
     "template",
     "connect",
     "sandbox",
-    "probe",
+    "inspect",
     "request",
     "pagination",
     "record_path",

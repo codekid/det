@@ -441,7 +441,9 @@ def test_questions_nobody_answers_do_not_pile_up(session: Session) -> None:
         max_pages=None,
         config_digest="",
     )
-    tickets = [confirm._question(session, plan).request_state for _ in range(30)]
+    tickets = [
+        confirm._question(session, plan, "?", confirm._PULL).request_state for _ in range(30)
+    ]
     assert len(confirm._shown) == confirm._MAX_SHOWN and tickets[-1] in confirm._shown
 
 

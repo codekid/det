@@ -1,4 +1,4 @@
-"""What ``_worker`` does for ``scout_probe`` and ``scout_preview``. Saves nothing.
+"""What ``_worker`` does for ``scout_inspect`` and ``scout_preview``. Saves nothing.
 
 What goes back to the server, and from there to the AI, holds field names, types and shapes
 (``aaa@aaa.aa``), never values. A name that looks like data is hidden too.
@@ -47,7 +47,7 @@ _COLUMN = re.compile(r"(?!__)[^\W\d]\w*")
 Path_ = tuple[str, ...]
 
 
-def probe(config: PipelineConfig, interval: Interval) -> dict[str, Any]:
+def inspect(config: PipelineConfig, interval: Interval) -> dict[str, Any]:
     """Ask the API once and describe the answer."""
     options = config.source.overrides
     base_url, path, params, headers = rest_request(options, interval)

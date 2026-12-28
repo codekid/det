@@ -1,7 +1,7 @@
-"""``scout_probe`` and ``scout_preview``: a first look at an API's answer. They save nothing.
+"""``scout_inspect`` and ``scout_preview``: a first look at an API's answer. They save nothing.
 
-Both ask the person before a key first goes to a website, and contact it from a separate
-process (``run.look``).
+Both ask the person before Scout first contacts a website or sends it a key, and contact it from
+a separate process (``run.look``).
 """
 
 from __future__ import annotations
@@ -15,8 +15,8 @@ from mcp.server.mcpserver import Context
 from mcp.types import InputRequiredResult
 
 from det.errors import DetConfigError
-from det.scout.confirm import may_send_key
-from det.scout.plan import PullPlan
+from det.scout.confirm import may_contact
+from det.scout.plan import PullPlan, is_private_number
 from det.scout.run import ScoutRunError, look, plan_pull
 from det.scout.session import Session
 from det.scout.settings import Settings, plain_paging, to_config
@@ -45,7 +45,7 @@ _CHECK_WEBSITE = "Check the website's spelling and the internet connection, then
 Result = dict[str, Any] | InputRequiredResult
 
 
-async def probe(
+async def inspect(
     workspace: Workspace,
     ctx: Context,
     source: str,
@@ -56,7 +56,7 @@ async def probe(
     given = {k: v for k, v in {"path": path, "query": query}.items() if v is not None}
     changes = to_config(Settings.model_validate(given))
     day, _ = _days(None, None)
-    asked = await _ask_api(workspace, ctx, source, "probe", changes, day, day)
+    asked = await _ask_api(workspace, ctx, source, "inspect", changes, day, day)
     if not isinstance(asked, tuple):
         return asked
     plan, saved, found = asked
@@ -108,7 +108,7 @@ async def preview(
         dates = " Try other days." if saved.get("date_filter") else ""
         return {
             "message": f"{plan.host} answered, but a pull would find no records there.",
-            "next_step": "Call scout_probe to see where the records are, and correct records_at "
+            "next_step": "Call scout_inspect to see where the records are, and correct records_at "
             f"with scout_set.{dates}",
             **days,
         }
@@ -134,7 +134,7 @@ async def _ask_api(
     workspace: Workspace,
     ctx: Context,
     source: str,
-    task: Literal["probe", "preview"],
+    task: Literal["inspect", "preview"],
     changes: Mapping[str, Any],
     first: date,
     last: date,
@@ -149,15 +149,18 @@ async def _ask_api(
     if not await anyio.to_thread.run_sync(only_settings, session):
         raise _own_code()
     plan = await _plan(session, options, first, last)
-    allowed = await may_send_key(session, ctx, plan)
+    allowed = await may_contact(session, ctx, plan)
     if isinstance(allowed, InputRequiredResult):
         return allowed
     if not allowed:
+        key = plan.credential
         return {
-            "message": f"The person didn't agree, so {plan.credential} wasn't sent to "
-            f"{plan.host} and nothing was asked.",
-            "next_step": "Ask what is wrong. If it is the website or the key, correct it with "
-            "scout_set.",
+            "message": f"The person didn't agree, so {key} wasn't sent to {plan.host} and nothing "
+            "was asked."
+            if key
+            else f"The person didn't agree, so {plan.host} wasn't contacted.",
+            "next_step": f"Ask what is wrong. If it is the website{' or the key' if key else ''}, "
+            "correct it with scout_set.",
         }
     try:
         return plan, saved, await look(session, plan, task, options=options)
@@ -180,6 +183,11 @@ async def _plan(session: Session, options: Mapping[str, Any], first: date, last:
     )
     if plan.host is None:
         raise _own_code()
+    if is_private_number(plan.host):  # DET would refuse most of these after a yes
+        raise ScoutRunError(
+            "Scout can't contact a private address written as numbers. Use the website's name.",
+            code="url_blocked",
+        )
     return plan
 
 

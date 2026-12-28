@@ -53,7 +53,7 @@ async def scout_confirm(ctx: Context) -> str | InputRequiredResult:
         _, agreed = confirm._answered(_SESSION, ctx, ctx.request_state)
         way = "form, answered in a second call"
     elif confirm._form_needs_second_call(ctx):
-        return confirm._question(_SESSION, _PLAN)
+        return confirm._question(_SESSION, _PLAN, confirm.describe(_SESSION, _PLAN), confirm._PULL)
     else:
         way = "form, answered while the tool waited"
         async with _WATCHING:
@@ -66,7 +66,7 @@ async def scout_confirm(ctx: Context) -> str | InputRequiredResult:
 
             confirm.ask_in_browser = noted
             try:
-                agreed = await confirm._ask(ctx, confirm.describe(_SESSION, _PLAN))
+                agreed = await confirm._ask(ctx, confirm.describe(_SESSION, _PLAN), confirm._PULL)
             finally:
                 confirm.ask_in_browser = in_browser
     forms = "yes" if confirm.has_forms(ctx) else "no"

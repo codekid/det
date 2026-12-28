@@ -17,9 +17,9 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 - `det-scout` entry point, `det.scout` package and `scout` extra: the stdio server for
   [DET Scout](docs/scout.md). Its first tools set up a source: `scout_start`,
-  `scout_set`, `scout_undo` and `scout_status`. `scout_probe` and `scout_preview` look at an
-  API's answer without saving it or showing its values, and ask before a key first goes to a
-  website. It can't pull data yet.
+  `scout_set`, `scout_undo` and `scout_status`. `scout_inspect` and `scout_preview` look at an
+  API's answer without saving it or showing its values, and ask before Scout first
+  contacts a website or sends it a key. It can't pull data yet.
 
 - `det extract` / `det run` / `det onboard` `--record DIR` / `--replay DIR`: save
   masked `RestApiSource` responses (credential scrubbed, PII-tagged and
