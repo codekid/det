@@ -19,7 +19,9 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   [DET Scout](docs/scout.md). Its first tools set up a source: `scout_start`,
   `scout_set`, `scout_undo` and `scout_status`. `scout_inspect` and `scout_preview` look at an
   API's answer without saving it or showing its values, and ask before Scout first
-  contacts a website or sends it a key. It can't pull data yet.
+  contacts a website or sends it a key. `scout_pull` asks, then gets a sample of a few pages into
+  Scout's own sandbox. Samples of different days add up, even if the fields differ, and a failed
+  pull leaves them alone. It can't show the sample or write a report yet.
 
 - `det extract` / `det run` / `det onboard` `--record DIR` / `--replay DIR`: save
   masked `RestApiSource` responses (credential scrubbed, PII-tagged and

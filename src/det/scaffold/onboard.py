@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -181,6 +181,8 @@ class OnboardResult:
     load: RunResult
     schema_drafted: bool
     scaffolded: list[str]
+    # Of the new run and any ``earlier`` ones.
+    total_rows: int = 0
 
 
 def _display(path: Path, root: Path) -> str:
@@ -188,7 +190,12 @@ def _display(path: Path, root: Path) -> str:
 
 
 def _write_drafted_schema(
-    config: PipelineConfig, root: Path, settings: DetSettings, raw_dir: LakePath, pii: PiiMode
+    config: PipelineConfig,
+    root: Path,
+    settings: DetSettings,
+    raw_dir: LakePath,
+    pii: PiiMode,
+    earlier: Iterable[LakePath] = (),
 ) -> str:
     try:
         from det.mcp.generate import schema_to_yaml  # noqa: PLC0415
@@ -208,7 +215,9 @@ def _write_drafted_schema(
             "widen the interval or check source.overrides",
             code="empty_response",
         )
-    draft = draft_schema(config, records, pii=pii)
+    with use_settings(settings):
+        before = [r for run in earlier for r in records_from_run(config, root, run)]
+    draft = draft_schema(config, [*before, *records], pii=pii)
     pending = scaffold_pending_path(config, root)
     pending.parent.mkdir(parents=True, exist_ok=True)
     pending.touch()
@@ -239,6 +248,7 @@ def run_onboard(
     pii: PiiMode = "none",
     on_step: OnStep | None = None,
     dbt_profiles_dir: Path | None = None,
+    earlier: Sequence[tuple[str, str, str]] | None = None,
 ) -> OnboardResult:
     """Run extract → schema → load → scaffold-dbt → dbt build for one pipeline.
 
@@ -248,6 +258,9 @@ def run_onboard(
     *project_root* (schema, dbt models). The dbt target and analytics database still come from the
     process environment (``DET_DBT_TARGET``, ``DET_ANALYTICS_DUCKDB``, …), and the dbt
     profile from the project unless *dbt_profiles_dir* is given.
+    *earlier* names raw runs to use too, as (interval start, interval end, extract run). The
+    schema and dbt models are then made again from all of them, even if there are some, and each
+    run is loaded. The new run must have records of its own.
     Callers own approval gating: ``det onboard`` claims and consumes its approval
     around this call. Raises ``OnboardStepError`` at the first failing step, with
     the original exception as ``__cause__``. ``on_step`` errors are logged and
@@ -276,13 +289,19 @@ def run_onboard(
 
         step = "schema"
         config = load_pipeline(pipeline, project_root=root)
-        drafted = schema_is_placeholder(config, root)
+        drafted = earlier is not None or schema_is_placeholder(config, root)
         if drafted:
-            done(_write_drafted_schema(config, root, settings, extracted.raw_dir, pii))
+            old = [runner.raw_dir(config, *run) for run in earlier or ()]
+            done(_write_drafted_schema(config, root, settings, extracted.raw_dir, pii, old))
         else:
             done(f"kept {config.schema_path}")
 
         step = "load"
+        total_rows = 0
+        for start, end, run in earlier or ():
+            total_rows += runner.load(
+                pipeline, interval_start=start, interval_end=end, extract_run_datetime=run
+            ).rows
         loaded = runner.load(
             pipeline,
             interval_start=interval_start,
@@ -329,7 +348,13 @@ def run_onboard(
         raise OnboardStepError(step, str(exc)) from exc
     except Exception as exc:
         raise OnboardStepError(step, f"{type(exc).__name__}: {exc}") from exc
-    return OnboardResult(extract=extracted, load=loaded, schema_drafted=drafted, scaffolded=written)
+    return OnboardResult(
+        extract=extracted,
+        load=loaded,
+        schema_drafted=drafted,
+        scaffolded=written,
+        total_rows=total_rows + loaded.rows,
+    )
 
 
 def dbt_plan(config: PipelineConfig, schema: dict[str, Any], root: Path) -> dict[str, Any]:

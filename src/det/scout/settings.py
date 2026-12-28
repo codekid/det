@@ -131,7 +131,13 @@ class Settings(BaseModel):
         "answer is the list",
     )
     paging: Paging = Field(default=Paging(how="auto"))
-    max_pages: int = Field(default=10, ge=1, le=100, description="Most pages one pull may ask for")
+    max_pages: int = Field(
+        default=10,
+        ge=1,
+        le=100,
+        description="Safety limit for the data team's pulls, which fail if there are more pages. "
+        "scout_pull doesn't use it",
+    )
     date_filter: DateFilter | None = Field(default=None, description="null if it has none")
     field_names: Literal["tidy", "original"] = Field(
         default="tidy",

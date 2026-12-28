@@ -32,6 +32,19 @@ class PullPlan:
     host: str | None
     max_pages: int | None
     config_digest: str
+    # A sample: stop quietly after this many pages. None: as set up, and fail if there are more.
+    pages: int | None = None
+    # Whether the days change what the API is asked for.
+    dated: bool = True
+    # Leave the plugin's file alone: it was checked to hold no code.
+    settings_only: bool = False
+    # A digest of what decides the API's answer. None: nothing is kept or replaced.
+    setup: str | None = None
+    # The samples this one joins, and the ones it replaces (``Sample.run``).
+    joins: tuple[str, ...] = ()
+    replaces: tuple[str, ...] = ()
+    # The days of the replaced ones that this one overlaps, as (start, end).
+    overlaps: tuple[tuple[str, str], ...] = ()
 
 
 def config_digest(root: Path, source_id: str) -> str:

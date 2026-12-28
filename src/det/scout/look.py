@@ -15,12 +15,12 @@ from mcp.server.mcpserver import Context
 from mcp.types import InputRequiredResult
 
 from det.errors import DetConfigError
-from det.scout.confirm import may_contact
-from det.scout.plan import PullPlan, is_private_number
+from det.scout.confirm import declined, may_contact, refuse_private_number
+from det.scout.plan import PullPlan
 from det.scout.run import ScoutRunError, look, plan_pull
 from det.scout.session import Session
 from det.scout.settings import Settings, plain_paging, to_config
-from det.scout.tools import find_setup, only_settings
+from det.scout.tools import GUESSED_MARKS, about_max_pages, find_setup, only_settings
 from det.scout.workspace import Workspace
 
 # What Scout can't tell from an answer, and scout_set needs.
@@ -60,15 +60,15 @@ async def inspect(
     if not isinstance(asked, tuple):
         return asked
     plan, saved, found = asked
-    if problem := _problem(plan, status=found["status"]):
+    if problem := website_problem(plan.host, plan.credential, status=found["status"]):
         return problem | _only(found, "around")
     if found["answer"] != "json":
         return _not_records(plan, found["answer"])
 
     settings, look_up = _suggest(found, saved)
-    count, fields = found["records"], len(found["fields"]) + found["more_fields"]
-    what = "one record, not a list," if count is None else _count(count, "record")
-    if count == 0:
+    records, fields = found["records"], len(found["fields"]) + found["more_fields"]
+    what = "one record, not a list," if records is None else count(records, "record")
+    if records == 0:
         steps = ["The list is empty. Try another path or query, or ask whether there is any data."]
         if saved.get("date_filter"):
             steps = [f"The list is empty for {day}. Call scout_preview with other days."]
@@ -79,10 +79,10 @@ async def inspect(
     if settings:
         steps.append("Save suggested_settings with scout_set.")
     steps += look_up
-    if not settings and not look_up and count != 0:
+    if not settings and not look_up and records != 0:
         steps.append("Then call scout_preview to see what a pull would get.")
     return {
-        "message": f"{plan.host} answered with {what} and {_count(fields, 'field')}. "
+        "message": f"{plan.host} answered with {what} and {count(fields, 'field')}. "
         "Nothing was saved.",
         "next_step": " ".join(steps),
         "suggested_settings": settings,
@@ -115,16 +115,16 @@ async def preview(
     if "bad_names" in found:
         return _bad_names(found["bad_names"], found["original_helps"])
     fields, personal = len(found["fields"]) + found["more_fields"], found["personal"]
-    looks = f" {_count(personal, 'field')} may hold personal data." if personal else ""
+    looks = f" {count(personal, 'field')} may hold personal data." if personal else ""
     return {
-        "message": f"The first page has {_count(found['records'], 'record')} and "
-        f"{_count(fields, 'field')}.{looks} Nothing was saved.",
+        "message": f"The first page has {count(found['records'], 'record')} and "
+        f"{count(fields, 'field')}.{looks} Nothing was saved.",
         "next_step": "Show the person the fields. Ask whether anything is missing, and which "
-        "fields hold personal data: the marks are only a guess and can miss some. This version "
-        "of Scout can't pull the data yet, so tell them that is as far as it goes.",
+        f"fields hold personal data. {GUESSED_MARKS} Then offer to get a sample with scout_pull.",
         "website": plan.host,
         "key_name": plan.credential,
         "max_pages": plan.max_pages,
+        "about_max_pages": about_max_pages(plan.max_pages),
         **(days if saved.get("date_filter") else {}),
         **_only(found, "fields", "more_fields", "fields_already_saved", "tables"),
     }
@@ -153,19 +153,16 @@ async def _ask_api(
     if isinstance(allowed, InputRequiredResult):
         return allowed
     if not allowed:
-        key = plan.credential
-        return {
-            "message": f"The person didn't agree, so {key} wasn't sent to {plan.host} and nothing "
-            "was asked."
-            if key
-            else f"The person didn't agree, so {plan.host} wasn't contacted.",
-            "next_step": f"Ask what is wrong. If it is the website{' or the key' if key else ''}, "
-            "correct it with scout_set.",
-        }
+        if key := plan.credential:
+            so, wrong = f"{key} wasn't sent to {plan.host}", "the website or the key"
+        else:
+            so, wrong = f"{plan.host} wasn't contacted", "the website"
+        return declined(so, f", such as {wrong}")
     try:
         return plan, saved, await look(session, plan, task, options=options)
     except ScoutRunError as exc:
-        found = _problem(plan, status=exc.details.get("status"), kind=exc.details.get("type"))
+        status, kind = exc.details.get("status"), exc.details.get("type")
+        found = website_problem(plan.host, plan.credential, status=status, kind=kind)
         if exc.details.get("type") == "JSONDecodeError":
             found = _not_records(plan, "not_json")
         if found is None:
@@ -183,12 +180,14 @@ async def _plan(session: Session, options: Mapping[str, Any], first: date, last:
     )
     if plan.host is None:
         raise _own_code()
-    if is_private_number(plan.host):  # DET would refuse most of these after a yes
-        raise ScoutRunError(
-            "Scout can't contact a private address written as numbers. Use the website's name.",
-            code="url_blocked",
-        )
+    refuse_private_number(plan)
     return plan
+
+
+def chosen_days(first: str | None, last: str | None) -> tuple[date, date, date]:
+    """The first and last day, and the day after, where DET's interval ends."""
+    start, end = _days(first, last)
+    return start, end, end + timedelta(days=1)
 
 
 def _own_code() -> ScoutRunError:
@@ -213,9 +212,10 @@ def _days(first: str | None, last: str | None) -> tuple[date, date]:
     return start, end
 
 
-def _problem(plan: PullPlan, *, status: Any = None, kind: Any = None) -> dict[str, Any] | None:
+def website_problem(
+    host: str | None, key: str | None, *, status: Any = None, kind: Any = None
+) -> dict[str, Any] | None:
     """What to say if the website couldn't be reached or refused."""
-    host, key = plan.host, plan.credential
     if kind in _UNREACHABLE and status is None:
         return {"message": _UNREACHABLE[kind].format(host=host), "next_step": _CHECK_WEBSITE}
     if not isinstance(status, int) or 200 <= status < 300:
@@ -335,7 +335,7 @@ def _suggest(
     return settings, look_up
 
 
-def _count(number: int, thing: str) -> str:
+def count(number: int, thing: str) -> str:
     return f"{number} {thing}{'' if number == 1 else 's'}"
 
 

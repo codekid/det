@@ -33,6 +33,7 @@ DEFAULT_SECRETS_FILENAME = ".env.secrets"
 # macOS Keychain generic-password service; the secret name is the account.
 KEYCHAIN_SERVICE = "det"
 _KEYCHAIN_NOT_FOUND = 44
+_KEYCHAIN_CANCELLED = 128
 
 # Credential keys a caller may request. Rotation tooling adds host/port/dbname;
 # those are ignored so config can never arrive through the secret store.
@@ -504,6 +505,11 @@ def read_keychain(name: str) -> str | None:
     )
     if completed.returncode == _KEYCHAIN_NOT_FOUND:
         return None
+    if completed.returncode == _KEYCHAIN_CANCELLED:
+        raise SecretError(
+            f"the Mac's Keychain pop-up for {name} was cancelled or closed. The key is still "
+            "saved: try again, and choose Allow in the pop-up"
+        )
     if completed.returncode != 0:
         raise SecretError(
             f"keychain read of {name} was denied or failed "

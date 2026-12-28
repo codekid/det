@@ -6,6 +6,7 @@ first ask for the source's credential, and get one JSON line back on stdin.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -13,6 +14,7 @@ import signal
 import sys
 import threading
 from collections.abc import Mapping
+from contextlib import nullcontext
 from importlib.resources import files
 from pathlib import Path
 from queue import SimpleQueue
@@ -31,18 +33,21 @@ from det.logging import configure_logging, get_logger
 from det.plugins import load_plugins
 from det.runtime.config import load_pipeline_config, resolve_path
 from det.runtime.config.pipeline import PipelineConfig
+from det.runtime.discovery import project_sources_dir
 from det.runtime.explain import clean
 from det.runtime.pipelines import resolve_pipeline_ref
 from det.runtime.registry import get_source, register_source
 from det.runtime.settings import DetSettings
+from det.scaffold.dbt import dbt_model_slug
 from det.scaffold.onboard import run_onboard
 from det.scout._look import inspect, preview
 from det.scout.explain import dbt_log_size, explain
 from det.scout.plan import config_digest, host_url, url_host
+from det.scout.samples import run_name
 from det.scout.secret_names import hide_value
 from det.sources.base import Interval, merge_source_config
 from det.sources.http import HttpError
-from det.sources.http_json import source_credential_names
+from det.sources.http_json import source_credential_names, stop_at_page_cap
 from det.sources.rest import RestApiSource, rest_request
 from det.validation.jsonschema_validator import load_json_schema
 
@@ -133,14 +138,28 @@ def _plan(config: PipelineConfig, root: Path) -> tuple[PipelineConfig, dict[str,
         "needs_key": "auth_env" in options or _plain_rest(source),
         "host": None,
         "max_pages": None,
+        "dated": True,
+        "setup": _setup(options, root, _plain_rest(source)),
     }
     if _plain_rest(source):
         plan["host"] = url_host(rest_request(options)[0])
         plan["max_pages"] = options.get("max_pages")
+        plan["dated"] = bool(options.get("interval_params"))
     # The plugin is asked for its defaults again during the run, when it could answer
     # differently. Overrides win over those.
     pinned = config.source.model_copy(update={"overrides": options})
     return config.model_copy(update={"source": pinned}), plan
+
+
+def _setup(options: Mapping[str, Any], root: Path, plain: bool) -> str:
+    """Changes when the API could answer something else, but not with how much is asked for."""
+    asked = {key: value for key, value in options.items() if key != "max_pages"}
+    folder = project_sources_dir(root)
+    code = {}
+    if not plain:  # it may use code from the other files
+        code = {str(p.relative_to(folder)): p.read_text() for p in folder.rglob("*.py")}
+    said = json.dumps([asked, code], sort_keys=True, default=str)
+    return hashlib.sha256(said.encode()).hexdigest()
 
 
 def _with_options(config: PipelineConfig, options: Mapping[str, Any]) -> PipelineConfig:
@@ -275,17 +294,19 @@ def main() -> None:
                     raise SystemExit  # the caller only logs an Exception
             send(step=(number, total, name, clean(detail)))
 
-        done = run_onboard(
-            config,  # the one just checked, even if the file changes meanwhile
-            project_root=root,
-            settings=DetSettings.from_env(root),
-            interval_start=job["interval_start"],
-            interval_end=job["interval_end"],
-            pii=job["pii"],
-            # Not the project's copy, which could be edited to name another database.
-            dbt_profiles_dir=Path(str(files("det.scout") / "project/dbt")),
-            on_step=on_step,
-        )
+        with stop_at_page_cap() if job.get("sample") else nullcontext():
+            done = run_onboard(
+                config,  # the one just checked, even if the file changes meanwhile
+                project_root=root,
+                settings=DetSettings.from_env(root),
+                interval_start=job["interval_start"],
+                interval_end=job["interval_end"],
+                pii=job["pii"],
+                # Not the project's copy, which could be edited to name another database.
+                dbt_profiles_dir=Path(str(files("det.scout") / "project/dbt")),
+                on_step=on_step,
+                earlier=job.get("earlier"),
+            )
     except Exception as exc:  # noqa: BLE001 - every failure goes back to the server
         logger.exception("scout run failed")
         send(**explain(exc, root, schema=_schema(job["pipeline"], root), dbt_log_start=log_start))
@@ -293,6 +314,10 @@ def main() -> None:
         send(
             result={
                 "rows": done.load.rows,
+                "total_rows": done.total_rows,
+                "run": run_name(done.extract.raw_dir.name),
+                "pages": done.extract.artifacts,  # RestApiSource saves each page as one
+                "tables": [f"{layer}_{dbt_model_slug(config.name)}" for layer in ("stg", "silver")],
                 "schema_drafted": done.schema_drafted,
                 "scaffolded": done.scaffolded,
             }

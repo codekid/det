@@ -100,7 +100,7 @@ def test_set_up_a_source_from_start_to_finish(scout: Scout) -> None:
     found = scout.set(path_values={"team": "blue"})
     assert "needs a key" in found["next_step"]
     found = scout.set(key_name=None)
-    assert found["message"] == "Set key_name to nothing. 2 of 2 setup steps are done."
+    assert found["message"] == "Set key_name to none (no key needed). 2 of 2 setup steps are done."
     assert found["settings"]["key_name"] is None
     assert "Setup is complete" in found["next_step"]
 
@@ -509,3 +509,12 @@ def test_status_waits_for_a_change_in_progress(started: Scout) -> None:
         assert not done.wait(0.3)
     reader.join(10)
     assert done.is_set()
+
+
+def test_status_is_enough_to_pick_up_a_session(started: Scout) -> None:
+    found = started.set(records_at=None)
+    assert "records_at to the top level of the answer" in found["message"]
+    found = started.ok("scout_status", source=SOURCE)
+    limit, marks = found["good_to_know"]
+    assert "max_pages (10)" in limit and "doesn't say how much data" in limit
+    assert "ask about every field" in marks and found["last_pull"] is None

@@ -235,8 +235,8 @@ def test_a_pull_reaches_only_the_sandbox(session: Session, prod: Path) -> None:
     )
 
     assert result["rows"] == 1 and _ids(session) == [1]
-    assert [s[2] for s in steps] == ["extract", "schema", "load", "scaffold-dbt", "dbt build"]
-    assert steps[0][:2] == (1, 5)
+    names = ["start", "extract", "schema", "load", "scaffold-dbt", "dbt build"]
+    assert steps == [(number, 5, name) for number, name in enumerate(names)]
     for layer in ("raw/acme", "bronze/acme", "approvals"):
         assert any((session.lake / layer).rglob("*")), layer
     assert not prod.exists()
