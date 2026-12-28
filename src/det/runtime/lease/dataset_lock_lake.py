@@ -20,8 +20,8 @@ from det.runtime.lease.dataset_lock_body import (
     _live_exclusive,
     _live_exclusive_intent,
     _live_shared,
-    _load_body_for_acquire,
     _prune_body,
+    _read_for_update,
     _serialize,
     cas_mutate_lock,
     read_dataset_lock,
@@ -70,8 +70,7 @@ class LakeDatasetLockStore:
         token = new_token()
         holder = _holder(token=token, owner=owner, command=command, ttl_sec=ttl_sec)
         for _ in range(DEFAULT_CAS_RETRIES):
-            exists = path.exists()
-            body = _load_body_for_acquire(path, dataset_id, exists=exists)
+            body, version, exists = _read_for_update(path, dataset_id)
             _prune_body(body)
             if _live_exclusive(body) is not None or _live_exclusive_intent(body) is not None:
                 raise LeaseHeldError(
@@ -83,7 +82,6 @@ class LakeDatasetLockStore:
                 shared = list(shared)
                 shared.append(holder)
                 body["shared"] = shared
-            version = path.object_version() if exists else None
             try:
                 new_version = replace_lock_if_match(
                     path, version=version, body=body, exists=exists
@@ -129,8 +127,7 @@ class LakeDatasetLockStore:
         deadline = None if wait_sec is None else time.monotonic() + wait_sec
         while True:
             for _ in range(DEFAULT_CAS_RETRIES):
-                exists = path.exists()
-                body = _load_body_for_acquire(path, dataset_id, exists=exists)
+                body, version, exists = _read_for_update(path, dataset_id)
                 _prune_body(body)
                 if _live_exclusive(body) is not None:
                     break
@@ -142,7 +139,6 @@ class LakeDatasetLockStore:
                             command=command,
                             ttl_sec=ttl_sec,
                         )
-                        version = path.object_version() if exists else None
                         try:
                             replace_lock_if_match(
                                 path, version=version, body=body, exists=exists
@@ -155,7 +151,6 @@ class LakeDatasetLockStore:
                 )
                 body["shared"] = []
                 body["exclusive_intent"] = None
-                version = path.object_version() if exists else None
                 try:
                     new_version = replace_lock_if_match(
                         path, version=version, body=body, exists=exists
@@ -311,6 +306,7 @@ class LakeDatasetLockStore:
             return
         path = handle.path
         for _ in range(DEFAULT_CAS_RETRIES):
+            version = handle.version or path.object_version()  # before the body
             body = read_dataset_lock(path)
             if body is None:
                 return
@@ -333,7 +329,6 @@ class LakeDatasetLockStore:
                     changed = True
             if not changed:
                 return
-            version = handle.version or path.object_version()
             if (
                 not _live_exclusive(body)
                 and not _live_shared(body)

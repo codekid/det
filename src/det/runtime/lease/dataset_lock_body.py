@@ -17,7 +17,7 @@ __all__ = [
     "_live_exclusive",
     "_live_exclusive_intent",
     "_live_shared",
-    "_load_body_for_acquire",
+    "_read_for_update",
     "_prune_body",
     "_serialize",
     "cas_mutate_lock",
@@ -118,18 +118,28 @@ def read_dataset_lock(path: LakeRef) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _load_body_for_acquire(
-    path: LakeRef, dataset_id: str, *, exists: bool
-) -> dict[str, Any]:
-    if not exists:
-        return _empty_body(dataset_id)
-    body = read_dataset_lock(path)
-    if body is None:
-        raise LeaseHeldError(
-            f"dataset lock exists but is unreadable at {path}",
-            payload={},
-        )
-    return body
+def _read_for_update(
+    path: LakeRef, dataset_id: str
+) -> tuple[dict[str, Any], str | None, bool]:
+    """The lock's body, its version, and whether the file exists.
+
+    The version is read before the body. A write in between then makes the CAS fail and
+    retry; the other way round, the CAS would pass and drop the holder just written.
+    """
+    for _ in range(DEFAULT_CAS_RETRIES):
+        if not path.exists():
+            return _empty_body(dataset_id), None, False
+        version = path.object_version()
+        body = read_dataset_lock(path)
+        if body is not None and version is not None:
+            return body, version, True
+        if body is None and path.exists():
+            break
+        # Released since the first check, and maybe taken again: look again.
+    raise LeaseHeldError(
+        f"dataset lock exists but is unreadable at {path}",
+        payload={},
+    )
 
 
 def replace_lock_if_match(
@@ -161,14 +171,12 @@ def cas_mutate_lock(
     """Read-modify-write with retry. Returns (version, body) or None if exhausted."""
 
     for _ in range(max_retries):
-        exists = path.exists()
-        body = _load_body_for_acquire(path, dataset_id, exists=exists)
+        body, version, exists = _read_for_update(path, dataset_id)
         _prune_body(body)
         updated = mutate(body, exists)
         if updated is None:
             return None
         body = updated
-        version = path.object_version() if exists else None
         try:
             new_version = replace_lock_if_match(
                 path, version=version, body=body, exists=exists

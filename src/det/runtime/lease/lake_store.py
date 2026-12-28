@@ -96,9 +96,9 @@ class LakeLeaseStore:
         expected = path.object_version()
         if expected is None:
             raise LeaseHeldError(held_message(str(path), held), payload=dict(held))
-        # Soft token re-check before CAS (defense in depth).
+        # Checked again now that the version is known: the holder may have renewed it.
         again = read_lock(path) or {}
-        if str(held.get("token") or "") != str(again.get("token") or ""):
+        if str(held.get("token") or "") != str(again.get("token") or "") or not is_expired(again):
             raise LeaseHeldError(held_message(str(path), held), payload=dict(held))
         try:
             version = path.replace_if_match(expected, raw)

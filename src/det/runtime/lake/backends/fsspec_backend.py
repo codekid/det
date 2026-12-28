@@ -159,6 +159,14 @@ class _FsspecBackend(_Backend):
         )
 
     def replace_if_match(self, key: str, expected_version: str, data: bytes) -> str:
+        try:
+            return self._replace_if_match(key, expected_version, data)
+        except ObjectVersionConflict:
+            # A cached listing can hold the old version; a retry must see the new one.
+            self.fs.invalidate_cache(key)
+            raise
+
+    def _replace_if_match(self, key: str, expected_version: str, data: bytes) -> str:
         if self.scheme == "s3":
             etag = _strip_version_prefix(expected_version, "etag:")
             return self._s3_put(key, data, if_match=etag)
@@ -170,6 +178,12 @@ class _FsspecBackend(_Backend):
         )
 
     def delete_if_match(self, key: str, expected_version: str) -> bool:
+        deleted = self._delete_if_match(key, expected_version)
+        if not deleted:
+            self.fs.invalidate_cache(key)
+        return deleted
+
+    def _delete_if_match(self, key: str, expected_version: str) -> bool:
         if self.scheme == "s3":
             etag = _strip_version_prefix(expected_version, "etag:")
             return self._s3_delete(key, if_match=etag)
@@ -255,7 +269,8 @@ class _FsspecBackend(_Backend):
                 _is_precondition_failed(exc) or self.exists(key)
             ):
                 raise FileExistsError(key) from exc
-            if _is_precondition_failed(exc):
+            # gcsfs reports a failed generation match (412) as FileExistsError.
+            if isinstance(exc, FileExistsError) or _is_precondition_failed(exc):
                 raise ObjectVersionConflict(key) from exc
             raise ObjectCasUnsupported(
                 f"gcs conditional put failed for {key}: {exc}"
@@ -292,7 +307,7 @@ class _FsspecBackend(_Backend):
                 obj,
                 ifGenerationMatch=str(if_generation_match),
             )
-        except FileNotFoundError:
+        except (FileNotFoundError, FileExistsError):  # gone, or a failed match (412)
             return False
         except Exception as exc:
             if _is_precondition_failed(exc):
