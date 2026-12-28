@@ -68,6 +68,16 @@ class AcmeWidgetsSource(RestApiSource):
 """
 
 
+@pytest.fixture(autouse=True)
+def no_lookups(monkeypatch: pytest.MonkeyPatch) -> None:
+    """api.acme.com is made up."""
+
+    async def public(_host: str) -> str:
+        return ""
+
+    monkeypatch.setattr(confirm, "_where_it_leads", public)
+
+
 @pytest.fixture
 def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Session:
     monkeypatch.setenv("DET_LAKE_PATH", str(tmp_path / "prod"))
@@ -189,16 +199,35 @@ def test_the_question_shows_the_website_of_a_rest_source(session: Session) -> No
         session, ElicitResult(action="decline"), interval_end="2026-01-08"
     )
     assert question.splitlines() == [
-        "Pull acme.widgets from api.acme.com, 1 January 2026 to 7 January 2026?",
-        "Saved key it will use: ACME_KEY. Stops if there are more than 3 pages.",
+        "Pull a sample of acme.widgets, up to 3 pages, from api.acme.com?",
+        "Saved key it will use: ACME_KEY.",
         f"Saved to: {session.workspace.root}",
     ]
+
+
+def test_the_question_names_the_days_only_if_they_matter(session: Session) -> None:
+    dated = REST.replace('"max_pages": 3,', '"interval_params": {"start": "a", "end": "b"},')
+    _write(session, "sources/acme/widgets.py", dated)
+    no = ElicitResult(action="decline")
+    _, [question] = _ask_and_pull(session, no, interval_end="2026-01-08", pages=5)
+    assert question.splitlines()[:2] == [
+        "Pull a sample of acme.widgets, up to 5 pages, from api.acme.com?",
+        "For 1 January 2026 to 7 January 2026. Saved key it will use: ACME_KEY.",
+    ]
+
+
+def test_the_approval_covers_the_number_of_pages(session: Session) -> None:
+    result, _ = _ask_and_pull(session, pages=7)
+    assert isinstance(result, dict)
+    [record] = _approvals(session)
+    argv = record["argv"]
+    assert argv[argv.index("--pages") + 1] == "7"
 
 
 def test_the_question_does_not_vouch_for_custom_code(session: Session) -> None:
     _, [question] = _ask_and_pull(session, ElicitResult(action="decline"), secrets=["OTHER_KEY"])
     assert "api.acme.com" not in question and len(question.splitlines()) == 3
-    assert "can contact any website" in question.splitlines()[1]
+    assert "can contact any website and get more" in question.splitlines()[1]
     assert "ACME_KEY, OTHER_KEY" in question
 
 
@@ -334,7 +363,7 @@ def test_a_custom_source_that_names_no_key_needs_none(
 def test_dates_with_and_without_a_timezone_mix(session: Session) -> None:
     no = ElicitResult(action="decline")
     _, [question] = _ask_and_pull(session, no, interval_end="2026-01-02T00:00:00Z")
-    assert question.startswith("Pull acme.widgets, 1 January 2026?\n")
+    assert "For 1 January 2026. " in question
 
 
 @pytest.mark.parametrize("end", ["2025-12-25", "2026-01-01", "soon"])
@@ -382,7 +411,7 @@ def test_an_app_without_forms_asks_in_the_browser(
     """Like Claude Desktop."""
     result, asked = _ask_and_pull(session, None, mode=mode)
     assert isinstance(result, dict) and result["rows"] == 1 and not asked
-    assert [q.splitlines()[0] for q in browser] == ["Pull acme.widgets, 1 January 2026?"]
+    assert [q.splitlines()[0] for q in browser] == ["Pull a sample of acme.widgets?"]
 
 
 def test_a_no_in_the_form_is_not_asked_again_in_the_browser(

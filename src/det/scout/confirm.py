@@ -45,7 +45,7 @@ from det.runtime.approval import (
 )
 from det.scaffold.onboard import PiiMode
 from det.scout.page import ask_in_browser
-from det.scout.plan import PullPlan, config_digest, host_url, is_private
+from det.scout.plan import PullPlan, config_digest, host_url, is_private, is_private_number
 from det.scout.run import OnStep, ScoutRunError, plan_pull, run_pull
 from det.scout.sandbox import PULL_COMMAND, pull_argv
 from det.scout.session import Session
@@ -56,6 +56,7 @@ _shown: dict[str, tuple[_Ask, Session, PullPlan, float]] = {}
 _MAX_SHOWN = 20
 _ANSWER_SECONDS = 10 * 60
 _LOOKUP_SECONDS = 3
+SAMPLE_PAGES = 3
 
 
 class _Answer(BaseModel):
@@ -98,14 +99,17 @@ async def confirm_and_pull(
     interval_end: str,
     pii: PiiMode = "none",
     secrets: Sequence[str] = (),
+    pages: int = SAMPLE_PAGES,
+    settings_only: bool = False,
     on_step: OnStep | None = None,
 ) -> dict[str, Any] | InputRequiredResult | None:
-    """Pull one interval once the person agrees. None, with nothing written, if they don't.
+    """Pull a sample once the person agrees. None, with nothing written, if they don't.
 
     A tool must return an ``InputRequiredResult`` as it is: it holds the question, and the
     client will call the tool again with the answer.
 
-    Returns ``run_pull``'s result and the ``approval`` id.
+    Returns ``run_pull``'s result, the ``approval`` id and the ``plan`` that was agreed to, which
+    can differ from the arguments when the client calls again with the answer.
 
     As with the CLI, a finished pull leaves its approval ``consumed`` and a failed one
     ``claimed``. Either way the next pull asks again.
@@ -119,11 +123,16 @@ async def confirm_and_pull(
             interval_end=interval_end,
             pii=pii,
             secrets=secrets,
+            pages=pages,
+            settings_only=settings_only,
         )
-        pull_argv(session, plan)  # don't ask about a pull that would be refused
+        # Don't ask about a pull that would be refused.
+        pull_argv(session, plan)
+        refuse_private_number(plan)
+        question = describe(session, plan, await _where_it_leads(plan.host) if plan.host else "")
         if _form_needs_second_call(ctx):
-            return _question(session, plan, describe(session, plan), _PULL)
-        agreed = await _ask(ctx, describe(session, plan), _PULL)
+            return _question(session, plan, question, _PULL)
+        agreed = await _ask(ctx, question, _PULL)
     if not agreed:
         return None
 
@@ -146,7 +155,7 @@ async def confirm_and_pull(
     with approval_heartbeat(root, approval, settings=settings):
         result = await run_pull(session, plan, on_step=on_step)
     consume_approval(root, approval, settings=settings)
-    return result | {"approval": approval}  # for the journal
+    return result | {"approval": approval, "plan": plan}  # for the journal
 
 
 async def may_contact(session: Session, ctx: Context, plan: PullPlan) -> bool | InputRequiredResult:
@@ -222,22 +231,59 @@ async def _where_it_leads(host: str) -> str:
     return ""
 
 
-def describe(session: Session, plan: PullPlan) -> str:
+def refuse_private_number(plan: PullPlan) -> None:
+    if plan.host and is_private_number(plan.host):  # DET would refuse most of these after a yes
+        raise ScoutRunError(
+            "Scout can't contact a private address written as numbers. Use the website's name.",
+            code="url_blocked",
+        )
+
+
+def declined(so: str, wrong: str = "") -> dict[str, str]:
+    """What a tool says after a no. An AI may take it for a glitch, or press for a yes."""
+    return {
+        "message": f"The person saw Scout's question and said no, or closed it, so {so}.",
+        "next_step": f"Don't try again, and don't suggest saying yes. Ask what is wrong{wrong}, "
+        "and wait for the answer.",
+    }
+
+
+def describe(session: Session, plan: PullPlan, warning: str = "") -> str:
     """The plan in plain words, most important first.
 
     Three lines at most: Claude Code hides the rest of a longer question.
     """
-    site = f" from {plan.host}" if plan.host else ""
-    code = "" if plan.host else "It has its own code, which can contact any website. "
+    if plan.host:
+        pages = f", up to {plan.pages} pages," if plan.pages else ""
+        what, code = f"{session.source_id}{pages} from {plan.host}", ""
+    else:
+        what = session.source_id
+        code = "It has its own code, which can contact any website and get more than a sample. "
     keys = [name for name in (plan.credential, *plan.secrets) if name]
-    pages = f" Stops if there are more than {plan.max_pages} pages." if plan.max_pages else ""
+    days = f"For {_dates(plan.interval_start, plan.interval_end)}. " if plan.dated else ""
     return "\n".join(
         (
-            f"Pull {session.source_id}{site}, {_dates(plan.interval_start, plan.interval_end)}?",
-            f"{code}Saved key it will use: {', '.join(keys) or 'none'}.{pages}",
+            f"Pull a sample of {what}?",
+            f"{warning}{code}{days}{_earlier(plan)}"
+            f"Saved key it will use: {', '.join(keys) or 'none'}.",
             f"Saved to: {session.workspace.root}",
         )
     )
+
+
+def _earlier(plan: PullPlan) -> str:
+    joins, replaces = len(plan.joins), len(plan.replaces)
+    adds = f"Adds to {joins} earlier sample{'s' if joins > 1 else ''}. " if joins else ""
+    if not replaces:
+        return adds
+    plural = "s" if replaces > 1 else ""
+    if len(plan.overlaps) < replaces:  # another setup
+        return f"{adds}Replaces the earlier sample{plural}. "
+    if plan.overlaps == ((plan.interval_start, plan.interval_end),):
+        return f"{adds}Replaces the earlier sample of these days. "
+    days = " and ".join(_dates(start, end) for start, end in plan.overlaps)
+    some = "have" if plural else "has"
+    return f"{adds}Replaces the earlier sample{plural} of {days}, which {some} some of these days. "
 
 
 def _dates(start: str, end: str) -> str:

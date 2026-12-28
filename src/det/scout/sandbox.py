@@ -39,6 +39,12 @@ def pull_argv(session: Session, plan: PullPlan) -> list[str]:
     for name in (plan.credential, *plan.secrets):
         if name:
             argv += ["--secret-name", name]
+    if plan.pages is not None:
+        argv += ["--pages", str(plan.pages)]
+    for run in plan.joins:
+        argv += ["--with-sample", run]
+    for run in plan.replaces:
+        argv += ["--replace-sample", run]
     return [*argv, "--config-digest", plan.config_digest]
 
 

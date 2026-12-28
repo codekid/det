@@ -1,7 +1,8 @@
 # DET Scout
 
 **Status:** in progress. `det-scout` can set up a source (`scout_start`, `scout_set`,
-`scout_undo`, `scout_status`), but has no tools to contact a website or get data yet. Work is tracked in the
+`scout_undo`, `scout_status`), look at an API's answer (`scout_inspect`, `scout_preview`) and pull a
+sample (`scout_pull`), but can't show the sample or write a report yet. Work is tracked in the
 [DET Scout epic (#172)](https://github.com/codekid/det/issues/172) and the
 "DET Scout" GitHub Project.
 
@@ -163,7 +164,7 @@ Every tool returns plain-language `message` and `next_step` plus structured data
 | `scout_inspect(source, path?, query?)` | — | Once per website, and per key sent there | the request of `api_probe_dry_run` |
 | `scout_preview(source, first_day?, last_day?)` | — | Once per website, and per key sent there | the page and schema draft of `onboard_dry_run` |
 | `scout_set(source, settings, reason, decided_by)` | Scout's own config + journal | — (undoable) | scaffolders |
-| `scout_pull(window)` | Sandbox | Elicitation | onboard chain |
+| `scout_pull(source, first_day?, last_day?, pages?)` | Sandbox + journal | Elicitation | onboard chain |
 | `scout_status(source?)` | — | — | saved settings, journal, `secret_status` |
 | `scout_sample(question)` | — | — | `sample_raw`, `query_analytics` |
 | `scout_report()` | Report folder | Elicitation | `report/` |
@@ -207,6 +208,41 @@ same one (or from `http` to `https` there), with or without a key. Otherwise a p
 with `http_other_host`, and a preview says that the data has moved, as `scout_inspect` does.
 
 "No, cancel" is the first answer in every question, in case an app picks the first one by itself.
+
+`scout_pull` gets a **sample**: `pages` at most, 3 unless told otherwise, and at least 2 so that the
+paging settings are tried too. It stops there quietly. In production a pull with more pages than
+`max_pages` fails, because missing data could go unnoticed. `pages` is therefore not saved: the
+config goes to the data team. The question, the approval, the answer and the journal all give the
+number, and the answer says whether there may be more. A source with code of its own decides for
+itself how much to get, and the question says so. The drafted schema keeps the personal-data marks
+that `scout_preview` showed. If the pull stops, the answer says at which step and what to do, and
+the journal records it.
+
+**Samples add up while the setup stays the same**, so that a person can pull a few days from
+different times and see how the data changes. The fields are worked out again from every kept
+sample, and the tables are built again from all of them, so a new, missing or empty field or
+another type doesn't stop a pull. Three things replace a sample instead: days that
+overlap it, settings that can change the API's answer (all but `max_pages` and `field_names`), and any new
+sample of a source whose `date_filter` has no `end`, or that has none. Without an end, the API may
+send everything since the first day, so even days far apart can overlap. The question says which it will be, and the approval names the samples.
+
+The old schema, dbt models, tables and bronze files are set aside in the session's `before` folder
+during a pull. They are deleted only when the new ones have passed their tests, and are put back
+if the pull fails, or at the next pull if Scout itself was stopped. Because the schema is worked
+out again, edits made to it by hand in `~/DET Scout` are lost at the next pull.
+
+What was replaced is deleted once the new sample is in place, or at the next pull if that was cut
+off. A failed or cut-off pull is in the journal, with the receipts DET wrote for it. A rebuild
+loads every kept sample again, and each load has a receipt, so adding up the rows in receipts
+counts some twice. Each sample's own count is in `samples.json`.
+
+Two things to know:
+- **A source's own code runs before the question.** Scout loads it, without any keys, to learn
+  which key and website to name. Scout never writes such code: someone put it in the project.
+- **Scout can't tell two accounts apart.** Saving another account's key under the same name adds
+  its samples to those of the first. Use another name for the key: that starts over.
+
+After a no, every tool tells the AI that the person saw the question, and not to press for a yes.
 
 `scout_status` doesn't use `onboarding_status`, which loads the source's plugin. The AI can edit
 that code, so it only runs in the separate process that plans or pulls. The status shows the

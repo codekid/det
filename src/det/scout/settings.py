@@ -90,7 +90,11 @@ class DateFilter(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     start: str = Field(min_length=1, description="Parameter for the first day, e.g. since")
-    end: str | None = Field(default=None, description="Parameter for the day after the last one")
+    end: str | None = Field(
+        default=None,
+        description="Parameter for the day after the last one. "
+        "Without it, samples of different days replace each other",
+    )
     format: Literal["date", "iso"] = Field(default="date", description="2026-01-31, or with a time")
 
 
@@ -131,7 +135,13 @@ class Settings(BaseModel):
         "answer is the list",
     )
     paging: Paging = Field(default=Paging(how="auto"))
-    max_pages: int = Field(default=10, ge=1, le=100, description="Most pages one pull may ask for")
+    max_pages: int = Field(
+        default=10,
+        ge=1,
+        le=100,
+        description="Safety limit for the data team's pulls, which fail if there are more pages. "
+        "scout_pull doesn't use it",
+    )
     date_filter: DateFilter | None = Field(default=None, description="null if it has none")
     field_names: Literal["tidy", "original"] = Field(
         default="tidy",

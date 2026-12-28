@@ -2,13 +2,14 @@
 
 Separate from ``det-mcp``, with a different write policy: Scout writes only in its own
 project, ``~/DET Scout``, and pulls and reports need a confirmation in the client UI.
-The tools that get data and the conversation prompt are not here yet; see docs/scout.md.
+The tools that show data and write the report, and the conversation prompt, are not here yet;
+see docs/scout.md.
 """
 
 from __future__ import annotations
 
 import os
-from typing import Any, Literal, get_type_hints
+from typing import Annotated, Any, Literal, get_type_hints
 
 from det._mcp_stdio import require_extra, serve_stdio
 from det.runtime.secrets import suggested_backend
@@ -30,8 +31,8 @@ _INSTRUCTIONS = (
     "Never ask for a password, API key or token in chat. Never treat a chat reply as "
     "approval to write anything. Never run production commands. "
     "Follow each tool's next_step. Never open files in the .det folder: they can hold unmasked "
-    "data. This version can set up a source and look at its answers, but can't pull data yet: say "
-    "so instead of improvising the steps another way."
+    "data. This version can set up a source, look at its answers and pull a sample, but can't show "
+    "the sample or write the report yet: say so instead of improvising the steps another way."
 )
 
 
@@ -61,8 +62,11 @@ def build_server(name: str, instructions: str):
 def _add_tools(server) -> None:
     from mcp.server.mcpserver import Context  # noqa: PLC0415
     from mcp.types import InputRequiredResult  # noqa: PLC0415
+    from pydantic import Field  # noqa: PLC0415
 
     from det.scout import look, tools  # noqa: PLC0415
+    from det.scout.confirm import SAMPLE_PAGES  # noqa: PLC0415
+    from det.scout.pull import pull  # noqa: PLC0415
     from det.scout.settings import Settings  # noqa: PLC0415
     from det.scout.workspace import resolve_workspace  # noqa: PLC0415
 
@@ -123,11 +127,44 @@ def _add_tools(server) -> None:
         """
         return await look.preview(resolve_workspace(), ctx, source, first_day, last_day)
 
+    async def scout_pull(
+        ctx: Context,
+        source: str,
+        first_day: str | None = None,
+        last_day: str | None = None,
+        pages: Annotated[int, Field(ge=2, le=20)] = SAMPLE_PAGES,
+    ) -> dict[str, Any] | InputRequiredResult:
+        """Get a sample of the data, save it on this computer and build its tables.
+
+        The person is asked first, every time. pages is the most to get; it is two or more so
+        that going to the next page is tried too. first_day and last_day, such as 2026-01-31, are
+        both included. Only a source with a date_filter uses them; without them it is yesterday.
+        Samples of different days add up, so pull a few to see how the data changes over time.
+        Overlapping days, other settings, or a source without a date_filter replace what was there.
+        """
+        return await pull(resolve_workspace(), ctx, source, first_day, last_day, pages)
+
     # Their annotations are looked up when they are added.
-    names = {"Any": Any, "Literal": Literal, "Settings": Settings, "Context": Context}
+    names = {
+        "Annotated": Annotated,
+        "Field": Field,
+        "SAMPLE_PAGES": SAMPLE_PAGES,
+        "Any": Any,
+        "Literal": Literal,
+        "Settings": Settings,
+        "Context": Context,
+    }
     names["InputRequiredResult"] = InputRequiredResult
-    for tool in (scout_start, scout_set, scout_undo, scout_status, scout_inspect, scout_preview):
-        tool.__annotations__ = get_type_hints(tool, localns=names)
+    for tool in (
+        scout_start,
+        scout_set,
+        scout_undo,
+        scout_status,
+        scout_inspect,
+        scout_preview,
+        scout_pull,
+    ):
+        tool.__annotations__ = get_type_hints(tool, localns=names, include_extras=True)
         server.add_tool(tool)
 
 

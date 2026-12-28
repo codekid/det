@@ -25,6 +25,8 @@ from det.runtime.secrets import (
 )
 from det.scaffold.init_source import init_source
 from det.scout.journal import By, Entry, Journal, undoable
+from det.scout.samples import Sample, unfinished
+from det.scout.samples import saved as saved_samples
 from det.scout.sandbox import refuse_links
 from det.scout.session import Session, open_session
 from det.scout.settings import (
@@ -43,6 +45,13 @@ from det.scout.workspace import Workspace
 from det.scout.yaml_edit import YamlDoc, join_key
 
 _RECENT = 10
+_UNFINISHED = (
+    "A pull is running, or was cut off. If it was cut off, the next scout_pull first puts back "
+    "what was there."
+)
+GUESSED_MARKS = (
+    "Marks for personal data are only a guess and can miss some, so ask about every field."
+)
 _PLUGIN_IMPORTS = {
     "from __future__ import annotations",
     "from det.sources.rest import RestApiSource",
@@ -103,7 +112,7 @@ def change(
     saved = {join_key("source", "overrides", key): value for key, value in values.items()}
     entry = Journal(session).change(
         kind(settings),
-        "Set " + ", ".join(f"{name} to {_show(value)}" for name, value in plain.items()),
+        "Set " + ", ".join(f"{name} to {_show(name, value)}" for name, value in plain.items()),
         reason=reason.strip(),
         by=decided_by,
         files={_pipeline_file(source): saved | naming},
@@ -265,6 +274,14 @@ def _report(session: Session) -> dict[str, Any]:
     last = undoable(entries)
     steps, next_step = _steps(session, saved)
     done = sum(step["done"] for step in steps)
+    pulls = [e for e in entries if e.kind == "pull"]
+    # Not after a change or a failure: the sample may be from other settings.
+    news = [e for e in entries if e.changes or e.undoes is not None or e.kind in ("pull", "error")]
+    if pulls and news[-1] is pulls[-1] and done == len(steps):
+        next_step = (
+            "A sample was pulled (last_pull). Scout can't show it or write the report yet, so tell "
+            "the person that is as far as this version goes. scout_pull gets another sample."
+        )
     return {
         "message": f"{done} of {len(steps)} setup steps are done.",
         "next_step": next_step,
@@ -273,8 +290,22 @@ def _report(session: Session) -> dict[str, Any]:
         "settings": saved,
         "steps": steps,
         "can_undo": {"step": last.seq, "what": last.summary} if last else None,
+        "last_pull": _line(pulls[-1]) if pulls else None,
+        "samples": [_sample(sample) for sample in saved_samples(session)],
+        "unfinished_pull": _UNFINISHED if unfinished(session) else None,
         "recent": [_line(entry) for entry in entries[-_RECENT:]],
+        # An AI that picks up an earlier session may call nothing else.
+        "good_to_know": [about_max_pages(saved.get("max_pages")), GUESSED_MARKS],
     }
+
+
+def _sample(sample: Sample) -> dict[str, Any]:
+    about: dict[str, Any] = {"pulled_at": sample.run}
+    if sample.setup is None:  # from before Scout kept a list
+        return about
+    if sample.dated:
+        about |= {"from": sample.start[:10], "up_to_but_not": sample.end[:10]}
+    return about | {"records": sample.rows, "pages": sample.pages}
 
 
 def _steps(session: Session, saved: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
@@ -301,7 +332,7 @@ def _steps(session: Session, saved: dict[str, Any]) -> tuple[list[dict[str, Any]
     ]
     return steps, address or key or (
         "Setup is complete. Call scout_inspect to see what the website answers, then scout_preview "
-        "to see what a pull would get."
+        "to see what a pull would get, then scout_pull to get a sample."
     )
 
 
@@ -354,9 +385,20 @@ def _line(entry: Entry) -> dict[str, Any]:
     return {name: value for name, value in line.items() if value is not None}
 
 
-def _show(value: Any) -> str:
+def about_max_pages(pages: int | None) -> str:
+    return (
+        f"max_pages ({pages}) is a safety limit for the data team's pulls, which fail if there are "
+        "more pages. It doesn't say how much data there is, and scout_pull has its own number."
+    )
+
+
+def _show(name: str, value: Any) -> str:
+    if value is None and name == "key_name":
+        return "none (no key needed)"
+    if value is None and name == "records_at":
+        return "the top level of the answer"
     if value is None or value == {}:
-        return "nothing"
+        return "none"
     if isinstance(value, dict):
         return ", ".join(f"{k}={v}" for k, v in value.items())
     return str(value)

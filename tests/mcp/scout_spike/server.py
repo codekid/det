@@ -43,6 +43,7 @@ _PLAN = PullPlan(
     host="api.acme.com",
     max_pages=3,
     config_digest="",
+    pages=3,
 )
 
 

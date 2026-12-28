@@ -529,6 +529,19 @@ class PipelineRunner:
     ) -> PipelineConfig:
         return load_pipeline(pipeline, project_root=self.project_root, overrides=overrides)
 
+    def raw_dir(
+        self, config: PipelineConfig, interval_start: str, interval_end: str, extract_run: str
+    ) -> LakePath:
+        """The folder of one committed extract run."""
+        start_iso, end_iso = resolve_interval(interval_start, interval_end)
+        with use_settings(self.settings):
+            return self._resolve_raw_dir(
+                config,
+                interval_start=start_iso,
+                interval_end=end_iso,
+                extract_run_datetime=extract_run,
+            )
+
     def _resolve_raw_dir(
         self,
         config: PipelineConfig,

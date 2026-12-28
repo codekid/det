@@ -19,7 +19,8 @@ import sys
 import tempfile
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
-from contextlib import asynccontextmanager, contextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -31,8 +32,9 @@ from anyio.streams.buffered import BufferedByteReceiveStream
 from det.errors import DetError
 from det.logging import get_logger, scrub_secrets
 from det.runtime.meta import resolve_interval
-from det.scaffold.onboard import PiiMode
+from det.scaffold.onboard import ONBOARD_STEPS, PiiMode
 from det.scout.plan import PullPlan
+from det.scout.samples import Sample, interrupted, rebuild, recover, run_receipts, sort_out
 from det.scout.sandbox import refuse_links
 from det.scout.secret_names import hide_value, is_setting
 from det.scout.session import Session
@@ -129,11 +131,13 @@ async def plan_pull(
     secrets: Sequence[str] = (),
     options: Mapping[str, Any] | None = None,
     settings_only: bool = False,
+    pages: int | None = None,
 ) -> PullPlan:
     """Work out what a pull would do, for a person to confirm. Scout writes nothing here.
 
-    For a ``look``, *options* replace saved source options (give it the same ones), and
+    For a ``look``, *options* replace saved source options (give it the same ones).
     *settings_only* leaves the plugin's file alone: the caller has checked it has no code.
+    *pages* makes the pull a sample.
 
     In a process of its own too, because it loads the source's plugin. That process gets no
     secrets.
@@ -149,7 +153,7 @@ async def plan_pull(
     job = {
         "pipeline": session.source_id,
         "task": "plan",
-        "options": options,
+        "options": _sample_options(pages) if pages else options,
         "settings_only": settings_only,
     }
     found: dict[str, Any] | None = None
@@ -175,14 +179,50 @@ async def plan_pull(
     for name in secrets:
         if not await anyio.to_thread.run_sync(_credential, session, [name], env):
             raise _not_saved(name)
-    return PullPlan(
+    plan = PullPlan(
         interval_start=interval_start,
         interval_end=interval_end,
         pii=pii,
         credential=next(iter(saved), None),
         secrets=tuple(secrets),
+        pages=pages,
+        settings_only=settings_only,
         **found,
     )
+    joins, replaces = await anyio.to_thread.run_sync(_sort_out, session, plan)
+    overlaps = [
+        (old.start, old.end)
+        for old in replaces
+        if plan.dated and plan.bounded and old.setup == plan.setup
+    ]
+    return replace(plan, joins=_runs(joins), replaces=_runs(replaces), overlaps=tuple(overlaps))
+
+
+def _sort_out(session: Session, plan: PullPlan) -> tuple[list[Sample], list[Sample]]:
+    assert plan.setup is not None  # noqa: S101 - plan_pull always finds one
+    return sort_out(
+        session,
+        setup=plan.setup,
+        start=plan.interval_start,
+        end=plan.interval_end,
+        # Without an end, even far apart days can overlap.
+        dated=plan.dated and plan.bounded,
+    )
+
+
+def _runs(samples: list[Sample]) -> tuple[str, ...]:
+    return tuple(sample.run for sample in samples)
+
+
+def recover_interrupted(session: Session) -> None:
+    """Undo a pull that was cut off, unless one is running now."""
+    if interrupted(session.workspace):
+        with suppress(ScoutRunError), _one_run_at_a_time(session):
+            recover(session.workspace)
+
+
+def _sample_options(pages: int) -> dict[str, Any]:
+    return {"max_pages": pages}
 
 
 async def run_pull(
@@ -191,8 +231,12 @@ async def run_pull(
     """Pull one interval into the sandbox and build its models (``run_onboard``).
 
     Refused if the pipeline or plugin code changed since *plan* was made. Returns ``rows``,
-    ``schema_drafted`` and ``scaffolded``. Cancelling stops the run and everything it
-    started. The caller owns the approval: ``det.scout.confirm`` asks for it.
+    ``pages``, ``tables``, ``schema_drafted``, ``scaffolded``, ``replaced`` (samples) and
+    ``receipts``, which are paths in the sandbox lake. Cancelling stops the run and everything
+    it started. The caller owns the approval: ``det.scout.confirm`` asks for it.
+
+    A run that fails or is cancelled leaves the earlier samples and tables as they were.
+    *on_step* also gets a step 0, ``start``, once the run begins.
     """
     env = await anyio.to_thread.run_sync(run_env, session, plan.secrets)
     job = {
@@ -202,24 +246,66 @@ async def run_pull(
         "interval_end": plan.interval_end,
         "pii": plan.pii,
         "secrets": [name for name in plan.secrets if name in env],
+        "options": _sample_options(plan.pages) if plan.pages else None,
+        "sample": plan.pages is not None,
+        "settings_only": plan.settings_only,
         "config_digest": plan.config_digest,
         "host": plan.host,
         "max_pages": plan.max_pages,
+        "setup": plan.setup,
     }
     refuse_links(session)  # the lock file could be a link too
     with _one_run_at_a_time(session) as lock, _sandbox_log(session) as log:
-        async with _worker(session, job, env, log, pass_fds=(lock,)) as process:
-            async for event in _events(process):
-                if "credential" in event:
-                    await _give_credential(session, plan, process, event["credential"], env)
-                if "step" in event and on_step is not None:
-                    try:
-                        await on_step(*event["step"])
-                    except Exception as exc:  # noqa: BLE001 - progress must not end a run
-                        logger.warning("scout progress callback failed", error=repr(exc))
-                if "result" in event:
-                    return event["result"]
-    raise _died()
+        await anyio.to_thread.run_sync(recover, session.workspace)
+        joins: list[Sample] = []
+        replaces: list[Sample] = []
+        if plan.setup is not None:
+            joins, replaces = _sort_out(session, plan)
+            if (_runs(joins), _runs(replaces)) != (plan.joins, plan.replaces):
+                raise ScoutRunError(
+                    "Another sample was pulled while waiting for an answer. Ask again.",
+                    code="scout_plan_changed",
+                )
+            job["earlier"] = [(old.start, old.end, old.run) for old in joins]
+        await _tell(on_step, 0, len(ONBOARD_STEPS), "start", "")
+        earlier = run_receipts(session)
+        with nullcontext() if plan.setup is None else rebuild(session) as work:
+            result: dict[str, Any] | None = None
+            async with _worker(session, job, env, log, pass_fds=(lock,)) as process:
+                async for event in _events(process):
+                    if "credential" in event:
+                        await _give_credential(session, plan, process, event["credential"], env)
+                    if "step" in event:
+                        await _tell(on_step, *event["step"])
+                    if "result" in event:
+                        result = event["result"]
+                        break
+            if result is None:
+                raise _died()
+            if work is not None:
+                new = Sample(
+                    run=result["run"],
+                    start=plan.interval_start,
+                    end=plan.interval_end,
+                    setup=plan.setup,
+                    dated=plan.dated,
+                    rows=result["rows"],
+                    pages=result["pages"],
+                )
+                work.keep([*joins, new])
+            return result | {
+                "receipts": sorted(run_receipts(session) - earlier),
+                "replaced": replaces,
+            }
+
+
+async def _tell(on_step: OnStep | None, number: int, total: int, name: str, detail: str) -> None:
+    if on_step is None:
+        return
+    try:
+        await on_step(number, total, name, detail)
+    except Exception as exc:  # noqa: BLE001 - progress must not end a run
+        logger.warning("scout progress callback failed", error=repr(exc))
 
 
 async def look(
