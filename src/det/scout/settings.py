@@ -112,7 +112,7 @@ class Settings(BaseModel):
     path_values: dict[str, str] | None = Field(
         default=None, description="Values for the {names} in path"
     )
-    query: dict[str, str | int | bool] | None = Field(
+    query: dict[str, str | int | float | bool] | None = Field(
         default=None, description="Fixed query parameters, e.g. {state: open}. Never a key"
     )
     headers: dict[str, str] | None = Field(
@@ -133,6 +133,11 @@ class Settings(BaseModel):
     paging: Paging = Field(default=Paging(how="auto"))
     max_pages: int = Field(default=10, ge=1, le=100, description="Most pages one pull may ask for")
     date_filter: DateFilter | None = Field(default=None, description="null if it has none")
+    field_names: Literal["tidy", "original"] = Field(
+        default="tidy",
+        description="tidy: small letters and _ only. original: as the API sends them, with each "
+        "nested group kept in one column, for when two would get the same tidy name",
+    )
 
 
 _SAVED_AS = {
@@ -152,14 +157,20 @@ _KINDS: dict[str, Kind] = {
     "records_at": "record_path",
     "paging": "pagination",
     "max_pages": "pagination",
+    "field_names": "naming",
 }
+# Not an option of the source, unlike the rest.
+NAMING_KEY = "bronze.naming.style"
+_STYLES = {"tidy": "snake_case", "original": "identity"}
+# DET can't split a group into columns if a name in it isn't tidy. null: no limit.
+_SPLIT_KEY = "dbt.stg.flatten.depth"
 REST_NAMES = tuple(_SAVED_AS.values())
 NEW_SOURCE: dict[str, Any] = {"base_url": None, "path": None, "paginator": "auto", "max_pages": 10}
 
 
 def to_config(settings: Settings) -> dict[str, Any]:
-    """The given settings under the names DET uses, checked."""
-    given = settings.model_dump(exclude_unset=True)
+    """The given source options under the names DET uses, checked."""
+    given = settings.model_dump(exclude_unset=True, exclude={"field_names"})
     if given.get("website"):
         given["website"] = _website(given["website"])
     if path := given.get("path"):
@@ -228,11 +239,27 @@ def _holds_key(name: str, value: str, *, header: bool) -> bool:
     return bool(words & _KEY_WORDS) and not words & _PAGE_WORDS
 
 
+def naming_config(settings: Settings) -> dict[str, Any]:
+    """What ``field_names`` changes in the pipeline, if given."""
+    if "field_names" not in settings.model_fields_set:
+        return {}
+    return {
+        NAMING_KEY: _STYLES[settings.field_names],
+        _SPLIT_KEY: 0 if settings.field_names == "original" else None,
+    }
+
+
+def plain_naming(style: Any) -> dict[str, Any]:
+    """The setting for DET's naming *style*. Empty if it was never chosen."""
+    names = {saved: name for name, saved in _STYLES.items()}
+    return {"field_names": names.get(style, style)} if style is not None else {}
+
+
 def from_config(overrides: Mapping[str, Any]) -> dict[str, Any]:
     """Saved settings under their plain names. A setting never chosen is left out."""
     found = {name: overrides[key] for name, key in _SAVED_AS.items() if key in overrides}
     if "paging" in found:
-        found["paging"] = _plain_paging(found["paging"])
+        found["paging"] = plain_paging(found["paging"])
     return found
 
 
@@ -284,7 +311,7 @@ def _check_place(name: str, place: str) -> None:
         ) from exc
 
 
-def _plain_paging(spec: Any) -> Any:
+def plain_paging(spec: Any) -> Any:
     """``_paginator`` reversed. Anything Scout didn't write is returned as it is."""
     if isinstance(spec, str):
         return {"how": spec}

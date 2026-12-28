@@ -1,5 +1,7 @@
 """Ask the person before a pull, record their yes as an approval, then pull.
 
+Also asks before a key first goes to a website (``may_send_key``).
+
 The question goes to the client's own form, or to a page in the browser if it has none. Never
 to the chat, where the model could answer it.
 
@@ -12,8 +14,10 @@ from __future__ import annotations
 import getpass
 import secrets as tokens
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, Literal
 
 from mcp.server.elicitation import AcceptedElicitation, render_elicitation_schema
@@ -42,11 +46,9 @@ from det.scout.run import OnStep, ScoutRunError, plan_pull, run_pull
 from det.scout.sandbox import PULL_COMMAND, pull_argv
 from det.scout.session import Session
 
-_YES = "Yes, pull this data"
-_QUESTION = "pull"
 # Plans shown in a form and not answered yet, by one-time ticket. Taking a plan out when its
 # answer arrives means one yes can't start two pulls, even if the client repeats the call.
-_shown: dict[str, tuple[Session, PullPlan, float]] = {}
+_shown: dict[str, tuple[_Ask, Session, PullPlan, float]] = {}
 _MAX_SHOWN = 20
 _ANSWER_SECONDS = 10 * 60
 
@@ -56,9 +58,19 @@ class _Answer(BaseModel):
     # "accept" with the box off in a test where the person was asked to tick it.
     answer: Literal["Yes, pull this data", "No, cancel"] = Field(title="Pull this data?")
 
-    @property
-    def approved(self) -> bool:
-        return self.answer == _YES
+
+class _KeyAnswer(BaseModel):
+    answer: Literal["Yes, send it", "No, cancel"] = Field(title="Send this key?")
+
+
+@dataclass(frozen=True)
+class _Ask:
+    """A question about a plan. The form has a yes that says what it agrees to."""
+
+    name: str
+    form: type[_Answer] | type[_KeyAnswer]
+    yes: str
+    text: Callable[[Session, PullPlan], str]
 
 
 async def confirm_and_pull(
@@ -120,6 +132,50 @@ async def confirm_and_pull(
     return result | {"approval": approval}  # for the journal
 
 
+async def may_send_key(
+    session: Session, ctx: Context, plan: PullPlan
+) -> bool | InputRequiredResult:
+    """Whether the key in *plan* may go to the website in it, asking the person if needed.
+
+    A tool must return an ``InputRequiredResult`` as it is (see ``confirm_and_pull``).
+
+    The AI picks the website, so a mistake could give the key to a stranger. A yes counts for
+    this key and website until the server stops. It isn't an approval: nothing is written.
+    """
+    if plan.credential is None or plan.host is None:
+        return plan.credential is None
+    if ctx.request_state is not None and (
+        answered := _take(session, ctx, ctx.request_state, _SEND_KEY)
+    ):
+        shown, agreed = answered
+        if not agreed:
+            return False
+        _keys_allowed.add(_key_and_site(session, shown))
+    # A used or old ticket lands here too: this only reads, so asking again does no harm.
+    if _key_and_site(session, plan) in _keys_allowed:
+        return True
+    if _form_needs_second_call(ctx):
+        return _question(session, plan, _SEND_KEY)
+    if not await _ask(ctx, describe_key(session, plan), _SEND_KEY):
+        return False
+    _keys_allowed.add(_key_and_site(session, plan))
+    return True
+
+
+def _key_and_site(session: Session, plan: PullPlan) -> tuple[Path, str | None, str | None]:
+    return session.workspace.root, plan.credential, plan.host
+
+
+def describe_key(session: Session, plan: PullPlan) -> str:
+    return "\n".join(
+        (
+            f"Send your saved key {plan.credential} to {plan.host}?",
+            f"Scout needs it to look at {session.source_id}. It won't save any data.",
+            "Say yes only if the key is for this website. Scout asks again after a restart.",
+        )
+    )
+
+
 def describe(session: Session, plan: PullPlan) -> str:
     """The plan in plain words, most important first.
 
@@ -136,6 +192,12 @@ def describe(session: Session, plan: PullPlan) -> str:
             f"Saved to: {session.workspace.root}",
         )
     )
+
+
+_PULL = _Ask("pull", _Answer, "Yes, pull this data", describe)
+_SEND_KEY = _Ask("key", _KeyAnswer, "Yes, send it", describe_key)
+# Which key may go to which website, in which project. Only in memory: the AI could edit a file.
+_keys_allowed: set[tuple[Path, str | None, str | None]] = set()
 
 
 def _dates(start: str, end: str) -> str:
@@ -161,44 +223,52 @@ def has_forms(ctx: Context) -> bool:
     return elicitation is not None and (elicitation.form is not None or elicitation.url is None)
 
 
-def _question(session: Session, plan: PullPlan) -> InputRequiredResult:
+def _question(session: Session, plan: PullPlan, ask: _Ask = _PULL) -> InputRequiredResult:
     while len(_shown) >= _MAX_SHOWN:  # questions nobody answered
         del _shown[next(iter(_shown))]
     ticket = tokens.token_urlsafe(16)
-    _shown[ticket] = (session, plan, time.monotonic() + _ANSWER_SECONDS)
+    _shown[ticket] = (ask, session, plan, time.monotonic() + _ANSWER_SECONDS)
     form = ElicitRequestFormParams(
-        message=describe(session, plan), requested_schema=render_elicitation_schema(_Answer)
+        message=ask.text(session, plan), requested_schema=render_elicitation_schema(ask.form)
     )
     return InputRequiredResult(
-        input_requests={_QUESTION: ElicitRequest(params=form)}, request_state=ticket
+        input_requests={ask.name: ElicitRequest(params=form)}, request_state=ticket
     )
 
 
 def _answered(session: Session, ctx: Context, ticket: str) -> tuple[PullPlan, bool]:
     """The plan the person was shown, and whether they agreed to it."""
-    shown_for, plan, deadline = _shown.pop(ticket, (None, None, 0))
-    if plan is None or shown_for != session or time.monotonic() > deadline:
+    answered = _take(session, ctx, ticket, _PULL)
+    if answered is None:
         raise ScoutRunError(
             "That question was already answered, or is more than 10 minutes old, so nothing was "
             "pulled. Ask for the pull again.",
             code="scout_confirm_expired",
         )
-    answer = (ctx.input_responses or {}).get(_QUESTION)
+    return answered
+
+
+def _take(session: Session, ctx: Context, ticket: str, ask: _Ask) -> tuple[PullPlan, bool] | None:
+    """The plan shown with *ticket* and the answer. None if that question can't be answered."""
+    asked, shown_for, plan, deadline = _shown.pop(ticket, (None, None, None, 0))
+    if plan is None or (asked, shown_for) != (ask, session) or time.monotonic() > deadline:
+        return None
+    answer = (ctx.input_responses or {}).get(ask.name)
     if not isinstance(answer, ElicitResult) or answer.action != "accept":
         return plan, False
     try:
-        return plan, _Answer.model_validate(answer.content or {}).approved
+        return plan, ask.form.model_validate(answer.content or {}).answer == ask.yes
     except ValidationError:  # accepted, but without a usable answer
         return plan, False
 
 
-async def _ask(ctx: Context, question: str) -> bool:
+async def _ask(ctx: Context, question: str, ask: _Ask = _PULL) -> bool:
     try:
-        answer = await ctx.elicit(question, _Answer)
+        answer = await ctx.elicit(question, ask.form)
     except (MCPError, NotImplementedError) as exc:
         if isinstance(exc, MCPError) and exc.error.code not in (METHOD_NOT_FOUND, INVALID_REQUEST):
             raise
-        return await ask_in_browser(question, yes=_YES)
+        return await ask_in_browser(question, yes=ask.yes)
     except ValueError:  # accepted, but without a usable answer
         return False
-    return isinstance(answer, AcceptedElicitation) and answer.data.approved
+    return isinstance(answer, AcceptedElicitation) and answer.data.answer == ask.yes

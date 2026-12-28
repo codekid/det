@@ -6,9 +6,11 @@ the separate process that plans or pulls (``run.py``).
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import shlex
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -26,18 +28,25 @@ from det.scout.journal import By, Entry, Journal, undoable
 from det.scout.sandbox import refuse_links
 from det.scout.session import Session, open_session
 from det.scout.settings import (
+    NAMING_KEY,
     NEW_SOURCE,
     Settings,
     check_path,
     from_config,
     kind,
     missing_path_values,
+    naming_config,
+    plain_naming,
     to_config,
 )
 from det.scout.workspace import Workspace
 from det.scout.yaml_edit import YamlDoc, join_key
 
 _RECENT = 10
+_PLUGIN_IMPORTS = {
+    "from __future__ import annotations",
+    "from det.sources.rest import RestApiSource",
+}
 _NAME = re.compile(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*")
 
 
@@ -89,18 +98,15 @@ def change(
         raise DetConfigError(
             "Say in a few words why, for the report the data team will read.", code="scout_reason"
         )
-    values = to_config(settings)
-    plain = from_config(values)
+    values, naming = to_config(settings), naming_config(settings)
+    plain = from_config(values) | plain_naming(naming.get(NAMING_KEY))
+    saved = {join_key("source", "overrides", key): value for key, value in values.items()}
     entry = Journal(session).change(
         kind(settings),
         "Set " + ", ".join(f"{name} to {_show(value)}" for name, value in plain.items()),
         reason=reason.strip(),
         by=decided_by,
-        files={
-            _pipeline_file(source): {
-                join_key("source", "overrides", key): value for key, value in values.items()
-            }
-        },
+        files={_pipeline_file(source): saved | naming},
     )
     said = f"{entry.summary}." if entry.changes else "Nothing changed: that was already saved."
     found = _report(session)
@@ -133,6 +139,65 @@ def status(workspace: Workspace, source: str | None) -> dict[str, Any]:
         "next_step": "Ask which one to continue, then call scout_status with it as source.",
         "sources": names,
     }
+
+
+def find_setup(
+    workspace: Workspace, source: str, changes: Mapping[str, Any]
+) -> tuple[Session, dict[str, Any], dict[str, Any], str | None]:
+    """The session, its saved settings, and what is left to do before its API can be asked.
+
+    *changes* are source options for one request, under DET's names. They come back third, with
+    the saved query parameters added.
+    """
+    session = _existing(workspace, source)
+    text, _ = Journal(session).with_config(_pipeline_file(source))
+    overrides = _options(YamlDoc(text))
+    options = dict(changes)
+    if "params" in options:
+        options["params"] = {**(overrides.get("params") or {}), **options["params"]}
+    steps, next_step = _steps(session, from_config({**overrides, **options}))
+    ready = all(step["done"] for step in steps)
+    return session, from_config(overrides), options, None if ready else next_step
+
+
+def only_settings(session: Session) -> bool:
+    """Whether the source's plugin is what Scout wrote: a name, and no code of its own.
+
+    Told from the text, so nothing in it runs.
+    """
+    try:
+        body = ast.parse(_plugin_path(session).read_bytes()).body
+    except (OSError, SyntaxError, ValueError):
+        return False
+    imports = [ast.unparse(node) for node in body if isinstance(node, ast.ImportFrom)]
+    rest = [n for n in body if not isinstance(n, ast.ImportFrom) and not _is_text(n)]
+    if not set(imports) <= _PLUGIN_IMPORTS or len(rest) != 1:
+        return False
+    plugin = rest[0]
+    return (
+        isinstance(plugin, ast.ClassDef)
+        and not plugin.decorator_list
+        and not plugin.keywords
+        and [ast.unparse(base) for base in plugin.bases] == ["RestApiSource"]
+        and all(_is_text(n) or _is_name(n) for n in plugin.body)
+    )
+
+
+def _is_text(node: ast.stmt) -> bool:
+    return isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+
+
+def _is_name(node: ast.stmt) -> bool:
+    return (
+        isinstance(node, ast.Assign)
+        and [ast.unparse(target) for target in node.targets] == ["name"]
+        and isinstance(node.value, ast.Constant)
+    )
+
+
+def _options(doc: YamlDoc) -> dict[str, Any]:
+    options = doc.get(join_key("source", "overrides"))[1]
+    return options if isinstance(options, dict) else {}
 
 
 def _check_name(source: str) -> None:
@@ -195,8 +260,8 @@ def _create(path: Path, text: str) -> bool:
 
 def _report(session: Session) -> dict[str, Any]:
     text, entries = Journal(session).with_config(_pipeline_file(session.source_id))
-    overrides = YamlDoc(text).get(join_key("source", "overrides"))[1]
-    saved = from_config(overrides if isinstance(overrides, dict) else {})
+    doc = YamlDoc(text)
+    saved = from_config(_options(doc)) | plain_naming(doc.get(NAMING_KEY)[1])
     last = undoable(entries)
     steps, next_step = _steps(session, saved)
     done = sum(step["done"] for step in steps)
@@ -235,8 +300,8 @@ def _steps(session: Session, saved: dict[str, Any]) -> tuple[list[dict[str, Any]
         {"step": "Say how to sign in", "done": key is None},
     ]
     return steps, address or key or (
-        "Setup is complete. This version of Scout can't contact the website or get data yet, so "
-        "tell the person that is as far as it goes."
+        "Setup is complete. Call scout_probe to see what the website answers, then scout_preview "
+        "to see what a pull would get."
     )
 
 

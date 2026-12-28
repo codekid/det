@@ -314,7 +314,8 @@ class FlattenConfig(BaseModel):
     """
     Struct flatten knobs for stg (and per-relation flatten).
 
-    ``depth`` null/omit = unlimited object levels. Arrays are never auto-exploded.
+    ``depth`` null/omit = unlimited object levels; 0 = keep every object in one column.
+    Arrays are never auto-exploded.
     Closed set — unknown keys are rejected (``extra=forbid``).
     """
 
@@ -337,8 +338,8 @@ class FlattenConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_flatten(self) -> FlattenConfig:
-        if self.depth is not None and self.depth < 1:
-            raise ValueError("dbt.stg.flatten.depth must be >= 1 when set")
+        if self.depth is not None and self.depth < 0:
+            raise ValueError("dbt.stg.flatten.depth must be >= 0 when set")
         for name in (*self.include, *self.exclude):
             _require_dbt_col_id(name, where="dbt.stg.flatten include/exclude")
         overlap = set(self.include) & set(self.exclude)
@@ -521,6 +522,8 @@ class RelationConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_relation(self) -> RelationConfig:
+        if self.flatten.depth == 0:  # its staging model has no column for a whole object
+            raise ValueError("dbt.stg.relations flatten.depth must be >= 1 when set")
         if self.path is not None:
             _require_dbt_col_id(self.path, where="dbt.stg.relations.path")
             if "." in self.path:

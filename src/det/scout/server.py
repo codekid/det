@@ -2,8 +2,7 @@
 
 Separate from ``det-mcp``, with a different write policy: Scout writes only in its own
 project, ``~/DET Scout``, and pulls and reports need a confirmation in the client UI.
-The tools that contact a website and the conversation prompt are not here yet; see
-docs/scout.md.
+The tools that get data and the conversation prompt are not here yet; see docs/scout.md.
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ _INSTRUCTIONS = (
     "Never ask for a password, API key or token in chat. Never treat a chat reply as "
     "approval to write anything. Never run production commands. "
     "Follow each tool's next_step. Never open files in the .det folder: they can hold unmasked "
-    "data. This version can set up a source, but can't contact its website or get data yet: say "
+    "data. This version can set up a source and look at its answers, but can't pull data yet: say "
     "so instead of improvising the steps another way."
 )
 
@@ -60,7 +59,10 @@ def build_server(name: str, instructions: str):
 
 
 def _add_tools(server) -> None:
-    from det.scout import tools  # noqa: PLC0415
+    from mcp.server.mcpserver import Context  # noqa: PLC0415
+    from mcp.types import InputRequiredResult  # noqa: PLC0415
+
+    from det.scout import look, tools  # noqa: PLC0415
     from det.scout.settings import Settings  # noqa: PLC0415
     from det.scout.workspace import resolve_workspace  # noqa: PLC0415
 
@@ -96,9 +98,34 @@ def _add_tools(server) -> None:
         """Show what is set up for a source and what to do next, or list all sources."""
         return tools.status(resolve_workspace(), source)
 
+    async def scout_probe(
+        ctx: Context,
+        source: str,
+        path: str | None = None,
+        query: dict[str, str | int | float | bool] | None = None,
+    ) -> dict[str, Any] | InputRequiredResult:
+        """Ask the source's API once and show what the answer looks like. Saves nothing.
+
+        Values are never shown, only their shape: aaa@aaa.aa is an email address. path and
+        query try something other than the saved settings, for this request only; query is added
+        to the saved one. The person is asked before a key first goes to a website.
+        """
+        return await look.probe(resolve_workspace(), ctx, source, path, query)
+
+    async def scout_preview(
+        ctx: Context, source: str, first_day: str | None = None, last_day: str | None = None
+    ) -> dict[str, Any] | InputRequiredResult:
+        """Show which fields and tables a pull would give, from the first page. Saves nothing.
+
+        first_day and last_day, such as 2026-01-31, are both included. Only a source with a
+        date_filter uses them; without them it is yesterday.
+        """
+        return await look.preview(resolve_workspace(), ctx, source, first_day, last_day)
+
     # Their annotations are looked up when they are added.
-    names = {"Any": Any, "Literal": Literal, "Settings": Settings}
-    for tool in (scout_start, scout_set, scout_undo, scout_status):
+    names = {"Any": Any, "Literal": Literal, "Settings": Settings, "Context": Context}
+    names["InputRequiredResult"] = InputRequiredResult
+    for tool in (scout_start, scout_set, scout_undo, scout_status, scout_probe, scout_preview):
         tool.__annotations__ = get_type_hints(tool, localns=names)
         server.add_tool(tool)
 

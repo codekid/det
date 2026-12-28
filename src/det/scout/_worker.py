@@ -1,12 +1,14 @@
-"""The process behind ``det.scout.run``: one plan or pull, reported as JSON lines on stdout.
+"""The process behind ``det.scout.run``: one job, reported as JSON lines on stdout.
 
-A pull first asks for the source's credential, and gets one JSON line back on stdin.
+The job is a ``plan``, ``pull``, ``probe`` or ``preview``. All but a plan
+first ask for the source's credential, and get one JSON line back on stdin.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import sys
 import threading
@@ -27,13 +29,14 @@ from det.runtime.config import load_pipeline_config, resolve_path
 from det.runtime.config.pipeline import PipelineConfig
 from det.runtime.explain import clean
 from det.runtime.pipelines import resolve_pipeline_ref
-from det.runtime.registry import get_source
+from det.runtime.registry import get_source, register_source
 from det.runtime.settings import DetSettings
 from det.scaffold.onboard import run_onboard
+from det.scout._look import preview, probe
 from det.scout.explain import dbt_log_size, explain
 from det.scout.plan import config_digest, url_host
 from det.scout.secret_names import hide_value
-from det.sources.base import merge_source_config
+from det.sources.base import Interval, merge_source_config
 from det.sources.http_json import source_credential_names
 from det.sources.rest import RestApiSource, rest_request
 from det.validation.jsonschema_validator import load_json_schema
@@ -41,14 +44,20 @@ from det.validation.jsonschema_validator import load_json_schema
 logger = get_logger(__name__)
 
 
-def _listen(answers: SimpleQueue[bytes]) -> None:
+def _listen(answers: SimpleQueue[bytes], folder: str | None) -> None:
     """Read the credential, then end this run when stdin closes: the server has died.
+
+    *folder* was made for this run, and may hold a page.
 
     Runs from the start, because loading a plugin can hang.
     """
     if line := sys.stdin.buffer.readline():
         answers.put(line)
         sys.stdin.buffer.read(1)
+    for _ in range(20 if folder else 0):  # again if a file was added meanwhile
+        shutil.rmtree(str(folder), ignore_errors=True)
+        if not os.path.exists(str(folder)):
+            break
     os.killpg(os.getpgrp(), signal.SIGKILL)
 
 
@@ -60,6 +69,19 @@ def _plain_rest(source: object) -> bool:
     own = kind.__mro__[: kind.__mro__.index(RestApiSource)]
     names = {name for cls in own for name in vars(cls) if not name.startswith("__")}
     return names <= {"name", "defaults"} and not any("__init__" in vars(cls) for cls in own)
+
+
+def _use_settings_only(config: PipelineConfig, pipeline: str) -> None:
+    """Stand in for the source's plugin, so that its file is never loaded.
+
+    The server has checked that the file only holds a name, but it could change after that.
+    """
+    if config.source.type != pipeline:
+        raise DetConfigError(
+            f"The pipeline's source type must be {pipeline}, its own name.",
+            code="scout_source_type",
+        )
+    register_source(pipeline, type("SettingsOnly", (RestApiSource,), {"name": pipeline}))
 
 
 def _plan(config: PipelineConfig, root: Path) -> tuple[PipelineConfig, dict[str, Any]]:
@@ -83,6 +105,13 @@ def _plan(config: PipelineConfig, root: Path) -> tuple[PipelineConfig, dict[str,
     return config.model_copy(update={"source": pinned}), plan
 
 
+def _with_options(config: PipelineConfig, options: Mapping[str, Any]) -> PipelineConfig:
+    """*config* with other source options, for this job only."""
+    source = config.source
+    changed = source.model_copy(update={"overrides": {**source.overrides, **options}})
+    return config.model_copy(update={"source": changed})
+
+
 def _refuse_changes(now: Mapping[str, Any], before: Mapping[str, Any]) -> None:
     if any(now[key] != before[key] for key in now):
         raise _changed()
@@ -90,7 +119,7 @@ def _refuse_changes(now: Mapping[str, Any], before: Mapping[str, Any]) -> None:
 
 def _changed() -> DetConfigError:
     return DetConfigError(
-        "The source's setup changed since the plan was made. Ask for the pull again.",
+        "The source's setup changed since the plan was made. Try again.",
         code="scout_plan_changed",
     )
 
@@ -160,21 +189,23 @@ def main() -> None:
 
     root, job = Path.cwd(), json.loads(sys.argv[1])
     log_start = dbt_log_size(root)
-    if not job["plan_only"]:
+    if job["task"] == "pull":
         (root / "dbt/target/run_results.json").unlink(missing_ok=True)  # an earlier run's
     answers: SimpleQueue[bytes] = SimpleQueue()
-    threading.Thread(target=_listen, args=(answers,), daemon=True).start()
+    threading.Thread(target=_listen, args=(answers, job.get("tmp")), daemon=True).start()
     try:
         for name in job.get("secrets", ()):
             hide_value(os.environ[name])
         digest = config_digest(root, job["pipeline"])
         pipeline = resolve_pipeline_ref(job["pipeline"], project_root=root).path
-        config = load_pipeline_config(pipeline)
+        config = _with_options(load_pipeline_config(pipeline), job.get("options") or {})
         _refuse_other_targets(config, root)
+        if job.get("settings_only"):
+            _use_settings_only(config, job["pipeline"])
         config, plan = _plan(config, root)
         # Taken again: what was just loaded must be what the digest describes.
         _refuse_changes({"digest": config_digest(root, job["pipeline"])}, {"digest": digest})
-        if job["plan_only"]:
+        if job["task"] == "plan":
             send(plan=plan | {"config_digest": digest})
             return
         # A plugin's options can also come from places the digest doesn't cover.
@@ -185,6 +216,11 @@ def main() -> None:
         for value in credential.values():
             hide_value(value)
         os.environ.update(credential)
+        if job["task"] in ("probe", "preview"):
+            interval = Interval(start=job["interval_start"], end=job["interval_end"])
+            probing = job["task"] == "probe"
+            send(result=probe(config, interval) if probing else preview(config, root, interval))
+            return
 
         def on_step(number: int, total: int, name: str, detail: str) -> None:
             if name == "load":  # dbt needs no keys, and its SQL could read them

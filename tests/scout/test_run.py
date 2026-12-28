@@ -522,7 +522,7 @@ DAY = {"interval_start": "2026-01-01", "interval_end": "2026-01-02"}
 def _start_worker(session: Session) -> subprocess.Popen[bytes]:
     job = {
         "pipeline": "acme.widgets",
-        "plan_only": False,
+        "task": "pull",
         "config_digest": config_digest(session.workspace.root, "acme.widgets"),
         "pii": "none",
         "secrets": [],

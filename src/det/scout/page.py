@@ -171,12 +171,12 @@ async def ask_in_browser(question: str, *, yes: str, wait_seconds: float = WAIT_
         return answer
     if not opened:
         raise DetError(
-            "Scout couldn't open a page in your browser to ask you. Nothing was pulled.",
+            "Scout couldn't open a page in your browser to ask you, so nothing was done.",
             code="scout_confirm_unsupported",
         )
     raise DetError(
-        "Nobody answered on the page Scout opened in the browser, so nothing was pulled. "
-        "Ask for the pull again to get a new page.",
+        "Nobody answered on the page Scout opened in the browser, so nothing was done. "
+        "Try again to get a new page.",
         code="scout_confirm_timeout",
     )
 

@@ -97,7 +97,8 @@ A pipeline names its own credential and its own host, and the AI can edit both. 
 confirmation shows both, and the approval covers them plus a digest of the pipeline, plugin
 code and dbt SQL in the workspace. Any edit after the answer and before dbt starts stops the run
 (`scout_plan_changed`), and a run gets only the credential that was shown.
-Keys are removed again before dbt runs.
+Keys are removed again before dbt runs. Logins in `~/.netrc`, which Python would send by itself,
+are never used.
 
 The host is known only for a `RestApiSource` that just sets options. DET sends its key to
 that host only, also when the API returns a next-page link to another one. For other plugins
@@ -159,8 +160,8 @@ Every tool returns plain-language `message` and `next_step` plus structured data
 | `scout_templates(query)` | — | — | template catalog |
 | `scout_connect_secret(name)` | Keychain / file | The page itself | `runtime/secrets.py` |
 | `scout_secret_status(name)` | — | — | `secret_status` |
-| `scout_probe(path, params)` | — | — | `api_probe_dry_run` |
-| `scout_preview()` | — | — | `onboard_dry_run` |
+| `scout_probe(source, path?, query?)` | — | Once per key and website | the request of `api_probe_dry_run` |
+| `scout_preview(source, first_day?, last_day?)` | — | Once per key and website | the page and schema draft of `onboard_dry_run` |
 | `scout_set(source, settings, reason, decided_by)` | Scout's own config + journal | — (undoable) | scaffolders |
 | `scout_pull(window)` | Sandbox | Elicitation | onboard chain |
 | `scout_status(source?)` | — | — | saved settings, journal, `secret_status` |
@@ -174,10 +175,26 @@ Every tool returns plain-language `message` and `next_step` plus structured data
 `scout_set` takes plain names and saves them under DET's own: `website` (`base_url`), `path`,
 `path_values` (`path_params`), `query` (`params`), `headers`, `key_name` (`auth_env`),
 `records_at` (`record_path`), `paging` (`paginator`), `max_pages`, `date_filter`
-(`interval_params`). `paging` takes the details its kind needs, such as the parameter names,
+(`interval_params`), `field_names` (`bronze.naming.style`).
+`field_names: original` also stops DET from splitting nested groups into columns, because it
+can't do that for a name such as `+1` or `ownerLogin`. `paging` takes the details its kind needs, such as the parameter names,
 and is refused if a pull couldn't use it. A parameter or header that looks like it holds a key
 is refused too: this goes by its name, so it can't catch every key. An error about
 `key_name` never repeats the value, which could be a real key.
+
+`scout_probe` sends one request and follows no redirect. It returns field names, types and shapes
+(`aaaa@aaaaaaa.aaa`), never values, and suggests `records_at` and `paging`. What one answer can't
+show, such as the name of the page parameter, it says to look up instead of guessing. An error
+answer is shown the same way, so the AI sees which fields it has but not its text.
+`scout_preview` fetches the first page with the saved settings, and lists the fields a pull would
+save, which may be personal, and the tables. Neither saves anything, and both run in the separate
+process, but never load the source's plugin: they read its text, refuse one with code of its own, and use
+its settings only. They give up after 90 seconds.
+
+The AI picks the website, so a mistake could give the key to a stranger. Both tools therefore ask
+the person before a key first goes to a website (`may_send_key`), in the same form or browser page
+as a pull. The yes is kept in memory for that key and website, so Scout asks again after a
+restart. A pull always asks its own question.
 
 `scout_status` doesn't use `onboarding_status`, which loads the source's plugin. The AI can edit
 that code, so it only runs in the separate process that plans or pulls. The status shows the
