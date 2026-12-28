@@ -23,6 +23,7 @@ _DSN = (
 ).strip()
 
 pytestmark = [
+    pytest.mark.postgres,
     pytest.mark.skipif(not _DSN, reason="DET_APPROVAL_PG_DSN / DET_LOCK_PG_DSN not set"),
 ]
 

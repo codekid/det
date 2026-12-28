@@ -289,7 +289,14 @@ class _IcebergHarness:
         return out
 
 
-@pytest.fixture(params=["filesystem", "duckdb", "postgres", "iceberg"])
+@pytest.fixture(
+    params=[
+        "filesystem",
+        "duckdb",
+        pytest.param("postgres", marks=pytest.mark.postgres),
+        "iceberg",
+    ]
+)
 def harness(request: pytest.FixtureRequest, tmp_path: Path):
     name = request.param
     if name == "filesystem":

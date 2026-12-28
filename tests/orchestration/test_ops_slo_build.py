@@ -52,6 +52,10 @@ def _write_json_receipt(
     path.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
 
 
+# Both build in the repo's own dbt/target folder.
+pytestmark = pytest.mark.xdist_group("repo_dbt")
+
+
 def _seed_ok_receipts(lake, *, now: datetime) -> None:
     """Recent ok extract+load for seeded noaa.storm_events SLOs."""
     _write_json_receipt(
