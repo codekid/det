@@ -84,7 +84,8 @@ def is_private(address: str) -> bool:
 
 def is_private_number(host: str) -> bool:
     """Whether a ``url_host`` is a private address written as a number, not a name."""
-    name = urlsplit(host_url(host)).hostname or ""
+    # A dot at the end changes nothing in a name, and some systems accept it after a number.
+    name = (urlsplit(host_url(host)).hostname or "").rstrip(".")
     try:
         return is_private(name)
     except ValueError:

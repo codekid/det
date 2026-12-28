@@ -438,7 +438,8 @@ def test_a_slow_lookup_does_not_hold_up_the_question(monkeypatch: pytest.MonkeyP
 @pytest.mark.parametrize(
     "website",
     ["https://10.0.0.8", "https://[::1]:8443", "https://127.1", "https://2130706433"]
-    + ["https://0x7f.1", "https://100.64.0.1", "https://[::ffff:10.0.0.1]"],
+    + ["https://0x7f.1", "https://100.64.0.1", "https://[::ffff:10.0.0.1]"]
+    + ["https://127.0.0.1.", "https://127.1.", "https://2130706433.", "https://0x7f.1."],
 )
 def test_a_private_number_is_refused_before_asking(scout: Scout, website: str) -> None:
     scout.set(website=website, key_name=None)

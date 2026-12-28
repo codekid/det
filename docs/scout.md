@@ -203,8 +203,8 @@ names aren't refused, because people may want to explore their own company's API
 addresses written as numbers are refused before asking.
 
 A yes covers one website, so a preview or a pull follows a redirect or a next-page link only on the
-same one (or from `http` to `https` there), with or without a key. Otherwise it stops
-(`http_other_host`).
+same one (or from `http` to `https` there), with or without a key. Otherwise a pull stops
+with `http_other_host`, and a preview says that the data has moved, as `scout_inspect` does.
 
 "No, cancel" is the first answer in every question, in case an app picks the first one by itself.
 
