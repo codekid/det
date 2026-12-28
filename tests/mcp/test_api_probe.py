@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 import requests
 
-from det.mcp.api_probe import _mask_body, _probe_url, api_probe_dry_run
+from det.mcp.api_probe import _mask_body, api_probe_dry_run, probe_url
 from det.runtime.registry import clear_registries
 from det.scaffold.init_source import init_source, rest_overrides
 
@@ -123,7 +123,7 @@ def test_probe_hides_non_json(sent: dict[str, Any], monkeypatch: pytest.MonkeyPa
 )
 def test_probe_path_cannot_leave_base_host(path: str) -> None:
     with pytest.raises(ValueError):
-        _probe_url("https://api.example.com", path)
+        probe_url("https://api.example.com", path)
 
 
 def test_probe_rest_pipeline_defaults_path_and_suggests_overrides(
@@ -157,5 +157,5 @@ def test_probe_rest_pipeline_defaults_path_and_suggests_overrides(
 
 def test_probe_path_keeps_base_prefix() -> None:
     assert (
-        _probe_url("https://api.example.com/v2/", "/orders") == "https://api.example.com/v2/orders"
+        probe_url("https://api.example.com/v2/", "/orders") == "https://api.example.com/v2/orders"
     )

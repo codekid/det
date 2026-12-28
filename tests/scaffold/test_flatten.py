@@ -42,6 +42,16 @@ def test_path_parts_to_column():
     )
 
 
+def test_depth_zero_keeps_objects_whole():
+    votes = {"type": "object", "properties": {"+1": {"type": "integer"}}}
+    schema = {"properties": {"id": {"type": "integer"}, "votes": votes}}
+    with pytest.raises(ValueError, match="snake_case"):
+        plan_flatten(schema, FlattenConfig())
+    assert plan_flatten(schema, FlattenConfig(depth=0)) == []
+    with pytest.raises(ValueError, match=">= 0"):
+        FlattenConfig(depth=-1)
+
+
 def test_plan_flatten_unlimited_and_depth_one():
     schema = _nested_schema()
     unlimited = plan_flatten(schema, FlattenConfig())

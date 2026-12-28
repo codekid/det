@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import urllib.parse
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +41,7 @@ _PLAIN_HEADERS = ("content-length", "retry-after")
 _RATE_PREFIXES = ("x-ratelimit-", "ratelimit-")
 
 
-def _probe_url(base_url: str, path: str) -> str:
+def probe_url(base_url: str, path: str) -> str:
     """``base_url`` + relative *path*; the result must stay on base_url's origin."""
     if not path.startswith("/") or any(c.isspace() or c == "\\" for c in path):
         raise ValueError("path must be relative to base_url and start with '/' (e.g. /v1/orders)")
@@ -49,6 +50,40 @@ def _probe_url(base_url: str, path: str) -> str:
     if (got.scheme, got.hostname, got.port) != (want.scheme, want.hostname, want.port):
         raise ValueError("path must stay on the pipeline's base_url host")
     return url
+
+
+def get_once(
+    url: str,
+    *,
+    params: Mapping[str, Any] | None,
+    headers: Mapping[str, str],
+    token: str | None,
+    max_bytes: int = MAX_PROBE_BYTES,
+) -> tuple[int, dict[str, str], bytes]:
+    """One GET that follows no redirect: status, lower-cased headers, and the body.
+
+    The body is one byte over *max_bytes* if there was more.
+    """
+    check_url(url)
+    headers = dict(headers)
+    if token:
+        if urllib.parse.urlsplit(url).scheme != "https":
+            raise HttpError(
+                "refusing to send a credential over plain http; use an https base_url",
+                code="http_insecure",
+            )
+        # shortcut: Bearer only (every in-tree plugin); add a plugin knob for api-key headers.
+        headers["Authorization"] = f"Bearer {token}"
+    with requests.get(
+        url,
+        params=params,
+        headers=headers,
+        timeout=_TIMEOUT,
+        allow_redirects=False,
+        stream=True,
+    ) as resp:
+        raw = resp.raw.read(max_bytes + 1, decode_content=True)
+        return resp.status_code, {k.lower(): v for k, v in resp.headers.items()}, raw
 
 
 def _scrub(value: Any, token: str | None) -> Any:
@@ -124,7 +159,7 @@ def api_probe_dry_run(
             params = {**{k: str(v) for k, v in configured.items()}, **(params or {})}
     elif path is None:
         raise ValueError("path is required unless the pipeline uses RestApiSource")
-    url = _probe_url(str(base_url), path)
+    url = probe_url(str(base_url), path)
     check_url(url)
 
     names = source_credential_names(effective, source_name=config.source.type)
@@ -146,27 +181,8 @@ def api_probe_dry_run(
         }
     except SecretError as exc:
         return {**out, "error": "secret_lookup_failed", "detail": sanitize_detail(exc)}
-    if token and urllib.parse.urlsplit(url).scheme != "https":
-        raise HttpError(
-            "refusing to send a credential over plain http; use an https base_url",
-            code="http_insecure",
-        )
-
-    if token:
-        # shortcut: Bearer only (every in-tree plugin); add a plugin knob for api-key headers.
-        headers["Authorization"] = f"Bearer {token}"
     try:
-        with requests.get(
-            url,
-            params=params,
-            headers=headers,
-            timeout=_TIMEOUT,
-            allow_redirects=False,
-            stream=True,
-        ) as resp:
-            raw = resp.raw.read(MAX_PROBE_BYTES + 1, decode_content=True)
-            status = resp.status_code
-            resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+        status, resp_headers, raw = get_once(url, params=params, headers=headers, token=token)
     except requests.RequestException as exc:
         return {
             **out,
@@ -237,7 +253,7 @@ def api_probe_dry_run(
         }
     )
     if isinstance(source, RestApiSource) and 200 <= status < 300 and not truncated:
-        suggested = suggest_rest_config(body, resp_headers, params=params)
+        suggested = _scrub(suggest_rest_config(body, resp_headers, params=params), token)
         suggested["differs_from_config"] = [
             k for k in ("record_path", "paginator") if (effective.get(k) or None) != suggested[k]
         ]

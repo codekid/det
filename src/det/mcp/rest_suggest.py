@@ -20,6 +20,7 @@ _NEXT_URL_PATHS = (
     "meta.next",
     "_links.next.href",
 )
+_NEXT_URL_NAMES = {"next", "nexturl", "nextpage", "nextpageurl", "nextlink"}
 _CURSOR_PATHS = (
     "next_cursor",
     "cursor",
@@ -50,6 +51,19 @@ def _record_lists(node: Any, parts: tuple[str, ...] = ()) -> Iterator[tuple[tupl
             yield here, len(value)
         else:
             yield from _record_lists(value, here)
+
+
+def _next_url(node: Any, parts: tuple[str, ...] = ()) -> str | None:
+    """Where a web address with a name like ``next`` is, for APIs that put it elsewhere."""
+    if len(parts) >= _MAX_DEPTH or not isinstance(node, Mapping):
+        return None
+    for key, value in node.items():
+        name = str(key).lower().replace("_", "").replace("-", "")
+        if name in _NEXT_URL_NAMES and str(value).startswith(("https://", "http://")):
+            return ".".join((*parts, str(key)))
+        if found := _next_url(value, (*parts, str(key))):
+            return found
+    return None
 
 
 def _has_next_link(link_header: str | None) -> bool:
@@ -83,7 +97,8 @@ def suggest_rest_config(
         paginator = "header_link"
     elif isinstance(body, Mapping):
         next_url = next(
-            (p for p in _NEXT_URL_PATHS if isinstance(_get(body, p), str) and _get(body, p)), None
+            (p for p in _NEXT_URL_PATHS if isinstance(_get(body, p), str) and _get(body, p)),
+            _next_url(body),
         )
         cursor = next((p for p in _CURSOR_PATHS if _get(body, p) not in (None, "")), None)
         page_total = next((p for p in _PAGE_TOTAL_PATHS if _get(body, p) is not None), None)

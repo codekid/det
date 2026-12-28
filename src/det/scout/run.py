@@ -1,4 +1,6 @@
-"""Run a session's pull in its own process, with only the environment Scout chooses.
+"""Run a session's pull, or a first look at its API, in a process of its own.
+
+The process gets only the environment Scout chooses.
 
 DET and dbt read several settings straight from the process environment (databases, the
 Iceberg catalog, locks), so a run inside the server could reach whatever the user's
@@ -14,11 +16,12 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import anyio
 import anyio.to_thread
@@ -55,6 +58,8 @@ _PASSED_ON = (
     "no_proxy",
 )
 _MAX_EVENT_BYTES = 1_000_000
+# Less than an AI app waits for a tool. DET alone would keep trying a website that is down.
+_LOOK_SECONDS = 90
 
 # on_step(number, total, name, detail) after each step succeeds.
 OnStep = Callable[[int, int, str, str], Awaitable[None]]
@@ -120,8 +125,11 @@ async def plan_pull(
     interval_end: str,
     pii: PiiMode = "none",
     secrets: Sequence[str] = (),
+    options: Mapping[str, Any] | None = None,
 ) -> PullPlan:
     """Work out what a pull would do, for a person to confirm. Scout writes nothing here.
+
+    *options* replace saved source options, for a ``look`` that is given the same ones.
 
     In a process of its own too, because it loads the source's plugin. That process gets no
     secrets.
@@ -134,7 +142,7 @@ async def plan_pull(
             "The dates must be valid, and the end must be after the start.", code="scout_dates"
         ) from exc
     env = await anyio.to_thread.run_sync(run_env, session)
-    job = {"pipeline": session.source_id, "plan_only": True}
+    job = {"pipeline": session.source_id, "task": "plan", "options": options}
     found: dict[str, Any] | None = None
     async with _worker(
         session, job, env | {"PYTHONDONTWRITEBYTECODE": "1"}, subprocess.DEVNULL
@@ -174,7 +182,7 @@ async def run_pull(
     env = await anyio.to_thread.run_sync(run_env, session, plan.secrets)
     job = {
         "pipeline": session.source_id,
-        "plan_only": False,
+        "task": "pull",
         "interval_start": plan.interval_start,
         "interval_end": plan.interval_end,
         "pii": plan.pii,
@@ -188,11 +196,7 @@ async def run_pull(
         async with _worker(session, job, env, log, pass_fds=(lock,)) as process:
             async for event in _events(process):
                 if "credential" in event:
-                    # Only the confirmed one, even if another it asks for is saved.
-                    names = [name for name in event["credential"] if name == plan.credential]
-                    found = await anyio.to_thread.run_sync(_credential, session, names, env)
-                    assert process.stdin is not None  # noqa: S101 - open_process pipes it
-                    await process.stdin.send(json.dumps(found).encode() + b"\n")
+                    await _give_credential(session, plan, process, event["credential"], env)
                 if "step" in event and on_step is not None:
                     try:
                         await on_step(*event["step"])
@@ -201,6 +205,59 @@ async def run_pull(
                 if "result" in event:
                     return event["result"]
     raise _died()
+
+
+async def look(
+    session: Session,
+    plan: PullPlan,
+    task: Literal["probe", "preview"],
+    *,
+    options: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Ask the source's API once and describe the answer (``_look``). Saves nothing.
+
+    *plan* must be made with the same *options*. The caller has asked whether the key in it
+    may go to its website.
+    """
+    env = await anyio.to_thread.run_sync(run_env, session)
+    job = {
+        "pipeline": session.source_id,
+        "task": task,
+        "options": options,
+        "interval_start": plan.interval_start,
+        "interval_end": plan.interval_end,
+        "config_digest": plan.config_digest,
+        "host": plan.host,
+        "max_pages": plan.max_pages,
+    }
+    refuse_links(session)
+    # A preview puts the page in a temporary file. Deleted here, because the process may be
+    # stopped before it can.
+    with tempfile.TemporaryDirectory(prefix="det-scout-") as tmp:
+        env |= {"PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": tmp}
+        with anyio.move_on_after(_LOOK_SECONDS) as limit:
+            async with _worker(session, job, env, subprocess.DEVNULL) as process:
+                async for event in _events(process):
+                    if "credential" in event:
+                        await _give_credential(session, plan, process, event["credential"], env)
+                    if "result" in event:
+                        return event["result"]
+    if limit.cancelled_caught:
+        raise ScoutRunError(
+            f"{plan.host} didn't answer within {_LOOK_SECONDS} seconds. Try again later.",
+            code="scout_no_answer",
+        )
+    raise _died()
+
+
+async def _give_credential(
+    session: Session, plan: PullPlan, process: Process, asked: list[str], env: Mapping[str, str]
+) -> None:
+    # Only the confirmed one, even if another it asks for is saved.
+    names = [name for name in asked if name == plan.credential]
+    found = await anyio.to_thread.run_sync(_credential, session, names, env)
+    assert process.stdin is not None  # noqa: S101 - open_process pipes it
+    await process.stdin.send(json.dumps(found).encode() + b"\n")
 
 
 def _died() -> ScoutRunError:

@@ -182,7 +182,7 @@ def safe_text(value: str) -> str:
 
 def clean(value: Any) -> Any:
     if isinstance(value, dict):
-        return {_name(k): clean(v) for k, v in value.items()}
+        return {safe_name(k): clean(v) for k, v in value.items()}
     if isinstance(value, list | tuple | set):
         return [clean(v) for v in value]
     if value is None or isinstance(value, bool | int | float):
@@ -190,7 +190,7 @@ def clean(value: Any) -> Any:
     return _HIDDEN if suspect(str(value)) else safe_text(str(value))
 
 
-def _name(key: Any, declared: Collection[str] = ()) -> str:
+def safe_name(key: Any, declared: Collection[str] = ()) -> str:
     """A field name. Some APIs use values such as email addresses as keys."""
     text = str(key)
     if text in declared:
@@ -201,7 +201,7 @@ def _name(key: Any, declared: Collection[str] = ()) -> str:
 
 
 def _field(path: Any, declared: Collection[str] = ()) -> str:
-    names = (str(p) if isinstance(p, int) else _name(p, declared) for p in path)
+    names = (str(p) if isinstance(p, int) else safe_name(p, declared) for p in path)
     return ".".join(names) or "the record"
 
 
@@ -382,10 +382,10 @@ def _schema_problem(
             "got": _got(exc.value, exc.path, schema),
         }
     if isinstance(exc, NamingCollisionError):
-        column = _name(exc.details.get("column"), declared)
+        column = safe_name(exc.details.get("column"), declared)
         return f"more than one field becomes the column {column}", {
             "field": column,
-            "key": _name(exc.details.get("key")),
+            "key": safe_name(exc.details.get("key")),
         }
     if not isinstance(exc, ValidationError):
         return None
@@ -399,7 +399,7 @@ def _schema_problem(
         details["undeclared_count"] = len(names)
         # This many usually means the source uses data, such as user names, as keys.
         if len(names) <= _MAX_NAMES:
-            details["undeclared"] = sorted({_name(k) for k in names})
+            details["undeclared"] = sorted({safe_name(k) for k in names})
         return f"{field} has fields the schema does not declare", details
     if rule == "required" and isinstance(value, dict) and isinstance(expected, list):
         details["missing"] = [k for k in expected if k not in value]

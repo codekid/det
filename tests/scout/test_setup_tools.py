@@ -126,6 +126,8 @@ def test_every_setting_is_saved_and_taken_back_exactly(started: Scout) -> None:
         {"paging": {"how": "header_link"}, "max_pages": 3},
         {"date_filter": {"start": "since"}},
         {"date_filter": None, "query": None},
+        {"field_names": "original"},
+        {"field_names": "tidy", "max_pages": 4},
     ):
         found = started.set(**settings)
         for name, value in settings.items():
