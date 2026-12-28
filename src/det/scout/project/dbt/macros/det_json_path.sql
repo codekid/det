@@ -25,7 +25,7 @@ nullif(trim({{ det_json_path_text(col, path) }}), '')
 {% if target.name == 'bigquery' %}
 safe_cast(nullif(trim({{ det_json_path_text(col, path) }}), '') as int64)
 {% else %}
-try_cast(nullif(trim({{ det_json_path_text(col, path) }}), '') as integer)
+try_cast(nullif(trim({{ det_json_path_text(col, path) }}), '') as bigint)
 {% endif %}
 {%- endmacro %}
 

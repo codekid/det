@@ -76,6 +76,12 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ### Fixed
 
+- dbt on DuckDB: whole numbers above 2,147,483,647 became empty in stg and silver, without an
+  error. `det_as_integer` and `det_json_path_integer` now cast to `bigint`; BigQuery already used
+  64 bits. If you keep your own copy of the macros, update `det_bronze_cast.sql` and
+  `det_json_path.sql`. Then rebuild to get missing values back from bronze. An incremental silver
+  table keeps its old column until `det dbt -p <pipeline> --full-refresh`, and its build fails on a
+  larger number until then (#205).
 - `det scaffold-dbt` / `det onboard`: a blank value in a required text field no longer fails the
   dbt build. Staging makes a blank null, so silver gets an automatic `not_null` test only where
   the schema rules a blank out (an `enum`, or `pattern: '\S'`). Keys and `dbt.silver.not_null` are

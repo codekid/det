@@ -30,7 +30,7 @@ nullif(trim({{ det_json_scalar_text(col) }}), '')
 {% if target.name == 'bigquery' %}
 safe_cast(nullif(trim({{ det_json_scalar_text(col) }}), '') as int64)
 {% else %}
-try_cast(nullif(trim({{ det_json_scalar_text(col) }}), '') as integer)
+try_cast(nullif(trim({{ det_json_scalar_text(col) }}), '') as bigint)
 {% endif %}
 {%- endmacro %}
 
