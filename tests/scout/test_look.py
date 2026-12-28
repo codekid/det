@@ -6,6 +6,7 @@ import json
 import shutil
 import ssl
 import subprocess
+import sys
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -23,6 +24,7 @@ from mcp import Client
 from mcp.types import ElicitResult
 
 from det.scout import confirm, look, run
+from det.scout.plan import LOOK_FOLDER
 from det.scout.server import create_server
 from det.scout.session import Session
 from det.scout.workspace import resolve_workspace
@@ -497,7 +499,7 @@ def test_names_that_no_setting_fixes(scout: Scout, api: Api, record: dict[str, i
 
 
 def test_places_that_look_like_data_are_not_suggested(scout: Scout, api: Api) -> None:
-    for name in ("jane@example.com", KEY):
+    for name in ("jane@example", KEY):
         api.body = {name: {"next": "https://x/2", "total": 90}, "items": WIDGETS}
         found = scout.ok("scout_probe")
         assert found["suggested_settings"] == {"records_at": "items"}
@@ -604,13 +606,84 @@ def test_a_source_that_is_not_set_up_is_not_asked(scout: Scout, api: Api) -> Non
     assert not api.asked and not scout.questions
 
 
-def test_a_source_with_its_own_code_is_refused(scout: Scout, api: Api) -> None:
+@pytest.mark.parametrize(
+    "code",
+    [
+        "    def extract_to_raw(self, **_):\n        return []\n",
+        "    seen = open('ran', 'w')\n",
+        "open('ran', 'w')\n",
+        "import det.ran\n",
+        "@print\nclass Other(RestApiSource):\n    pass\n",
+        "    name = open('ran', 'w').name\n",
+    ],
+)
+def test_a_source_with_its_own_code_is_refused_without_running_it(
+    scout: Scout, api: Api, code: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def planned(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("the code would have run")
+
+    monkeypatch.setattr(look, "plan_pull", planned)
     plugin = scout.root / "sources/acme/widgets.py"
-    plugin.write_text(
-        plugin.read_text() + "\n    def extract_to_raw(self, **_):\n        return []\n"
-    )
-    assert "can contact any website" in scout.error("scout_probe")
+    plugin.write_text(plugin.read_text() + "\n" + code)
+    for tool in ("scout_probe", "scout_preview"):
+        assert "can contact any website" in scout.error(tool)
     assert not api.asked and not scout.questions
+
+
+@pytest.mark.parametrize("public", [True, False])
+def test_a_login_saved_for_other_programs_is_not_sent(
+    scout: Scout, api: Api, tmp_path: Path, public: bool
+) -> None:
+    """requests reads ~/.netrc by itself, and "default" is for every website."""
+    netrc = tmp_path / ".netrc"
+    netrc.write_text("default login someone password hunter2\n")
+    netrc.chmod(0o600)
+    if public:
+        scout.set(key_name=None)
+    scout.ok("scout_probe")
+    scout.ok("scout_preview")
+    assert api.keys == [None if public else f"Bearer {KEY}"] * 2
+
+
+def test_a_place_with_a_dot_in_a_name_is_not_suggested(scout: Scout, api: Api) -> None:
+    api.body = {"items": WIDGETS, "page.info": {"next": "https://x/2"}, "next_cursor": "abc123"}
+    assert "'next_at': 'next_cursor'" in scout.ok("scout_probe")["next_step"]
+
+
+def test_code_that_never_finishes_loading_is_given_up_on(
+    scout: Scout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugin = scout.root / "sources/acme/widgets.py"
+    plugin.write_text(plugin.read_text() + "\nimport time\n\ntime.sleep(60)\n")
+    monkeypatch.setattr(run, "_PLAN_SECONDS", 3)
+
+    async def plan() -> None:
+        session = Session(resolve_workspace(), SOURCE)
+        await run.plan_pull(session, interval_start="2026-01-01", interval_end="2026-01-02")
+
+    with pytest.raises(run.ScoutRunError, match="didn't load within 3 seconds"):
+        anyio.run(plan)
+
+
+def test_the_page_is_deleted_if_the_server_dies(scout: Scout, tmp_path: Path) -> None:
+    session = Session(resolve_workspace(), SOURCE)
+    page = tmp_path / f"{LOOK_FOLDER}x"
+    page.mkdir()
+    (page / "page.json").write_text("[]")
+    job = {"pipeline": SOURCE, "task": "preview", "config_digest": "", "host": "", "max_pages": 1}
+    process = subprocess.Popen(
+        [sys.executable, "-P", "-m", "det.scout._worker", json.dumps(job)],
+        cwd=scout.root,
+        env=run.run_env(session) | {"TMPDIR": str(page)},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    assert process.stdin is not None
+    process.stdin.close()  # as when the server is killed
+    process.wait(timeout=30)
+    assert not page.exists() and tmp_path.exists()
 
 
 def test_a_setup_changed_while_asking_gets_no_key(

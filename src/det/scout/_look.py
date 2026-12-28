@@ -132,6 +132,8 @@ def _empty_list(node: Any, at: str = "", depth: int = 3) -> str | None:
     if not isinstance(node, dict) or not depth:
         return None
     for key, value in node.items():
+        if "." in key:  # a dotted path can't lead there
+            continue
         here = f"{at}.{key}" if at else str(key)
         if value == [] and key.lower() in _LIST_NAMES:
             return here

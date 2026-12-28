@@ -50,6 +50,9 @@ def test_depth_zero_keeps_objects_whole():
     assert plan_flatten(schema, FlattenConfig(depth=0)) == []
     with pytest.raises(ValueError, match=">= 0"):
         FlattenConfig(depth=-1)
+    # A relation's staging model would silently leave the object out.
+    with pytest.raises(ValueError, match=">= 1"):
+        DbtStgConfig.model_validate({"relations": {"items": {"flatten": {"depth": 0}}}})
 
 
 def test_plan_flatten_unlimited_and_depth_one():

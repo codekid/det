@@ -6,6 +6,7 @@ the separate process that plans or pulls (``run.py``).
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import shlex
@@ -42,6 +43,10 @@ from det.scout.workspace import Workspace
 from det.scout.yaml_edit import YamlDoc, join_key
 
 _RECENT = 10
+_PLUGIN_IMPORTS = {
+    "from __future__ import annotations",
+    "from det.sources.rest import RestApiSource",
+}
 _NAME = re.compile(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*")
 
 
@@ -153,6 +158,41 @@ def find_setup(
     steps, next_step = _steps(session, from_config({**overrides, **options}))
     ready = all(step["done"] for step in steps)
     return session, from_config(overrides), options, None if ready else next_step
+
+
+def only_settings(session: Session) -> bool:
+    """Whether the source's plugin is what Scout wrote: a name, and no code of its own.
+
+    Told from the text, so nothing in it runs.
+    """
+    try:
+        body = ast.parse(_plugin_path(session).read_bytes()).body
+    except (OSError, SyntaxError, ValueError):
+        return False
+    imports = [ast.unparse(node) for node in body if isinstance(node, ast.ImportFrom)]
+    rest = [n for n in body if not isinstance(n, ast.ImportFrom) and not _is_text(n)]
+    if not set(imports) <= _PLUGIN_IMPORTS or len(rest) != 1:
+        return False
+    plugin = rest[0]
+    return (
+        isinstance(plugin, ast.ClassDef)
+        and not plugin.decorator_list
+        and not plugin.keywords
+        and [ast.unparse(base) for base in plugin.bases] == ["RestApiSource"]
+        and all(_is_text(n) or _is_name(n) for n in plugin.body)
+    )
+
+
+def _is_text(node: ast.stmt) -> bool:
+    return isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+
+
+def _is_name(node: ast.stmt) -> bool:
+    return (
+        isinstance(node, ast.Assign)
+        and [ast.unparse(target) for target in node.targets] == ["name"]
+        and isinstance(node.value, ast.Constant)
+    )
 
 
 def _options(doc: YamlDoc) -> dict[str, Any]:

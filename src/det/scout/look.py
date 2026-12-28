@@ -20,7 +20,7 @@ from det.scout.plan import PullPlan
 from det.scout.run import ScoutRunError, look, plan_pull
 from det.scout.session import Session
 from det.scout.settings import Settings, plain_paging, to_config
-from det.scout.tools import find_setup
+from det.scout.tools import find_setup, only_settings
 from det.scout.workspace import Workspace
 
 # What Scout can't tell from an answer, and scout_set needs.
@@ -145,6 +145,9 @@ async def _ask_api(
     )
     if left:
         return {"message": f"{source} isn't set up yet, so nothing was asked.", "next_step": left}
+    # Before planning, which runs the code.
+    if not await anyio.to_thread.run_sync(only_settings, session):
+        raise _own_code()
     plan = await _plan(session, options, first, last)
     allowed = await may_send_key(session, ctx, plan)
     if isinstance(allowed, InputRequiredResult):
@@ -175,12 +178,16 @@ async def _plan(session: Session, options: Mapping[str, Any], first: date, last:
         options=options,
     )
     if plan.host is None:
-        raise ScoutRunError(
-            "This source has its own code, which can contact any website, so Scout can't try it "
-            "safely without a pull.",
-            code="scout_look_custom_code",
-        )
+        raise _own_code()
     return plan
+
+
+def _own_code() -> ScoutRunError:
+    return ScoutRunError(
+        "This source has its own code, which can contact any website, so Scout can't try it "
+        "safely without a pull.",
+        code="scout_look_custom_code",
+    )
 
 
 def _days(first: str | None, last: str | None) -> tuple[date, date]:

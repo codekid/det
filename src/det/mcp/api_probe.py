@@ -78,6 +78,7 @@ def get_once(
         url,
         params=params,
         headers=headers,
+        auth=lambda request: request,  # else requests adds a login from ~/.netrc
         timeout=_TIMEOUT,
         allow_redirects=False,
         stream=True,

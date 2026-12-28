@@ -46,6 +46,8 @@ def _record_lists(node: Any, parts: tuple[str, ...] = ()) -> Iterator[tuple[tupl
     if len(parts) >= _MAX_DEPTH or not isinstance(node, Mapping):
         return
     for key, value in node.items():
+        if "." in str(key):  # a dotted path can't lead there
+            continue
         here = (*parts, str(key))
         if isinstance(value, list) and value and all(isinstance(v, Mapping) for v in value):
             yield here, len(value)
@@ -58,6 +60,8 @@ def _next_url(node: Any, parts: tuple[str, ...] = ()) -> str | None:
     if len(parts) >= _MAX_DEPTH or not isinstance(node, Mapping):
         return None
     for key, value in node.items():
+        if "." in str(key):
+            continue
         name = str(key).lower().replace("_", "").replace("-", "")
         if name in _NEXT_URL_NAMES and str(value).startswith(("https://", "http://")):
             return ".".join((*parts, str(key)))

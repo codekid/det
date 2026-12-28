@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import sys
 import threading
@@ -33,7 +34,7 @@ from det.runtime.settings import DetSettings
 from det.scaffold.onboard import run_onboard
 from det.scout._look import preview, probe
 from det.scout.explain import dbt_log_size, explain
-from det.scout.plan import config_digest, url_host
+from det.scout.plan import LOOK_FOLDER, config_digest, url_host
 from det.scout.secret_names import hide_value
 from det.sources.base import Interval, merge_source_config
 from det.sources.http_json import source_credential_names
@@ -51,6 +52,9 @@ def _listen(answers: SimpleQueue[bytes]) -> None:
     if line := sys.stdin.buffer.readline():
         answers.put(line)
         sys.stdin.buffer.read(1)
+    folder = Path(os.environ.get("TMPDIR", ""))
+    if folder.name.startswith(LOOK_FOLDER):  # made for this process, and may hold a page
+        shutil.rmtree(folder, ignore_errors=True)
     os.killpg(os.getpgrp(), signal.SIGKILL)
 
 

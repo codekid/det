@@ -32,7 +32,7 @@ from det.errors import DetError
 from det.logging import get_logger, scrub_secrets
 from det.runtime.meta import resolve_interval
 from det.scaffold.onboard import PiiMode
-from det.scout.plan import PullPlan
+from det.scout.plan import LOOK_FOLDER, PullPlan
 from det.scout.sandbox import refuse_links
 from det.scout.secret_names import hide_value, is_setting
 from det.scout.session import Session
@@ -60,6 +60,7 @@ _PASSED_ON = (
 _MAX_EVENT_BYTES = 1_000_000
 # Less than an AI app waits for a tool. DET alone would keep trying a website that is down.
 _LOOK_SECONDS = 90
+_PLAN_SECONDS = 30
 
 # on_step(number, total, name, detail) after each step succeeds.
 OnStep = Callable[[int, int, str, str], Awaitable[None]]
@@ -88,6 +89,7 @@ def run_env(session: Session, secrets: Sequence[str] = ()) -> dict[str, str]:
         DET_ICEBERG_CATALOG="hadoop",  # tables live in the lake folder, not a shared catalog
         DET_LOCK="0",  # pipeline YAML could ask for locks in a shared Postgres
         DO_NOT_TRACK="1",
+        NETRC=os.devnull,  # requests would send a login saved there to any website it names
     )
     lookup = session.settings().resolve_secret
     passed: dict[str, str] = {}
@@ -144,13 +146,19 @@ async def plan_pull(
     env = await anyio.to_thread.run_sync(run_env, session)
     job = {"pipeline": session.source_id, "task": "plan", "options": options}
     found: dict[str, Any] | None = None
-    async with _worker(
-        session, job, env | {"PYTHONDONTWRITEBYTECODE": "1"}, subprocess.DEVNULL
-    ) as process:
-        async for event in _events(process):
-            if "plan" in event:
-                found = event["plan"]
-                break
+    with anyio.move_on_after(_PLAN_SECONDS) as limit:
+        async with _worker(
+            session, job, env | {"PYTHONDONTWRITEBYTECODE": "1"}, subprocess.DEVNULL
+        ) as process:
+            async for event in _events(process):
+                if "plan" in event:
+                    found = event["plan"]
+                    break
+    if found is None and limit.cancelled_caught:
+        raise ScoutRunError(
+            f"The source's code didn't load within {_PLAN_SECONDS} seconds.",
+            code="scout_plan_timeout",
+        )
     if found is None:
         raise _died()
     credentials, needs_key = found.pop("credentials"), found.pop("needs_key")
@@ -232,8 +240,8 @@ async def look(
     }
     refuse_links(session)
     # A preview puts the page in a temporary file. Deleted here, because the process may be
-    # stopped before it can.
-    with tempfile.TemporaryDirectory(prefix="det-scout-") as tmp:
+    # stopped before it can. If this server dies instead, the process deletes it.
+    with tempfile.TemporaryDirectory(prefix=LOOK_FOLDER) as tmp:
         env |= {"PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": tmp}
         with anyio.move_on_after(_LOOK_SECONDS) as limit:
             async with _worker(session, job, env, subprocess.DEVNULL) as process:

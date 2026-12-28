@@ -522,6 +522,8 @@ class RelationConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_relation(self) -> RelationConfig:
+        if self.flatten.depth == 0:  # its staging model has no column for a whole object
+            raise ValueError("dbt.stg.relations flatten.depth must be >= 1 when set")
         if self.path is not None:
             _require_dbt_col_id(self.path, where="dbt.stg.relations.path")
             if "." in self.path:
