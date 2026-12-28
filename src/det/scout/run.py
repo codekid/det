@@ -225,14 +225,14 @@ async def run_pull(
 async def look(
     session: Session,
     plan: PullPlan,
-    task: Literal["probe", "preview"],
+    task: Literal["inspect", "preview"],
     *,
     options: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Ask the source's API once and describe the answer (``_look``). Saves nothing.
 
-    *plan* must be made with the same *options*. The caller has asked whether the key in it
-    may go to its website.
+    *plan* must be made with the same *options*. The caller has asked whether Scout may
+    contact its website, with the key in it.
     """
     env = await anyio.to_thread.run_sync(run_env, session)
     job = {

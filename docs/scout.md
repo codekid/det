@@ -160,8 +160,8 @@ Every tool returns plain-language `message` and `next_step` plus structured data
 | `scout_templates(query)` | — | — | template catalog |
 | `scout_connect_secret(name)` | Keychain / file | The page itself | `runtime/secrets.py` |
 | `scout_secret_status(name)` | — | — | `secret_status` |
-| `scout_probe(source, path?, query?)` | — | Once per key and website | the request of `api_probe_dry_run` |
-| `scout_preview(source, first_day?, last_day?)` | — | Once per key and website | the page and schema draft of `onboard_dry_run` |
+| `scout_inspect(source, path?, query?)` | — | Once per website, and per key sent there | the request of `api_probe_dry_run` |
+| `scout_preview(source, first_day?, last_day?)` | — | Once per website, and per key sent there | the page and schema draft of `onboard_dry_run` |
 | `scout_set(source, settings, reason, decided_by)` | Scout's own config + journal | — (undoable) | scaffolders |
 | `scout_pull(window)` | Sandbox | Elicitation | onboard chain |
 | `scout_status(source?)` | — | — | saved settings, journal, `secret_status` |
@@ -182,7 +182,7 @@ and is refused if a pull couldn't use it. A parameter or header that looks like 
 is refused too: this goes by its name, so it can't catch every key. An error about
 `key_name` never repeats the value, which could be a real key.
 
-`scout_probe` sends one request and follows no redirect. It returns field names, types and shapes
+`scout_inspect` sends one request and follows no redirect. It returns field names, types and shapes
 (`aaaa@aaaaaaa.aaa`), never values, and suggests `records_at` and `paging`. What one answer can't
 show, such as the name of the page parameter, it says to look up instead of guessing. An error
 answer is shown the same way, so the AI sees which fields it has but not its text.
@@ -191,10 +191,22 @@ save, which may be personal, and the tables. Neither saves anything, and both ru
 process, but never load the source's plugin: they read its text, refuse one with code of its own, and use
 its settings only. They give up after 90 seconds.
 
-The AI picks the website, so a mistake could give the key to a stranger. Both tools therefore ask
-the person before a key first goes to a website (`may_send_key`), in the same form or browser page
-as a pull. The yes is kept in memory for that key and website, so Scout asks again after a
-restart. A pull always asks its own question.
+The AI picks the website, so a mistake could lead anywhere, and could give a key to a stranger.
+Both tools therefore ask the person before Scout first contacts a website (`may_contact`), in the
+same form or browser page as a pull. If the source has a key, one question covers both. A yes to a
+website alone is not a yes to sending a key there. The yes is kept in memory for each project, so
+Scout asks again after a restart. A pull always asks its own question.
+
+The question warns if the website's name leads to a private address, or if Scout couldn't look it
+up. That takes a DNS lookup before the answer, and the name could lead elsewhere later. Internal
+names aren't refused, because people may want to explore their own company's APIs. Private
+addresses written as numbers are refused before asking.
+
+A yes covers one website, so a preview or a pull follows a redirect or a next-page link only on the
+same one (or from `http` to `https` there), with or without a key. Otherwise a pull stops
+with `http_other_host`, and a preview says that the data has moved, as `scout_inspect` does.
+
+"No, cancel" is the first answer in every question, in case an app picks the first one by itself.
 
 `scout_status` doesn't use `onboarding_status`, which loads the source's plugin. The AI can edit
 that code, so it only runs in the separate process that plans or pulls. The status shows the
@@ -281,7 +293,7 @@ hold exactly (dates, numeric keys) are stored as `{"$yaml": "..."}`. `original` 
 before the change and `result` a hash of it afterwards: if nobody edited the file since,
 undo restores the original text exactly; otherwise it reverts only these values.
 
-Kinds: `purpose`, `template`, `connect`, `sandbox`, `probe`, `request`, `pagination`,
+Kinds: `purpose`, `template`, `connect`, `sandbox`, `inspect`, `request`, `pagination`,
 `record_path`, `naming`, `flatten`, `field_keep`, `field_drop`, `pii`, `type`,
 `transform`, `pull`, `test`, `error`, `fix`, `revision`.
 

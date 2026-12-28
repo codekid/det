@@ -1,6 +1,6 @@
 """Ask the person before a pull, record their yes as an approval, then pull.
 
-Also asks before a key first goes to a website (``may_send_key``).
+Also asks before Scout first contacts a website or sends it a key (``may_contact``).
 
 The question goes to the client's own form, or to a page in the browser if it has none. Never
 to the chat, where the model could answer it.
@@ -13,13 +13,17 @@ from __future__ import annotations
 
 import getpass
 import secrets as tokens
+import socket
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
+import anyio
+import anyio.to_thread
 from mcp.server.elicitation import AcceptedElicitation, render_elicitation_schema
 from mcp.server.mcpserver import Context
 from mcp.shared.exceptions import MCPError
@@ -41,7 +45,7 @@ from det.runtime.approval import (
 )
 from det.scaffold.onboard import PiiMode
 from det.scout.page import ask_in_browser
-from det.scout.plan import PullPlan, config_digest
+from det.scout.plan import PullPlan, config_digest, host_url, is_private
 from det.scout.run import OnStep, ScoutRunError, plan_pull, run_pull
 from det.scout.sandbox import PULL_COMMAND, pull_argv
 from det.scout.session import Session
@@ -51,26 +55,39 @@ from det.scout.session import Session
 _shown: dict[str, tuple[_Ask, Session, PullPlan, float]] = {}
 _MAX_SHOWN = 20
 _ANSWER_SECONDS = 10 * 60
+_LOOKUP_SECONDS = 3
 
 
 class _Answer(BaseModel):
     # A choice with no default, because a tick box can be submitted while it's off. Cursor sent
     # "accept" with the box off in a test where the person was asked to tick it.
-    answer: Literal["Yes, pull this data", "No, cancel"] = Field(title="Pull this data?")
+    # No comes first in every question, in case an app picks the first answer by itself.
+    answer: Literal["No, cancel", "Yes, pull this data"] = Field(title="Pull this data?")
 
 
 class _KeyAnswer(BaseModel):
-    answer: Literal["Yes, send it", "No, cancel"] = Field(title="Send this key?")
+    answer: Literal["No, cancel", "Yes, send it"] = Field(title="Send this key?")
+
+
+class _ContactAnswer(BaseModel):
+    answer: Literal["No, cancel", "Yes, contact it"] = Field(title="Contact this website?")
 
 
 @dataclass(frozen=True)
 class _Ask:
-    """A question about a plan. The form has a yes that says what it agrees to."""
+    """A kind of question. The form has a yes that says what it agrees to."""
 
     name: str
-    form: type[_Answer] | type[_KeyAnswer]
+    form: type[_Answer] | type[_KeyAnswer] | type[_ContactAnswer]
     yes: str
-    text: Callable[[Session, PullPlan], str]
+
+
+_PULL = _Ask("pull", _Answer, "Yes, pull this data")
+_SEND_KEY = _Ask("key", _KeyAnswer, "Yes, send it")
+_CONTACT = _Ask("website", _ContactAnswer, "Yes, contact it")
+# Which websites Scout may contact, in which project, and with which key (None: without one).
+# Only in memory: the AI could edit a file.
+_allowed: set[tuple[Path, str | None, str]] = set()
 
 
 async def confirm_and_pull(
@@ -105,8 +122,8 @@ async def confirm_and_pull(
         )
         pull_argv(session, plan)  # don't ask about a pull that would be refused
         if _form_needs_second_call(ctx):
-            return _question(session, plan)
-        agreed = await _ask(ctx, describe(session, plan))
+            return _question(session, plan, describe(session, plan), _PULL)
+        agreed = await _ask(ctx, describe(session, plan), _PULL)
     if not agreed:
         return None
 
@@ -132,48 +149,77 @@ async def confirm_and_pull(
     return result | {"approval": approval}  # for the journal
 
 
-async def may_send_key(
-    session: Session, ctx: Context, plan: PullPlan
-) -> bool | InputRequiredResult:
-    """Whether the key in *plan* may go to the website in it, asking the person if needed.
+async def may_contact(session: Session, ctx: Context, plan: PullPlan) -> bool | InputRequiredResult:
+    """Whether Scout may contact the website in *plan*, with its key if it has one.
 
-    A tool must return an ``InputRequiredResult`` as it is (see ``confirm_and_pull``).
+    Asks the person if needed. A tool must return an ``InputRequiredResult`` as it is (see
+    ``confirm_and_pull``).
 
-    The AI picks the website, so a mistake could give the key to a stranger. A yes counts for
-    this key and website until the server stops. It isn't an approval: nothing is written.
+    The AI picks the website, so a mistake could lead anywhere, and could give the key to a
+    stranger. A yes counts until the server stops. One to a key covers the website too, but not
+    the other way round, and neither covers a pull. It isn't an approval: nothing is written.
     """
-    if plan.credential is None or plan.host is None:
-        return plan.credential is None
-    if ctx.request_state is not None and (
-        answered := _take(session, ctx, ctx.request_state, _SEND_KEY)
-    ):
+    if plan.host is None:  # its own code decides, so there is no website to ask about
+        return False
+    ask = _SEND_KEY if plan.credential else _CONTACT
+    if ctx.request_state is not None and (answered := _take(session, ctx, ctx.request_state, ask)):
         shown, agreed = answered
         if not agreed:
             return False
-        _keys_allowed.add(_key_and_site(session, shown))
+        _allow(session, shown)
     # A used or old ticket lands here too: this only reads, so asking again does no harm.
-    if _key_and_site(session, plan) in _keys_allowed:
+    if (session.workspace.root, plan.credential, plan.host) in _allowed:
         return True
+    question = describe_contact(session, plan, await _where_it_leads(plan.host))
     if _form_needs_second_call(ctx):
-        return _question(session, plan, _SEND_KEY)
-    if not await _ask(ctx, describe_key(session, plan), _SEND_KEY):
+        return _question(session, plan, question, ask)
+    if not await _ask(ctx, question, ask):
         return False
-    _keys_allowed.add(_key_and_site(session, plan))
+    _allow(session, plan)
     return True
 
 
-def _key_and_site(session: Session, plan: PullPlan) -> tuple[Path, str | None, str | None]:
-    return session.workspace.root, plan.credential, plan.host
+def _allow(session: Session, plan: PullPlan) -> None:
+    assert plan.host is not None  # noqa: S101 - may_contact never asks without one
+    for credential in (plan.credential, None):
+        _allowed.add((session.workspace.root, credential, plan.host))
 
 
-def describe_key(session: Session, plan: PullPlan) -> str:
+def describe_contact(session: Session, plan: PullPlan, warning: str = "") -> str:
+    """Three lines at most, like ``describe``."""
+    if plan.credential:
+        first = f"Send your saved key {plan.credential} to {plan.host}?"
+        why = f"Scout needs it to look at {session.source_id}."
+        when = "the key is for this website"
+    else:
+        first = f"Let Scout contact {plan.host}?"
+        why = f"It will look at {session.source_id} there, without a key."
+        when = "you expected this website"
     return "\n".join(
         (
-            f"Send your saved key {plan.credential} to {plan.host}?",
-            f"Scout needs it to look at {session.source_id}. It won't save any data.",
-            "Say yes only if the key is for this website. Scout asks again after a restart.",
+            first,
+            f"{warning}{why} It won't save any data.",
+            f"Say yes only if {when}. Scout asks again after a restart.",
         )
     )
+
+
+async def _where_it_leads(host: str) -> str:
+    """A warning if *host* leads to a private address, or if Scout can't tell."""
+    name = urlsplit(host_url(host)).hostname
+    found: list[Any] = []
+    with anyio.move_on_after(_LOOKUP_SECONDS):
+        try:
+            found = await anyio.to_thread.run_sync(
+                socket.getaddrinfo, name, None, abandon_on_cancel=True
+            )
+        except (OSError, UnicodeError):  # no such name, or not one that can be looked up
+            pass
+    if not found:
+        return "Scout couldn't check where this name leads. "
+    if any(is_private(address[0]) for *_, address in found):
+        return "This name leads to a private address, probably in your own network. "
+    return ""
 
 
 def describe(session: Session, plan: PullPlan) -> str:
@@ -192,12 +238,6 @@ def describe(session: Session, plan: PullPlan) -> str:
             f"Saved to: {session.workspace.root}",
         )
     )
-
-
-_PULL = _Ask("pull", _Answer, "Yes, pull this data", describe)
-_SEND_KEY = _Ask("key", _KeyAnswer, "Yes, send it", describe_key)
-# Which key may go to which website, in which project. Only in memory: the AI could edit a file.
-_keys_allowed: set[tuple[Path, str | None, str | None]] = set()
 
 
 def _dates(start: str, end: str) -> str:
@@ -223,13 +263,13 @@ def has_forms(ctx: Context) -> bool:
     return elicitation is not None and (elicitation.form is not None or elicitation.url is None)
 
 
-def _question(session: Session, plan: PullPlan, ask: _Ask = _PULL) -> InputRequiredResult:
+def _question(session: Session, plan: PullPlan, question: str, ask: _Ask) -> InputRequiredResult:
     while len(_shown) >= _MAX_SHOWN:  # questions nobody answered
         del _shown[next(iter(_shown))]
     ticket = tokens.token_urlsafe(16)
     _shown[ticket] = (ask, session, plan, time.monotonic() + _ANSWER_SECONDS)
     form = ElicitRequestFormParams(
-        message=ask.text(session, plan), requested_schema=render_elicitation_schema(ask.form)
+        message=question, requested_schema=render_elicitation_schema(ask.form)
     )
     return InputRequiredResult(
         input_requests={ask.name: ElicitRequest(params=form)}, request_state=ticket
@@ -262,7 +302,7 @@ def _take(session: Session, ctx: Context, ticket: str, ask: _Ask) -> tuple[PullP
         return plan, False
 
 
-async def _ask(ctx: Context, question: str, ask: _Ask = _PULL) -> bool:
+async def _ask(ctx: Context, question: str, ask: _Ask) -> bool:
     try:
         answer = await ctx.elicit(question, ask.form)
     except (MCPError, NotImplementedError) as exc:

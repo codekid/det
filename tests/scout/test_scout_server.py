@@ -12,7 +12,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 ENV = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
-TOOLS = ["scout_start", "scout_set", "scout_undo", "scout_status", "scout_probe", "scout_preview"]
+TOOLS = ["scout_start", "scout_set", "scout_undo", "scout_status", "scout_inspect", "scout_preview"]
 
 
 def _run_without(module: str, server: str) -> subprocess.CompletedProcess[str]:

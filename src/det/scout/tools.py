@@ -300,7 +300,7 @@ def _steps(session: Session, saved: dict[str, Any]) -> tuple[list[dict[str, Any]
         {"step": "Say how to sign in", "done": key is None},
     ]
     return steps, address or key or (
-        "Setup is complete. Call scout_probe to see what the website answers, then scout_preview "
+        "Setup is complete. Call scout_inspect to see what the website answers, then scout_preview "
         "to see what a pull would get."
     )
 

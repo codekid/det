@@ -1,4 +1,4 @@
-"""scout_probe and scout_preview, through a real MCP client against a real HTTPS server."""
+"""scout_inspect and scout_preview, through a real MCP client against a real HTTPS server."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, timedelta
@@ -35,6 +36,7 @@ if shutil.which("openssl") is None:
 SOURCE = "acme.widgets"
 KEY = "fake-key-4f9c2a"
 YES = ElicitResult(action="accept", content={"answer": "Yes, send it"})
+YES_CONTACT = ElicitResult(action="accept", content={"answer": "Yes, contact it"})
 NO = ElicitResult(action="accept", content={"answer": "No, cancel"})
 WIDGETS = [
     {"id": 1, "owner": {"email": "jane@example.com"}, "note": f"echo {KEY}", "ok": True},
@@ -54,6 +56,8 @@ class Api:
         self.agents: list[str | None] = []
         self.wants: dict[str, str] = {}  # headers without which it answers 401
         self.moved_to: str | None = None
+        self.bodies: dict[str, Any] = {}  # by path, instead of body
+        self.redirects: dict[str, str] = {}  # on the same website
 
     @property
     def keys(self) -> list[str | None]:
@@ -99,11 +103,14 @@ def _website(certificate: Path) -> Iterator[Api]:
             query = dict(parse_qsl(parts.query))
             api.asked.append((parts.path, query, self.headers.get("Authorization")))
             api.agents.append(self.headers.get("User-Agent"))
-            status, body, headers = api.status, api.body, api.headers
+            status, headers = api.status, api.headers
+            body = api.bodies.get(parts.path, api.body)
             if any(self.headers.get(name) != value for name, value in api.wants.items()):
                 status, body = 401, {"error": "invalid key"}
             elif api.moved_to:
                 status, headers = 302, {"Location": f"https://{api.moved_to}{self.path}"}
+            elif to := api.redirects.get(parts.path):
+                status, headers = 302, {"Location": to}
             raw = body if isinstance(body, bytes) else json.dumps(body).encode()
             self.send_response(status)
             for name, value in {"Content-Type": "application/json", **headers}.items():
@@ -135,6 +142,8 @@ class Scout:
         async def on_question(_context: object, params: Any) -> ElicitResult:
             self.questions.append(params.message)
             assert self.answer is not None
+            if self.answer is YES and params.message.startswith("Let Scout contact"):
+                return YES_CONTACT
             return self.answer
 
         async def main() -> tuple[bool, str]:
@@ -171,7 +180,7 @@ def scout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api: Api) -> Scout:
     monkeypatch.setenv("DET_LAKE_PATH", str(tmp_path / "prod"))
     monkeypatch.setenv("DET_SECRETS_BACKEND", "env")
     monkeypatch.setenv("ACME_API_KEY", KEY)
-    monkeypatch.setattr(confirm, "_keys_allowed", set())
+    monkeypatch.setattr(confirm, "_allowed", set())
     scout = Scout(tmp_path, "auto")
     scout.ok("scout_start", purpose="Weekly widget counts")
     scout.set(website=f"https://{api.site}", path="/v1/widgets", key_name="ACME_API_KEY")
@@ -186,7 +195,7 @@ def _names(found: dict[str, Any]) -> dict[str, dict[str, str]]:
 def test_look_at_an_api_from_first_question_to_preview(scout: Scout, api: Api, mode: str) -> None:
     scout.mode = mode
     before = scout.files()
-    found = scout.ok("scout_probe")
+    found = scout.ok("scout_inspect")
     assert found["message"] == (
         f"{api.site} answered with 2 records and 6 fields. Nothing was saved."
     )
@@ -205,7 +214,7 @@ def test_look_at_an_api_from_first_question_to_preview(scout: Scout, api: Api, m
     scout.set(**found["suggested_settings"])
     scout.set(paging={"how": "cursor", "next_at": "meta.next_cursor", "param": "after"})
     before = scout.files()
-    again = scout.ok("scout_probe")
+    again = scout.ok("scout_inspect")
     assert again["suggested_settings"] == {} and "scout_preview" in again["next_step"]
 
     seen = scout.ok("scout_preview")
@@ -220,6 +229,7 @@ def test_look_at_an_api_from_first_question_to_preview(scout: Scout, api: Api, m
     # Asked once, before the key was first sent.
     assert scout.questions == [
         f"Send your saved key ACME_API_KEY to {api.site}?\n"
+        "This name leads to a private address, probably in your own network. "
         "Scout needs it to look at acme.widgets. It won't save any data.\n"
         "Say yes only if the key is for this website. Scout asks again after a restart."
     ]
@@ -227,7 +237,7 @@ def test_look_at_an_api_from_first_question_to_preview(scout: Scout, api: Api, m
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
-@pytest.mark.parametrize("tool", ["scout_probe", "scout_preview"])
+@pytest.mark.parametrize("tool", ["scout_inspect", "scout_preview"])
 @pytest.mark.parametrize(
     "answer", [NO, ElicitResult(action="decline"), ElicitResult(action="cancel")]
 )
@@ -245,12 +255,12 @@ def test_without_a_yes_the_website_is_not_contacted(
 def test_another_website_or_key_is_asked_about_again(
     scout: Scout, api: Api, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    scout.ok("scout_probe")
+    scout.ok("scout_inspect")
     monkeypatch.setenv("OTHER_KEY", "other-key-value")
     scout.set(key_name="OTHER_KEY")
-    scout.ok("scout_probe")
+    scout.ok("scout_inspect")
     scout.set(website="https://other.invalid")
-    assert "couldn't reach other.invalid" in scout.ok("scout_probe")["message"]
+    assert "couldn't reach other.invalid" in scout.ok("scout_inspect")["message"]
     assert [q.splitlines()[0] for q in scout.questions] == [
         f"Send your saved key ACME_API_KEY to {api.site}?",
         f"Send your saved key OTHER_KEY to {api.site}?",
@@ -270,11 +280,11 @@ def test_an_app_without_forms_asks_in_the_browser(
 
     monkeypatch.setattr(confirm, "ask_in_browser", ask)
     scout.answer = None
-    scout.ok("scout_probe")
+    scout.ok("scout_inspect")
     assert asked == [(f"Send your saved key ACME_API_KEY to {api.site}?", "Yes, send it")]
 
 
-TOOLS = pytest.mark.parametrize("tool", ["scout_probe", "scout_preview"])
+TOOLS = pytest.mark.parametrize("tool", ["scout_inspect", "scout_preview"])
 
 
 @TOOLS
@@ -320,9 +330,7 @@ def test_the_key_does_not_follow_a_redirect(scout: Scout, api: Api, other: Api, 
     api.moved_to = other.site
     scout.ok(tool)
     assert api.keys == [f"Bearer {KEY}"]
-    assert not any(other.keys)
-    if tool == "scout_probe":
-        assert not other.asked
+    assert not other.asked
 
 
 @TOOLS
@@ -337,16 +345,163 @@ def test_a_website_with_a_bad_certificate_gets_no_key(
     scout: Scout, api: Api, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("REQUESTS_CA_BUNDLE")
-    for tool in ("scout_probe", "scout_preview"):
+    for tool in ("scout_inspect", "scout_preview"):
         assert "no valid security certificate" in scout.ok(tool)["message"]
     assert not api.asked
 
 
-def test_a_public_api_is_never_asked_about(scout: Scout, api: Api) -> None:
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_a_public_website_is_asked_about_once(scout: Scout, api: Api, mode: str) -> None:
+    scout.mode = mode
     scout.set(key_name=None)
-    scout.ok("scout_probe")
-    assert scout.ok("scout_preview")["message"] and not scout.questions
+    for answer in (NO, ElicitResult(action="decline")):
+        scout.answer = answer
+        assert scout.ok("scout_inspect")["message"] == (
+            f"The person didn't agree, so {api.site} wasn't contacted."
+        )
+    assert not api.asked
+    scout.answer, scout.questions = YES, []
+    scout.ok("scout_inspect")
+    scout.ok("scout_preview")
+    assert scout.questions == [
+        f"Let Scout contact {api.site}?\n"
+        "This name leads to a private address, probably in your own network. "
+        "It will look at acme.widgets there, without a key. It won't save any data.\n"
+        "Say yes only if you expected this website. Scout asks again after a restart."
+    ]
     assert api.keys == [None, None]
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_a_yes_to_a_website_is_not_a_yes_to_a_key(scout: Scout, api: Api, mode: str) -> None:
+    scout.mode = mode
+    scout.set(key_name=None)
+    scout.ok("scout_inspect")
+    scout.set(key_name="ACME_API_KEY")
+    scout.answer = NO
+    assert "wasn't sent" in scout.ok("scout_inspect")["message"]
+    assert api.keys == [None]
+    assert [q.split()[0] for q in scout.questions] == ["Let", "Send"]
+
+
+def test_a_yes_to_a_key_covers_the_website(scout: Scout, api: Api) -> None:
+    scout.ok("scout_inspect")
+    scout.set(key_name=None)
+    scout.ok("scout_inspect")
+    assert len(scout.questions) == 1 and api.keys == [f"Bearer {KEY}", None]
+
+
+@pytest.mark.parametrize(
+    ("addresses", "says"),
+    [
+        (["93.184.216.34"], ""),
+        (["93.184.216.34", "10.1.2.3"], "private address"),
+        (["fd00::5"], "private address"),
+        (["::ffff:192.168.1.4"], "private address"),
+        (["100.64.0.9"], "private address"),  # Tailscale
+        (["fec0::1"], "private address"),
+        (["224.0.0.1"], "private address"),
+        (["64:ff9b::a00:1"], "private address"),  # 10.0.0.1 on an IPv6-only network
+        (["64:ff9b::808:808"], ""),
+        (["::ffff:8.8.8.8"], ""),
+        ([], "couldn't check"),
+    ],
+)
+def test_the_question_says_where_a_name_leads(
+    monkeypatch: pytest.MonkeyPatch, addresses: list[str], says: str
+) -> None:
+    def look_up(name: str, _port: None) -> list[Any]:
+        assert name == "reports.mycompany.local"
+        if not addresses:
+            raise OSError("no such name")
+        return [(None, None, None, "", (address, 0)) for address in addresses]
+
+    monkeypatch.setattr(confirm.socket, "getaddrinfo", look_up)
+    for host in ("reports.mycompany.local:8443", "http://reports.mycompany.local"):
+        warning = anyio.run(confirm._where_it_leads, host)
+        assert says in warning and bool(warning) is bool(says)
+
+
+def test_a_slow_lookup_does_not_hold_up_the_question(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(confirm, "_LOOKUP_SECONDS", 0.1)
+    monkeypatch.setattr(confirm.socket, "getaddrinfo", lambda *_: threading.Event().wait(3))
+    start = time.monotonic()
+
+    async def main() -> str:
+        warning = await confirm._where_it_leads("slow.example")
+        assert time.monotonic() - start < 2
+        return warning
+
+    assert "couldn't check" in anyio.run(main)
+
+
+@pytest.mark.parametrize(
+    "website",
+    ["https://10.0.0.8", "https://[::1]:8443", "https://127.1", "https://2130706433"]
+    + ["https://0x7f.1", "https://100.64.0.1", "https://[::ffff:10.0.0.1]"]
+    + ["https://127.0.0.1.", "https://127.1.", "https://2130706433.", "https://0x7f.1."],
+)
+def test_a_private_number_is_refused_before_asking(scout: Scout, website: str) -> None:
+    scout.set(website=website, key_name=None)
+    for tool in ("scout_inspect", "scout_preview"):
+        assert "Use the website's name" in scout.error(tool)
+    assert not scout.questions
+
+
+@pytest.mark.parametrize("key", [None, "ACME_API_KEY"])
+def test_a_preview_does_not_follow_a_redirect_to_another_website(
+    scout: Scout, api: Api, other: Api, key: str | None
+) -> None:
+    scout.set(key_name=key)
+    api.moved_to = other.site
+    found = scout.ok("scout_preview")
+    assert "has moved" in found["message"] and "HTTP 302" in found["message"]
+    assert other.site not in json.dumps(found)
+    assert len(api.asked) == 1 and not other.asked
+
+
+def _pull() -> dict[str, Any]:
+    async def pull() -> dict[str, Any]:
+        session = Session(resolve_workspace(), SOURCE)
+        plan = await run.plan_pull(session, interval_start="2026-01-01", interval_end="2026-01-02")
+        return await run.run_pull(session, plan)
+
+    return anyio.run(pull)
+
+
+@pytest.mark.parametrize("key", [None, "ACME_API_KEY"])
+def test_a_pull_does_not_follow_a_next_page_to_another_website(
+    scout: Scout, api: Api, other: Api, key: str | None
+) -> None:
+    scout.set(key_name=key, records_at="items", paging={"how": "json_link", "next_at": "next"})
+    api.body = {"items": [{"id": 1}], "next": f"https://{other.site}/2"}
+    with pytest.raises(run.ScoutRunError) as err:
+        _pull()
+    assert err.value.code == "http_other_host" and other.site not in str(err.value)
+    assert len(api.asked) == 1 and not other.asked
+
+
+def test_a_pull_follows_next_pages_on_the_same_website(scout: Scout, api: Api) -> None:
+    scout.set(records_at="items", paging={"how": "json_link", "next_at": "next"})
+    api.body = {"items": [{"id": 1}], "next": f"https://{api.site}/2"}
+    api.bodies = {"/2": {"items": [{"id": 2}], "next": "/3"}, "/3": {"items": [{"id": 3}]}}
+    assert _pull()["rows"] == 3
+
+
+def test_no_comes_first_in_every_question() -> None:
+    """In case an app picks the first answer by itself."""
+    for ask in (confirm._PULL, confirm._SEND_KEY, confirm._CONTACT):
+        choices = ask.form.model_json_schema()["properties"]["answer"]
+        assert choices["enum"] == ["No, cancel", ask.yes] and "default" not in choices
+
+
+def test_a_preview_follows_a_redirect_on_the_same_website(scout: Scout, api: Api) -> None:
+    """Many APIs add a slash at the end."""
+    scout.set(records_at="data.items")
+    api.redirects = {"/v1/widgets": "/v1/widgets/"}
+    assert "2 records" in scout.ok("scout_preview")["message"]
+    assert [path for path, _, _ in api.asked] == ["/v1/widgets", "/v1/widgets/"]
+    assert api.keys == [f"Bearer {KEY}"] * 2
 
 
 def test_a_yes_to_a_key_is_not_a_yes_to_a_pull(scout: Scout) -> None:
@@ -355,7 +510,7 @@ def test_a_yes_to_a_key_is_not_a_yes_to_a_pull(scout: Scout) -> None:
 
     async def tickets() -> tuple[Any, Any]:
         plan = await run.plan_pull(session, interval_start="2026-01-01", interval_end="2026-01-02")
-        question = confirm._question(session, plan, confirm._SEND_KEY)
+        question = confirm._question(session, plan, "?", confirm._SEND_KEY)
         ctx: Any = type("Ctx", (), {"input_responses": {"key": YES, "pull": YES}})
         return confirm._take(session, ctx, str(question.request_state), confirm._PULL), None
 
@@ -365,13 +520,13 @@ def test_a_yes_to_a_key_is_not_a_yes_to_a_pull(scout: Scout) -> None:
 def test_try_a_path_and_query_without_saving_them(scout: Scout, api: Api) -> None:
     scout.set(query={"state": "open"})
     before = scout.files()
-    found = scout.ok("scout_probe", path="/v2/{team}/gadgets")
+    found = scout.ok("scout_inspect", path="/v2/{team}/gadgets")
     assert found["next_step"].startswith("Ask for team") and not api.asked
-    found = scout.ok("scout_probe", path="/v2/gadgets", query={"page": 2, "all": True})
+    found = scout.ok("scout_inspect", path="/v2/gadgets", query={"page": 2, "all": True})
     assert "Save the path" in found["next_step"]
     assert api.asked[0][:2] == ("/v2/gadgets", {"state": "open", "page": "2", "all": "true"})
     assert scout.files() == before
-    assert "set key_name instead" in scout.error("scout_probe", query={"api_key": "x"})
+    assert "set key_name instead" in scout.error("scout_inspect", query={"api_key": "x"})
 
 
 @pytest.mark.parametrize(
@@ -389,7 +544,7 @@ def test_a_refusal_says_what_to_do(
     api.status, api.body = status, {"error": {"message": "no access for jane@example.com"}}
     if status == 302:
         api.headers = {"Location": "https://evil.invalid/"}
-    found = scout.ok("scout_probe")
+    found = scout.ok("scout_inspect")
     assert says in found["message"] and then in found["next_step"]
     assert len(api.asked) == 1
     if status != 302:
@@ -412,12 +567,12 @@ def test_an_answer_that_is_not_records(
     scout: Scout, api: Api, body: bytes, kind: str, says: str
 ) -> None:
     api.body, api.headers = body, {"Content-Type": kind}
-    assert says in scout.ok("scout_probe")["message"]
+    assert says in scout.ok("scout_inspect")["message"]
 
 
 def test_a_large_page_can_be_read(scout: Scout, api: Api) -> None:
     api.body = [{"id": n, "text": "x" * 20_000} for n in range(50)]
-    assert "50 records" in scout.ok("scout_probe")["message"]
+    assert "50 records" in scout.ok("scout_inspect")["message"]
 
 
 @pytest.mark.parametrize(
@@ -449,7 +604,7 @@ def test_paging_is_suggested_only_as_far_as_the_answer_shows(
     scout: Scout, api: Api, body: Any, headers: dict, settings: dict | None, then: str
 ) -> None:
     api.body, api.headers = body, headers
-    found = scout.ok("scout_probe")
+    found = scout.ok("scout_inspect")
     assert found["suggested_settings"].get("paging") == settings
     assert found["suggested_settings"]["records_at"] == (None if body is WIDGETS else "items")
     assert then in found["next_step"]
@@ -458,7 +613,7 @@ def test_paging_is_suggested_only_as_far_as_the_answer_shows(
 
 def test_names_that_look_like_data_are_hidden(scout: Scout, api: Api) -> None:
     api.body = [{"id": 1, "by_user": {"jane@example.com": 3, KEY: 4}}]
-    names = [field["name"] for field in scout.ok("scout_probe")["fields"]]
+    names = [field["name"] for field in scout.ok("scout_inspect")["fields"]]
     assert names == ["id", "by_user", "<hidden>"]
     assert "<hidden>" in _names(scout.ok("scout_preview"))
 
@@ -501,31 +656,31 @@ def test_names_that_no_setting_fixes(scout: Scout, api: Api, record: dict[str, i
 def test_places_that_look_like_data_are_not_suggested(scout: Scout, api: Api) -> None:
     for name in ("jane@example", KEY):
         api.body = {name: {"next": "https://x/2", "total": 90}, "items": WIDGETS}
-        found = scout.ok("scout_probe")
+        found = scout.ok("scout_inspect")
         assert found["suggested_settings"] == {"records_at": "items"}
         assert "next page's place" in found["next_step"]
         api.body = {name: {"items": WIDGETS}}
-        assert "records_at" not in scout.ok("scout_probe")["suggested_settings"]
+        assert "records_at" not in scout.ok("scout_inspect")["suggested_settings"]
 
 
 def test_an_empty_list_inside_the_answer(scout: Scout, api: Api) -> None:
     api.body = {"results": [], "count": 0}
-    found = scout.ok("scout_probe")
+    found = scout.ok("scout_inspect")
     assert "0 records" in found["message"] and "The list is empty" in found["next_step"]
     api.body = {"id": 1, "tags": []}
-    assert "one record" in scout.ok("scout_probe")["message"]
+    assert "one record" in scout.ok("scout_inspect")["message"]
 
 
 @pytest.mark.parametrize("name", ["account_id", "country_code", "discount", "totalPages"])
 def test_other_numbers_are_not_totals(scout: Scout, api: Api, name: str) -> None:
     api.body = {name: 840, "items": WIDGETS}
-    assert "no sign of more pages" in scout.ok("scout_probe")["next_step"]
+    assert "no sign of more pages" in scout.ok("scout_inspect")["next_step"]
 
 
-def test_a_probe_sends_yesterday_if_the_api_filters_by_date(scout: Scout, api: Api) -> None:
+def test_inspect_sends_yesterday_if_the_api_filters_by_date(scout: Scout, api: Api) -> None:
     scout.set(date_filter={"start": "since", "end": "until"}, records_at="data.items")
     api.body = {"data": {"items": []}}
-    found = scout.ok("scout_probe")
+    found = scout.ok("scout_inspect")
     asked = api.asked[-1][1]
     assert date.fromisoformat(asked["until"]) - date.fromisoformat(asked["since"]) == timedelta(1)
     assert f"empty for {asked['since']}" in found["next_step"]
@@ -548,7 +703,7 @@ def test_a_field_in_the_last_record_is_shown(scout: Scout, api: Api) -> None:
 def test_a_saved_list_that_holds_more_than_records(scout: Scout, api: Api, items: list) -> None:
     scout.set(records_at="items")
     api.body = {"items": items}
-    assert "other things than records" in scout.ok("scout_probe")["message"]
+    assert "other things than records" in scout.ok("scout_inspect")["message"]
 
 
 def test_a_preview_of_something_else_than_json(scout: Scout, api: Api) -> None:
@@ -560,28 +715,28 @@ def test_a_refusal_without_a_key_does_not_always_want_one(scout: Scout, api: Api
     """Wikipedia refuses programs by their name."""
     scout.set(key_name=None)
     api.status, api.body = 403, b"no robots"
-    assert "refused the request" in scout.ok("scout_probe")["message"]
+    assert "refused the request" in scout.ok("scout_inspect")["message"]
     api.status = 401
-    assert "wants a key" in scout.ok("scout_probe")["message"]
+    assert "wants a key" in scout.ok("scout_inspect")["message"]
 
 
-def test_probe_and_preview_look_the_same_to_the_website(scout: Scout, api: Api) -> None:
-    scout.ok("scout_probe")
+def test_inspect_and_preview_look_the_same_to_the_website(scout: Scout, api: Api) -> None:
+    scout.ok("scout_inspect")
     scout.ok("scout_preview")
     assert api.agents[0] == api.agents[1]
 
 
 def test_a_query_can_hold_a_fraction(scout: Scout, api: Api) -> None:
     scout.set(query={"latitude": 51.5})
-    scout.ok("scout_probe", query={"longitude": -0.1})
+    scout.ok("scout_inspect", query={"longitude": -0.1})
     assert api.asked[-1][1] == {"latitude": "51.5", "longitude": "-0.1"}
 
 
 def test_one_record_and_none(scout: Scout, api: Api) -> None:
     api.body = {"id": 1, "name": "jane"}
-    assert "one record, not a list" in scout.ok("scout_probe")["message"]
+    assert "one record, not a list" in scout.ok("scout_inspect")["message"]
     api.body = []
-    found = scout.ok("scout_probe")
+    found = scout.ok("scout_inspect")
     assert "0 records" in found["message"] and "The list is empty" in found["next_step"]
     assert "no records" in scout.ok("scout_preview")["message"]
 
@@ -601,7 +756,7 @@ def test_preview_sends_the_days(scout: Scout, api: Api) -> None:
 
 def test_a_source_that_is_not_set_up_is_not_asked(scout: Scout, api: Api) -> None:
     scout.set(key_name="NOT_SAVED_KEY")
-    found = scout.ok("scout_probe")
+    found = scout.ok("scout_inspect")
     assert "isn't set up yet" in found["message"] and "NOT_SAVED_KEY" in found["next_step"]
     assert not api.asked and not scout.questions
 
@@ -626,7 +781,7 @@ def test_a_source_with_its_own_code_is_refused_without_running_it(
     monkeypatch.setattr(look, "plan_pull", planned)
     plugin = scout.root / "sources/acme/widgets.py"
     plugin.write_text(plugin.read_text() + "\n" + code)
-    for tool in ("scout_probe", "scout_preview"):
+    for tool in ("scout_inspect", "scout_preview"):
         assert "can contact any website" in scout.error(tool)
     assert not api.asked and not scout.questions
 
@@ -641,14 +796,14 @@ def test_a_login_saved_for_other_programs_is_not_sent(
     netrc.chmod(0o600)
     if public:
         scout.set(key_name=None)
-    scout.ok("scout_probe")
+    scout.ok("scout_inspect")
     scout.ok("scout_preview")
     assert api.keys == [None if public else f"Bearer {KEY}"] * 2
 
 
 def test_a_place_with_a_dot_in_a_name_is_not_suggested(scout: Scout, api: Api) -> None:
     api.body = {"items": WIDGETS, "page.info": {"next": "https://x/2"}, "next_cursor": "abc123"}
-    assert "'next_at': 'next_cursor'" in scout.ok("scout_probe")["next_step"]
+    assert "'next_at': 'next_cursor'" in scout.ok("scout_inspect")["next_step"]
 
 
 def test_code_that_never_finishes_loading_is_given_up_on(
@@ -691,7 +846,7 @@ def test_only_its_own_folder_is_deleted_if_the_server_dies(
     assert page.exists() is not made_for_it and tmp_path.exists()
 
 
-@pytest.mark.parametrize("tool", ["scout_probe", "scout_preview"])
+@pytest.mark.parametrize("tool", ["scout_inspect", "scout_preview"])
 def test_code_added_while_asking_is_not_run(
     scout: Scout, api: Api, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str
 ) -> None:
@@ -700,7 +855,7 @@ def test_code_added_while_asking_is_not_run(
         plugin.write_text(plugin.read_text() + f"\nopen({str(tmp_path / 'ran')!r}, 'w')\n")
         return True
 
-    monkeypatch.setattr(look, "may_send_key", allow)
+    monkeypatch.setattr(look, "may_contact", allow)
     assert "changed" in scout.error(tool)
     assert not (tmp_path / "ran").exists() and not api.asked
 
@@ -716,7 +871,7 @@ def test_a_setup_that_names_another_source_is_refused(
     text = pipeline.read_text()
     assert text.count(SOURCE) == 2  # its name and its type, which DET wants to be the same
     pipeline.write_text(text.replace(SOURCE, "acme.other"))
-    for tool in ("scout_probe", "scout_preview"):
+    for tool in ("scout_inspect", "scout_preview"):
         assert "source type must be acme.widgets" in scout.error(tool)
     assert not (tmp_path / "ran").exists() and not api.asked
 
@@ -747,7 +902,7 @@ def test_a_setup_changed_while_asking_gets_no_key(
     scout: Scout, api: Api, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The yes was for the website in the question."""
-    allow = look.may_send_key
+    allow = look.may_contact
 
     async def edit_then_allow(*args: Any) -> Any:
         config = scout.root / "configs/pipelines/acme/widgets.yaml"
@@ -755,8 +910,8 @@ def test_a_setup_changed_while_asking_gets_no_key(
         return await allow(*args)
 
     scout.mode = "legacy"
-    monkeypatch.setattr(look, "may_send_key", edit_then_allow)
-    assert "setup changed" in scout.error("scout_probe")
+    monkeypatch.setattr(look, "may_contact", edit_then_allow)
+    assert "setup changed" in scout.error("scout_inspect")
     assert not api.asked
 
 

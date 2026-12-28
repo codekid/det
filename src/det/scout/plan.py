@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import re
+import socket
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -14,6 +16,7 @@ from det.runtime.pipelines import resolve_pipeline_ref
 from det.scaffold.onboard import PiiMode
 
 _DBT_CODE = ("models", "macros", "tests", "seeds", "snapshots")
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _HOST = re.compile(r"[A-Za-z0-9.-]+(:\d+)?|\[[0-9A-Fa-f:.]+\](:\d+)?")
 
 
@@ -61,3 +64,33 @@ def url_host(url: str) -> str:
         )
     host = parts.netloc.lower()
     return host if parts.scheme == "https" else f"http://{host}"
+
+
+def host_url(host: str) -> str:
+    """The web address of a ``url_host``."""
+    return host if host.startswith("http://") else f"https://{host}"
+
+
+def is_private(address: str) -> bool:
+    """Whether an IP address isn't one on the public internet."""
+    ip = ipaddress.ip_address(address)
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.is_site_local:
+            return True
+        if ip.ipv4_mapped or ip in _NAT64:  # these lead to the IPv4 address at their end
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return not ip.is_global or ip.is_multicast
+
+
+def is_private_number(host: str) -> bool:
+    """Whether a ``url_host`` is a private address written as a number, not a name."""
+    # A dot at the end changes nothing in a name, and some systems accept it after a number.
+    name = (urlsplit(host_url(host)).hostname or "").rstrip(".")
+    try:
+        return is_private(name)
+    except ValueError:
+        pass
+    try:  # 127.1 and 2130706433 lead to 127.0.0.1 too
+        return is_private(socket.inet_ntoa(socket.inet_aton(name)))
+    except OSError:
+        return False

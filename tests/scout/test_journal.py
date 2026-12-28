@@ -54,7 +54,7 @@ def _change(journal: Journal, values: dict, **kwargs):
 def test_entries_are_numbered_and_appended(journal: Journal) -> None:
     assert journal.entries() == []
     first = journal.append("purpose", "Track releases", reason="Asked by Ops")
-    second = journal.append("probe", "30 records per page", by="scout")
+    second = journal.append("inspect", "30 records per page", by="scout")
     assert [first.seq, second.seq] == [1, 2]
     assert journal.entries() == [first, second]
     raw = [json.loads(line) for line in journal.path.read_text().splitlines()]
@@ -65,7 +65,7 @@ def test_rejects_unknown_kind_and_empty_text(journal: Journal) -> None:
     with pytest.raises(ValueError, match="unknown journal kind"):
         journal.append("nope", "x")  # pyright: ignore[reportArgumentType]
     with pytest.raises(ValueError, match="summary"):
-        journal.append("probe", " ")
+        journal.append("inspect", " ")
     with pytest.raises(ValueError, match="reason"):
         journal.change("naming", "x", reason=" ", files={PIPELINE: {"name": "y"}})
     assert journal.entries() == []
@@ -148,7 +148,7 @@ def test_undo_round_trip(journal: Journal, values: dict) -> None:
 def test_undo_steps_back_through_changes_only(journal: Journal) -> None:
     _change(journal, {"source.overrides.max_pages": 5})
     _change(journal, {"source.overrides.max_pages": 9})
-    journal.append("probe", "Looked again")
+    journal.append("inspect", "Looked again")
     journal.undo()
     assert _doc(journal)["source"]["overrides"]["max_pages"] == 5
     _change(journal, {"source.overrides.max_pages": 7})
@@ -216,7 +216,7 @@ def test_failed_swap_takes_the_entry_back(
     def denied(*_args: object) -> None:
         raise PermissionError("denied")
 
-    journal.append("probe", "one")
+    journal.append("inspect", "one")
     monkeypatch.setattr("det.scout.journal.os.replace", denied)
     with pytest.raises(PermissionError):
         _change(journal, {"wire_version": 2})
@@ -242,16 +242,16 @@ def test_rejects_overlapping_paths_and_non_mappings(journal: Journal) -> None:
 
 
 def test_half_written_line_is_dropped(journal: Journal) -> None:
-    journal.append("probe", "one")
+    journal.append("inspect", "one")
     with journal.path.open("a") as fh:
         fh.write('{"seq": 2, "at"')
     assert len(journal.entries()) == 1
-    assert journal.append("probe", "two").seq == 2
+    assert journal.append("inspect", "two").seq == 2
     assert [e.summary for e in journal.entries()] == ["one", "two"]
 
 
 def test_damaged_line_is_reported(journal: Journal) -> None:
-    journal.append("probe", "one")
+    journal.append("inspect", "one")
     journal.path.write_text("garbage\n" + journal.path.read_text())
     with pytest.raises(DetError) as err:
         journal.entries()
@@ -261,7 +261,7 @@ def test_damaged_line_is_reported(journal: Journal) -> None:
 
 def _append_many(journal: Journal, count: int) -> None:
     for _ in range(count):
-        journal.append("probe", "x")
+        journal.append("inspect", "x")
 
 
 def test_two_processes_never_share_a_number(journal: Journal) -> None:
