@@ -13,12 +13,7 @@ import pytest
 
 pytest.importorskip("mcp")
 from mcp.types import ElicitResult
-
-from det.scout import pull, run, samples
-from det.scout.journal import Journal
-from det.scout.session import Session
-from det.scout.workspace import resolve_workspace
-from tests.scout.test_look import (  # noqa: F401
+from test_look import (  # noqa: F401
     KEY,
     NO,
     SOURCE,
@@ -29,6 +24,11 @@ from tests.scout.test_look import (  # noqa: F401
     other,
     scout,
 )
+
+from det.scout import pull, run, samples
+from det.scout.journal import Journal
+from det.scout.session import Session
+from det.scout.workspace import resolve_workspace
 
 YES = ElicitResult(action="accept", content={"answer": "Yes, pull this data"})
 
