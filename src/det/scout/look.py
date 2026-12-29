@@ -81,8 +81,9 @@ async def inspect(
     steps += look_up
     if not settings and not look_up and records != 0:
         steps.append("Then call scout_preview to see what a pull would get.")
+    total = f" The API says there are {found['total']} in total." if found.get("total") else ""
     return {
-        "message": f"{plan.host} answered with {what} and {count(fields, 'field')}. "
+        "message": f"{plan.host} answered with {what} and {count(fields, 'field')}.{total} "
         "Nothing was saved.",
         "next_step": " ".join(steps),
         "suggested_settings": settings,

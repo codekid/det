@@ -104,6 +104,8 @@ def _records(
         "paging": paging,
         "total_at": _total(body, len(records), place) if is_list else None,
     }
+    if found["total_at"]:
+        found["total"] = dig(body, found["total_at"])
     # The place is made of names from the answer, which can hold data like any other.
     if isinstance(paging, dict) and not _safe_place(
         paging.get("next_url_path") or paging.get("cursor_path")
@@ -219,6 +221,8 @@ def _hidden_paths(raw: Iterable[Any], named: Iterable[Any], at: Path_ = ()) -> s
     """
     found: set[Path_] = set()
     for old, new in zip(raw, named, strict=True):
+        if isinstance(old, list):
+            found |= _hidden_paths(old, new, at)
         if not isinstance(old, dict):
             continue
         kept = [(str(key), value) for key, value in old.items() if key is not None]

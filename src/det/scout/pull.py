@@ -34,10 +34,7 @@ _STEPS = {
     "scaffold-dbt": "Prepared the tables",
     "dbt build": "Built and tested the tables",
 }
-_AS_FAR = (
-    "This version of Scout can't show the data or write the report yet, so tell them that is as "
-    "far as it goes."
-)
+_NEXT = "Then offer to show some records with scout_sample. Scout can't write the report yet."
 
 
 async def pull(
@@ -151,15 +148,24 @@ def _pulled(session: Session, done: dict[str, Any], plain: bool) -> dict[str, An
         )
     elif days:
         limits += "To see whether the data differs over time, pull other days too: they add up. "
+    folder = session.workspace.root
+    if marked := done["personal"]:
+        copy = (
+            "The saved copy holds the real values, and "
+            f"{count(marked, 'field')} {'is' if marked == 1 else 'are'} marked as personal data. "
+            f"Tell the person not to share or copy the folder {folder}."
+        )
+    else:
+        copy = "The saved copy holds the real values, including any personal data."
     return {
         "message": f"{entry.summary}{together} It is saved on this computer, and the tables passed "
-        "their tests. The saved copy holds the real values, including any personal data.",
-        "next_step": f"{limits}{_AS_FAR}",
+        f"their tests. {copy}",
+        "next_step": f"{limits}{_NEXT}",
         "records": done["rows"],
         "pages": done["pages"] if plain else None,
         "samples": len(plan.joins) + 1,
         "tables": done["tables"],
-        "saved_to": str(session.workspace.root),
+        "saved_to": str(folder),
         **days,
     }
 

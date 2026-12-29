@@ -21,7 +21,9 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   API's answer without saving it or showing its values, and ask before Scout first
   contacts a website or sends it a key. `scout_pull` asks, then gets a sample of a few pages into
   Scout's own sandbox. Samples of different days add up, even if the fields differ, and a failed
-  pull leaves them alone. It can't show the sample or write a report yet.
+  pull leaves them alone. `scout_sample` shows pulled records as shapes, with real values only of
+  fields the person agrees to, and says what differs between samples. `scout_reset` deletes a
+  source's samples and what was made from them. It can't write a report yet.
 
 - `det extract` / `det run` / `det onboard` `--record DIR` / `--replay DIR`: save
   masked `RestApiSource` responses (credential scrubbed, PII-tagged and

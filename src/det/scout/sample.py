@@ -1,0 +1,223 @@
+"""``scout_sample`` and ``scout_reset``: look at the pulled samples, or delete them.
+
+The samples are read in a separate process (``run.read_samples``), which contacts no website.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from datetime import date, timedelta
+from typing import Any
+
+import anyio.to_thread
+from mcp.server.mcpserver import Context
+from mcp.types import InputRequiredResult
+
+from det.errors import DetConfigError
+from det.scout.confirm import agreed_fields, confirm_reset, declined, may_show
+from det.scout.journal import Journal
+from det.scout.look import Result, chosen_days, count
+from det.scout.run import read_samples, recover_interrupted, start_over
+from det.scout.samples import Sample, left_over
+from det.scout.samples import saved as saved_samples
+from det.scout.tools import existing, only_settings
+from det.scout.workspace import Workspace
+
+RECORDS = 10
+MAX_RECORDS = 200
+_MAX_ASKED = 10  # fields in one question, so that a person reads them all
+_NOTHING = "Nothing has been pulled for {source} yet."
+
+
+async def sample(
+    workspace: Workspace,
+    ctx: Context,
+    source: str,
+    first_day: str | None,
+    last_day: str | None,
+    fields: list[str] | None,
+    real_values: list[str] | None,
+    records: int,
+) -> Result:
+    session = await anyio.to_thread.run_sync(existing, workspace, source)
+    await anyio.to_thread.run_sync(recover_interrupted, session)
+    kept = sorted(await anyio.to_thread.run_sync(saved_samples, session), key=lambda s: s.start)
+    if not kept:
+        return {
+            "message": _NOTHING.format(source=source),
+            "next_step": "Call scout_status to see what is left to do before scout_pull.",
+        }
+    chosen = _chosen(kept, first_day, last_day)
+    if not any(wanted for _, wanted in chosen):
+        return {
+            "message": "No sample holds those days.",
+            "next_step": "Choose days from samples, or pull those days with scout_pull.",
+            "samples": [_days(one) for one in kept],
+        }
+    plain = await anyio.to_thread.run_sync(only_settings, session)
+
+    async def read(show: Sequence[str]) -> dict[str, Any]:
+        return await read_samples(
+            session,
+            chosen,
+            days=_days,
+            settings_only=plain,
+            show=show,
+            only=fields or [],
+            limit=records,
+        )
+
+    asked = list(dict.fromkeys(real_values or []))
+    setup = kept[-1].setup  # samples of another one are replaced, never kept together
+    show = agreed_fields(session, setup, asked)
+    found = await read(show)
+    if "records" not in found:
+        return {
+            "message": "The samples were made with other settings than the ones saved now, so "
+            "Scout can't tell where their records are.",
+            "next_step": "Take the change back with scout_undo, or offer to pull again with "
+            "scout_pull: the new sample replaces them.",
+        }
+    _check_names("fields", fields or [], found["fields"])
+    if asked:
+        if not plain:  # its code could change what a field holds, and must not get the key
+            raise DetConfigError(
+                "This source has its own code, so Scout only shows shapes. Leave out real_values.",
+                code="scout_look_custom_code",
+            )
+        # Checked before asking: the question must only hold names of real fields.
+        _check_names("real_values", asked, found["fields"])
+        _check_showable(asked, found["fields"])
+        if show != asked:
+            allowed = await may_show(session, ctx, setup, asked)
+            if isinstance(allowed, InputRequiredResult):
+                return allowed
+            if not allowed:
+                return declined(
+                    "no real values were shown", ", or which fields they'd rather keep private"
+                )
+            found = await read(asked)
+    return _answer(kept, found, asked)
+
+
+def _answer(kept: list[Sample], found: dict[str, Any], asked: list[str]) -> dict[str, Any]:
+    rows = found["records"]
+    personal = [name for name, kind in found["fields"].items() if kind == "personal"]
+    message = f"{len(rows)} of {count(found['of'], 'record')}. "
+    if asked:
+        message += f"Real values: {', '.join(asked)}. Everything else is"
+    else:
+        message += "Values are"
+    message += " shown as shapes, not real values."
+    if left := found["too_long"]:
+        message += f" {count(left, 'more record')} would have made the answer too long."
+    steps = []
+    if left:
+        steps.append("To see more records, name only some fields.")
+    if other := found["other_settings"]:
+        message += f" {count(other, 'sample')} made with other settings can't be read."
+    steps.append("Tell the person in plain words what the records hold.")
+    if not asked:
+        steps.append(
+            "If they want real values, ask which fields, leave out any that could hold names or "
+            "other personal data, and pass the rest as real_values."
+        )
+    different = found["differences"]
+    if different and different["may_break"]:
+        steps.append(
+            "Tell them that the data may have changed its format (may_break). That is for the data "
+            "team to decide on: don't change any setting for it."
+        )
+    elif different and not different["found"]:
+        message += " The samples have the same fields and types."
+    elif len(kept) == 1 and kept[0].dated:
+        steps.append("To see whether the data differs over time, pull other days too.")
+    answer: dict[str, Any] = {
+        "message": message,
+        "next_step": " ".join(steps),
+        "samples": [_days(one) for one in kept],
+        "records": rows,
+    }
+    if personal:
+        answer["never_shown"] = {"why": "marked as personal data", "fields": personal[:40]}
+    if different and different["found"]:
+        answer["differences"] = {name: value for name, value in different.items() if value}
+    return answer
+
+
+def _chosen(kept: list[Sample], first: str | None, last: str | None) -> list[tuple[Sample, bool]]:
+    """Every sample, and whether it holds some of the days asked for."""
+    if first is None and last is None:
+        return [(one, True) for one in kept]
+    if not all(one.dated for one in kept):
+        raise DetConfigError(
+            "This source has no date_filter, so its sample isn't of any days. Leave out first_day "
+            "and last_day.",
+            code="scout_dates",
+        )
+    start, _, end = chosen_days(first, last)
+    return [
+        (one, one.start[:10] < end.isoformat() and start.isoformat() < one.end[:10])
+        for one in kept
+    ]
+
+
+def _days(one: Sample) -> str:
+    if not one.dated:
+        return f"pulled {one.run[:10]}"
+    last = date.fromisoformat(one.end[:10]) - timedelta(days=1)
+    return " to ".join(dict.fromkeys((one.start[:10], last.isoformat())))
+
+
+def _check_names(setting: str, names: Sequence[str], fields: Mapping[str, str]) -> None:
+    if any(name not in fields for name in names):  # not repeated: it could be anything
+        some = ", ".join(list(fields)[:40])
+        raise DetConfigError(
+            f"{setting} holds a name that isn't a field of this source. Its fields: {some}.",
+            code="scout_no_such_field",
+        )
+
+
+def _check_showable(names: Sequence[str], fields: Mapping[str, str]) -> None:
+    if personal := [name for name in names if fields[name] == "personal"]:
+        raise DetConfigError(
+            f"Scout never shows fields marked as personal data: {', '.join(personal)}. Leave them "
+            "out of real_values.",
+            code="scout_personal_field",
+        )
+    if groups := [name for name in names if fields[name] == "group"]:
+        raise DetConfigError(
+            f"{groups[0]} holds other fields. Name the ones to show, such as {groups[0]}.id.",
+            code="scout_field_group",
+        )
+    if len(names) > _MAX_ASKED:
+        raise DetConfigError(
+            f"Name at most {_MAX_ASKED} fields in real_values, so that the person can check each.",
+            code="scout_too_many_fields",
+        )
+
+
+async def reset(workspace: Workspace, ctx: Context, source: str) -> Result:
+    session = await anyio.to_thread.run_sync(existing, workspace, source)
+    await anyio.to_thread.run_sync(recover_interrupted, session)
+    kept = await anyio.to_thread.run_sync(saved_samples, session)
+    if not kept and not left_over(session):
+        return {
+            "message": f"{_NOTHING.format(source=source)} There is nothing to delete.",
+            "next_step": "Call scout_status to see where this source stands.",
+        }
+    runs = await confirm_reset(session, ctx, tuple(one.run for one in kept))
+    if isinstance(runs, InputRequiredResult):
+        return runs
+    if runs is None:
+        return declined("nothing was deleted")
+    await anyio.to_thread.run_sync(start_over, session, runs)
+    what = count(len(runs), "sample") if runs else "what was left"
+    entry = Journal(session).append(
+        "sandbox", f"Started over: deleted {what} and the tables made from the data.", by="user"
+    )
+    return {
+        "message": f"{entry.summary} The settings and the history are still there.",
+        "next_step": "Ask what the person wants to change. scout_set changes a setting, and "
+        "scout_pull gets a new sample.",
+    }

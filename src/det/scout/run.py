@@ -34,7 +34,18 @@ from det.logging import get_logger, scrub_secrets
 from det.runtime.meta import resolve_interval
 from det.scaffold.onboard import ONBOARD_STEPS, PiiMode
 from det.scout.plan import PullPlan
-from det.scout.samples import Sample, interrupted, rebuild, recover, run_receipts, sort_out
+from det.scout.samples import (
+    Sample,
+    clear,
+    interrupted,
+    raw_folder,
+    rebuild,
+    recover,
+    run_receipts,
+    saved,
+    sort_out,
+    unfinished,
+)
 from det.scout.sandbox import refuse_links
 from det.scout.secret_names import hide_value, is_setting
 from det.scout.session import Session
@@ -353,12 +364,107 @@ async def look(
     raise _died()
 
 
+async def read_samples(
+    session: Session,
+    samples: Sequence[tuple[Sample, bool]],
+    *,
+    days: Callable[[Sample], str],
+    settings_only: bool,
+    show: Sequence[str],
+    only: Sequence[str],
+    limit: int,
+) -> dict[str, Any]:
+    """What the saved samples hold (``_sample``). Asks no website.
+
+    *samples* are all of them, oldest first, each with whether to give records of it. Several
+    reads, and pulls of other sources, can go on at the same time.
+    """
+    refuse_links(session)
+    if unfinished(session):
+        raise ScoutRunError(
+            "A pull of this source is running. Try again when it is done.", code="scout_busy"
+        )
+    env = await anyio.to_thread.run_sync(run_env, session)
+    try:
+        folders = [str(raw_folder(session, one)) for one, _ in samples]
+    except KeyError as exc:
+        raise ScoutRunError(
+            "The files of a sample are gone. Start over with scout_reset, then pull again.",
+            code="scout_sample_gone",
+        ) from exc
+    job = {
+        "pipeline": session.source_id,
+        "task": "sample",
+        "settings_only": settings_only,
+        "samples": [
+            {"folder": folder, "setup": one.setup, "days": days(one), "wanted": wanted}
+            for folder, (one, wanted) in zip(folders, samples, strict=True)
+        ],
+        "show": list(show),
+        "only": list(only),
+        "limit": limit,
+    }
+    found: dict[str, Any] | None = None
+    with anyio.move_on_after(_LOOK_SECONDS) as time_limit:
+        async with _worker(
+            session, job, env | {"PYTHONDONTWRITEBYTECODE": "1"}, subprocess.DEVNULL
+        ) as process:
+            async for event in _events(process):
+                if "credential" in event:
+                    key = await anyio.to_thread.run_sync(
+                        _credential, session, event["credential"], env
+                    )
+                    await _send_credential(process, key)
+                if "result" in event:
+                    found = event["result"]
+                    break
+    if found is None and time_limit.cancelled_caught:
+        raise ScoutRunError(
+            f"The samples couldn't be read within {_LOOK_SECONDS} seconds.",
+            code="scout_no_answer",
+        )
+    if found is None:
+        raise _died()
+    credentials = found.pop("credentials")
+    if not settings_only:  # hidden here instead, because that process ran the source's own code
+        await anyio.to_thread.run_sync(_credential, session, credentials, env)
+    return _scrubbed(found)
+
+
+def _scrubbed(value: Any) -> Any:
+    if isinstance(value, str):
+        return scrub_secrets(value)
+    if isinstance(value, list):
+        return [_scrubbed(item) for item in value]
+    if isinstance(value, dict):
+        return {scrub_secrets(key): _scrubbed(item) for key, item in value.items()}
+    return value
+
+
+def start_over(session: Session, runs: Sequence[str]) -> None:
+    """Delete what was pulled for this source. *runs* are the samples the person was told about."""
+    refuse_links(session)
+    with _one_run_at_a_time(session):
+        recover(session.workspace)
+        if [one.run for one in saved(session)] != list(runs):
+            raise ScoutRunError(
+                "The samples changed while waiting for an answer, so nothing was deleted. Ask "
+                "again.",
+                code="scout_plan_changed",
+            )
+        clear(session)
+
+
 async def _give_credential(
     session: Session, plan: PullPlan, process: Process, asked: list[str], env: Mapping[str, str]
 ) -> None:
     # Only the confirmed one, even if another it asks for is saved.
     names = [name for name in asked if name == plan.credential]
     found = await anyio.to_thread.run_sync(_credential, session, names, env)
+    await _send_credential(process, found)
+
+
+async def _send_credential(process: Process, found: Mapping[str, str]) -> None:
     assert process.stdin is not None  # noqa: S101 - open_process pipes it
     await process.stdin.send(json.dumps(found).encode() + b"\n")
 

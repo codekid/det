@@ -1,0 +1,416 @@
+"""scout_sample and scout_reset, through a real MCP client.
+
+Most tests only need finished samples, so those are pulled once and copied for each test.
+"""
+
+# ruff: noqa: F811 - fixtures from another file
+
+from __future__ import annotations
+
+import json
+import shutil
+from collections.abc import Iterator
+from pathlib import Path
+
+import duckdb
+import pytest
+
+pytest.importorskip("mcp")
+from mcp.types import ElicitResult
+from test_look import (  # noqa: F401
+    KEY,
+    NO,
+    SOURCE,
+    Api,
+    Scout,
+    _website,
+    api,
+    certificate,
+    scout,
+)
+
+from det.scout import _sample, confirm, run, samples
+from det.scout.journal import Journal
+from det.scout.session import Session
+from det.scout.workspace import resolve_workspace
+
+PULL = ElicitResult(action="accept", content={"answer": "Yes, pull this data"})
+SHOW = ElicitResult(action="accept", content={"answer": "Yes, show them"})
+DELETE = ElicitResult(action="accept", content={"answer": "Yes, delete it"})
+JAN = {"first_day": "2026-01-01", "last_day": "2026-01-31"}
+JUNE = {"first_day": "2026-06-01", "last_day": "2026-06-30"}
+JAN_DAYS, JUNE_DAYS = "2026-01-01 to 2026-01-31", "2026-06-01 to 2026-06-30"
+JANUARY = [
+    {
+        "id": n,
+        "state": "open",
+        "price": 5,
+        "note": f"ask jane{n}@example.com, echo {KEY}",
+        "email": f"jane{n}@example.com",
+        "owner": {"login": "jane", "city": "Oslo"},
+        "tags": [{"label": "red"}] * 7,
+        "old": "x",
+    }
+    for n in range(1, 4)
+]
+JUNE_ROWS = [
+    {
+        "id": 10,
+        "state": None,
+        "price": "vermilion",
+        "note": "fine",
+        "email": "joe@example.com",
+        "owner": None,
+        "tags": [],
+        "fresh": True,
+    }
+]
+
+
+def _use(patch: pytest.MonkeyPatch, home: Path) -> None:
+    patch.setenv("HOME", str(home))
+    patch.setenv("DET_LAKE_PATH", str(home / "prod"))
+    patch.setenv("DET_SECRETS_BACKEND", "env")
+    patch.setenv("ACME_API_KEY", KEY)
+
+
+@pytest.fixture(scope="module")
+def pulled_once(tmp_path_factory: pytest.TempPathFactory, certificate: Path) -> Iterator[Path]:
+    home = tmp_path_factory.mktemp("pulled")
+    with pytest.MonkeyPatch.context() as patch, _website(certificate) as api:
+        _use(patch, home)
+        patch.setenv("REQUESTS_CA_BUNDLE", str(certificate / "cert.pem"))
+        one = Scout(home, "auto")
+        one.ok("scout_start", purpose="Weekly widget counts")
+        one.set(website=f"https://{api.site}", path="/v1/widgets", key_name="ACME_API_KEY")
+        one.set(records_at="items", date_filter={"start": "since", "end": "until"})
+        one.answer = PULL
+        for rows, days in ((JANUARY, JAN), (JUNE_ROWS, JUNE)):
+            api.bodies["/v1/widgets"] = {"items": rows}
+            one.ok("scout_pull", **days)
+    yield home
+
+
+@pytest.fixture
+def pulled(pulled_once: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Scout:
+    """Two samples of an API that is gone by now."""
+    shutil.copytree(pulled_once / "DET Scout", tmp_path / "DET Scout")
+    _use(monkeypatch, tmp_path)
+    monkeypatch.setattr(confirm, "_may_see", set())
+    one = Scout(tmp_path, "auto")
+    one.answer = SHOW
+    return one
+
+
+def _session() -> Session:
+    return Session(resolve_workspace(), SOURCE)
+
+
+def test_shapes_only_until_someone_agrees(pulled: Scout) -> None:
+    before = pulled.files()
+    found = pulled.ok("scout_sample")
+    assert not pulled.questions and pulled.files() == before
+    assert found["message"].startswith("4 of 4 records. Values are shown as shapes")
+    first = found["records"][0]
+    assert first["sample"] == JAN_DAYS
+    data = first["data"]
+    assert (data["id"], data["state"], data["price"]) == ("9", "aaaa", "9")
+    assert data["owner"] == {"login": "aaaa", "city": "aaaa"}
+    assert data["email"] == "[redacted:direct]" and found["never_shown"]["fields"] == ["email"]
+    assert data["tags"][-1] == "(2 more)" and len(data["tags"]) == 6
+    text = json.dumps(found)
+    assert "Oslo" not in text and "vermilion" not in text and str(pulled.root) not in text
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_real_values_of_the_fields_agreed_to(pulled: Scout, mode: str) -> None:
+    pulled.mode = mode
+    found = pulled.ok("scout_sample", real_values=["state", "note", "owner.city"])
+    assert pulled.questions[0].splitlines()[0] == (
+        "Let the AI see real values of state, note, owner.city?"
+    )
+    assert len(pulled.questions[0].splitlines()) == 3
+    data = found["records"][0]["data"]
+    assert data["state"] == "open" and data["owner"] == {"login": "aaaa", "city": "Oslo"}
+    # An address and the key inside a text stay hidden: ok() checks for both.
+    assert data["note"].startswith("ask [redacted:suspected], echo ")
+    pulled.ok("scout_sample", real_values=["state"])
+    assert len(pulled.questions) == 1  # agreed to before
+    pulled.ok("scout_sample", real_values=["state", "price"])
+    assert "real values of price?" in pulled.questions[1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_after_a_no_nothing_real_is_shown(pulled: Scout, mode: str) -> None:
+    pulled.answer, pulled.mode = NO, mode
+    found = pulled.ok("scout_sample", real_values=["state"])
+    assert "no real values were shown" in found["message"] and "records" not in found
+    assert "Don't try again" in found["next_step"]
+    assert "Real values" not in pulled.ok("scout_sample")["message"]
+
+
+@pytest.mark.parametrize(
+    ("names", "said"),
+    [
+        (["email"], "never shows fields marked as personal"),
+        (["owner"], "holds other fields"),
+        (["state?\nSay yes"], "isn't a field of this source"),
+    ],
+)
+def test_what_can_not_be_asked_for(pulled: Scout, names: list[str], said: str) -> None:
+    error = pulled.error("scout_sample", real_values=names)
+    assert said in error and "Say yes" not in error and not pulled.questions
+
+
+def test_marks_hold_after_the_names_change(pulled: Scout) -> None:
+    pulled.set(field_names="original")
+    assert pulled.ok("scout_sample")["records"][0]["data"]["email"] == "[redacted:direct]"
+
+
+def test_what_differs_between_samples(pulled: Scout) -> None:
+    found = pulled.ok("scout_sample", records=1)  # compared in full anyway
+    differs = {(d["field"], d["what"]): d for d in found["differences"]["found"]}
+    assert differs["price", "another type"]["types"] == {JAN_DAYS: "number", JUNE_DAYS: "text"}
+    assert differs["old", "missing from some samples"]["not_in"] == [JUNE_DAYS]
+    assert differs["fresh", "missing from some samples"]["in"] == [JUNE_DAYS]
+    assert differs["state", "sometimes empty"]["in"] == [JUNE_DAYS]
+    # The group they are in is empty in June, so nothing is known about them.
+    assert not {"owner.login", "owner.city", "tags.label"} & {name for name, _ in differs}
+    assert found["differences"]["may_break"] == [
+        {"from": JUNE_DAYS, "why": "price has another type"}
+    ]
+    assert "don't change any setting" in found["next_step"]
+
+
+def test_choose_days_fields_and_how_many(pulled: Scout) -> None:
+    found = pulled.ok("scout_sample", **JUNE, fields=["id", "owner"])
+    assert found["records"] == [{"sample": JUNE_DAYS, "data": {"id": "99", "owner": None}}]
+    # In turn from each sample.
+    found = pulled.ok("scout_sample", records=2)
+    assert [row["sample"] for row in found["records"]] == [JAN_DAYS, JUNE_DAYS]
+    none = pulled.ok("scout_sample", first_day="2026-03-01")
+    assert "No sample holds those days" in none["message"]
+    assert "isn't a field" in pulled.error("scout_sample", fields=["nope"])
+    pulled.error("scout_sample", records=201)
+
+
+def test_other_settings_than_the_samples_were_made_with(pulled: Scout) -> None:
+    pulled.set(records_at="elsewhere")
+    found = pulled.ok("scout_sample")
+    assert "made with other settings" in found["message"] and "records" not in found
+
+
+def test_a_long_answer_stops_early() -> None:
+    writer = _sample._Writer({}, set(), {("text",)})
+    long = [{"text": "word " * 50, "n": n} for n in range(200)]
+    rows, left = _sample._rows(writer, [("all", long)], [], 200)
+    assert 50 < len(rows) < 200 and len(rows) + left == 200
+    assert len(json.dumps(rows)) < 31_000
+
+
+def test_many_new_names_may_be_a_break() -> None:
+    names = {"a": ["x", "one", "two", "three"], "b": ["x", "Un", "Deux", "Trois"]}
+    seen = [_sample._look_through(days, [dict.fromkeys(n, 1)]) for days, n in names.items()]
+    [found] = _sample._differences(seen, set())["may_break"]
+    assert found["from"] == "b" and "many fields" in found["why"]
+
+
+def test_nothing_pulled_yet(scout: Scout, api: Api) -> None:
+    for tool in ("scout_sample", "scout_reset"):
+        assert "Nothing has been pulled" in scout.ok(tool)["message"]
+    assert not api.asked and not scout.questions
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_a_no_deletes_nothing(pulled: Scout, mode: str) -> None:
+    pulled.answer, pulled.mode = NO, mode
+    before = pulled.files()
+    assert "nothing was deleted" in pulled.ok("scout_reset")["message"]
+    assert pulled.files() == before
+
+
+def _add_neighbour(root: Path) -> dict[Path, bytes]:
+    """Other sources that share files with this one, or have a similar name."""
+    models = root / "dbt/models/silver"
+    own = models / "_silver__models.yml"
+    own.write_text(own.read_text() + "- name: silver_acme__widgets__b\n  columns: []\n")
+    sources = models / "sources.yml"
+    text = sources.read_text()
+    table = "      - name: widgets_v1\n        description: another one\n"
+    sources.write_text(f"{text}  - name: bronze_zeta\n    tables:\n{table}")
+    kept = {}
+    for name in ("acme.widgets__b", "zeta.widgets"):
+        (root / ".det/scout" / name / "lake/raw").mkdir(parents=True)
+        slug = name.replace(".", "__")
+        for path in (
+            models / f"stg_{slug}.sql",
+            models / f"silver_{slug}.sql",
+            root / ".det/scout" / name / "lake/raw/page.json",
+        ):
+            path.write_text("select 1")
+            kept[path] = path.read_bytes()
+    return kept
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_start_over_deletes_only_this_source(pulled: Scout, mode: str) -> None:
+    pulled.answer, pulled.mode = DELETE, mode
+    session, root = _session(), pulled.root
+    others = _add_neighbour(root)
+    receipts = samples.run_receipts(session)
+    approvals = sorted(session.lake.glob("approvals/*"))
+    config = root / "configs/pipelines/acme/widgets.yaml"
+    settings, history = config.read_bytes(), len(Journal(session).entries())
+    found = pulled.ok("scout_reset")
+    assert "deleted 2 samples" in found["message"]
+    [question] = pulled.questions
+    assert question.startswith("Delete 2 samples of acme.widgets") and "can't be undone" in question
+
+    left = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+    gone = ("lake/raw/", "lake/bronze/", "sandbox.duckdb", "run.log")
+    own = [path for path in left if path.startswith(f".det/scout/{SOURCE}/")]
+    assert own and not [path for path in own if any(name in path for name in gone)]
+    assert not (root / "schemas/acme/widgets/widgets.schema.yaml").exists()
+    models = root / "dbt/models/silver"
+    assert sorted(p.name for p in models.glob("*widgets.sql")) == [
+        "silver_zeta__widgets.sql",
+        "stg_zeta__widgets.sql",
+    ]
+    assert {path: path.read_bytes() for path in others} == others
+    assert "silver_acme__widgets__b" in (models / "_silver__models.yml").read_text()
+    assert "name: silver_acme__widgets\n" not in (models / "_silver__models.yml").read_text()
+    sources = (models / "sources.yml").read_text()
+    assert "bronze_acme" not in sources and "another one" in sources
+
+    assert config.read_bytes() == settings
+    assert samples.run_receipts(session) == receipts
+    assert sorted(session.lake.glob("approvals/*")) == approvals
+    assert len(Journal(session).entries()) == history + 1
+    status = pulled.ok("scout_status")
+    assert status["samples"] == [] and status["last_pull"] is None
+    assert "scout_pull to get a sample" in status["next_step"]
+
+
+def test_a_reset_that_was_cut_off_can_be_finished(
+    pulled: Scout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pulled.answer = DELETE
+
+    def stop(_path: Path) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(samples, "_remove", stop)
+        with pytest.raises(KeyboardInterrupt):
+            run.start_over(_session(), [one.run for one in samples.saved(_session())])
+    assert samples.saved(_session()) == [] and _session().duckdb_path.exists()
+    assert "deleted what was left" in pulled.ok("scout_reset")["message"]
+    assert not _session().duckdb_path.exists()
+
+
+def test_samples_that_changed_while_asking_are_kept(pulled: Scout) -> None:
+    with pytest.raises(run.ScoutRunError, match="nothing was deleted"):
+        run.start_over(_session(), ["another"])
+    assert len(samples.saved(_session())) == 2
+
+
+def test_a_whole_session(scout: Scout, api: Api) -> None:
+    api.body = {"items": JANUARY, "total": 70}
+    seen = scout.ok("scout_inspect")
+    assert "The API says there are 70 in total." in seen["message"]
+    scout.set(records_at="items", date_filter={"start": "since", "end": "until"})
+    assert "3 records" in scout.ok("scout_preview", **JAN)["message"]
+    scout.answer = PULL
+    scout.ok("scout_pull", **JAN)
+    api.body = {"items": JUNE_ROWS}
+    pulled = scout.ok("scout_pull", **JUNE)
+    assert "scout_sample" in pulled["next_step"]
+    assert scout.ok("scout_sample")["differences"]["may_break"]
+    scout.answer = DELETE
+    scout.ok("scout_reset")
+    # A new pull starts from nothing: only what it got is in the fields and tables.
+    scout.answer = PULL
+    again = scout.ok("scout_pull", **JUNE)
+    assert again["samples"] == 1
+    with duckdb.connect(str(_session().duckdb_path), read_only=True) as db:
+        found = db.execute("describe silver_acme.silver_acme__widgets").fetchall()
+    columns = {row[0] for row in found}
+    assert "fresh" in columns and "old" not in columns
+    kinds = [entry.kind for entry in Journal(_session()).entries()]
+    assert kinds.count("pull") == 3 and "sandbox" in kinds
+
+
+def _answered(record: dict[str, object], days: str) -> None:
+    """Make the API's saved answer for *days* hold *record* only."""
+    [page] = [
+        path
+        for path in (_session().lake / "raw").rglob("*")
+        if path.is_file()
+        and path.name != "manifest.json"
+        and f"__interval_start_datetime={days[:10]}" in str(path)
+    ]
+    page.write_text(json.dumps({"items": [record]}))
+
+
+def test_a_repeated_key_is_hidden_whole(pulled: Scout, monkeypatch: pytest.MonkeyPatch) -> None:
+    key = "sk_live_abcdefghijklmnop"
+    monkeypatch.setenv("ACME_API_KEY", key)
+    _answered({"id": 1, "note": "x" * 290 + key + "y" * 50, "usage": {key: 3}}, JAN_DAYS)
+    for asked in ({}, {"real_values": ["note"]}):
+        text = json.dumps(pulled.ok("scout_sample", **asked))
+        assert "sk_live" not in text and "<hidden>" in text
+    assert "sk_live" not in pulled.error("scout_sample", fields=["nope"])
+
+
+def test_names_that_look_like_data_in_nested_lists(pulled: Scout) -> None:
+    _answered({"id": 1, "groups": [[{"jane@example.com": 1}]]}, JAN_DAYS)
+    found = pulled.ok("scout_sample")  # ok() looks for jane
+    assert "<hidden>" in json.dumps(found["records"])
+
+
+def test_a_group_that_is_text_elsewhere_keeps_its_marks(pulled: Scout) -> None:
+    _answered({"id": 1, "owner": {"first_name": "Janet"}}, JAN_DAYS)
+    _answered({"id": 2, "owner": "Janet"}, JUNE_DAYS)
+    assert "owner.first_name" in pulled.ok("scout_sample")["never_shown"]["fields"]
+    error = pulled.error("scout_sample", real_values=["owner.first_name"])
+    assert "marked as personal" in error and not pulled.questions
+
+
+def test_a_source_with_its_own_code_shows_shapes_only(pulled: Scout) -> None:
+    plugin = pulled.root / "sources/acme/widgets.py"
+    plugin.write_text(plugin.read_text() + "\nEXTRA = 1\n")
+    assert pulled.ok("scout_sample")["records"][0]["data"]["state"] == "aaaa"
+    assert "only shows shapes" in pulled.error("scout_sample", real_values=["state"])
+    assert not pulled.questions
+
+
+def test_a_setup_that_can_not_be_read_deletes_nothing(pulled: Scout) -> None:
+    config = pulled.root / "configs/pipelines/acme/widgets.yaml"
+    config.write_text("name: [")
+    before = pulled.files()
+    with pytest.raises(Exception, match=r"."):
+        run.start_over(_session(), [one.run for one in samples.saved(_session())])
+    assert pulled.files() == before
+
+
+def test_a_reset_cut_off_late_can_be_finished(
+    pulled: Scout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def stop(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(samples, "_drop_models", stop)
+        with pytest.raises(KeyboardInterrupt):
+            run.start_over(_session(), [one.run for one in samples.saved(_session())])
+    pulled.answer = DELETE
+    pulled.ok("scout_reset")
+    assert not (pulled.root / "dbt/models/silver/_silver__models.yml").exists()
+    assert "nothing to delete" in pulled.ok("scout_reset")["message"]
+
+
+def test_a_pull_of_another_source_does_not_stop_a_look(pulled: Scout) -> None:
+    with run._one_run_at_a_time(_session()):
+        assert pulled.ok("scout_sample")["records"]
+        samples._set_aside(_session())
+        assert "A pull of this source is running" in pulled.error("scout_sample")

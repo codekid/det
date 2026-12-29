@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -16,9 +17,11 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from det.logging import get_logger
 from det.runtime.config import load_pipeline_config, resolve_path
-from det.runtime.ids import dbt_model_slug
+from det.runtime.ids import dbt_model_slug, fs_dataset_parts, sql_names_for_config
 from det.runtime.pipelines import resolve_pipeline_ref
 from det.scout.journal import Journal
 from det.scout.sandbox import refuse_links
@@ -71,6 +74,10 @@ def run_receipts(session: Session) -> set[str]:
 
 def _raw_runs(session: Session) -> dict[str, Path]:
     return {run_name(path.name): path for path in (session.lake / "raw").rglob(f"{_RUN}*")}
+
+
+def raw_folder(session: Session, sample: Sample) -> Path:
+    return _raw_runs(session)[sample.run]
 
 
 def unfinished(session: Session) -> bool:
@@ -234,6 +241,102 @@ def _set_aside(session: Session) -> None:
     tmp.rename(before)  # complete, so it can be put back from here on
     for name in there["moved"]:
         _moved(session)[name].rename(before / name)
+
+
+def clear(session: Session) -> None:
+    """Delete everything a pull made for this source, and nothing of another one.
+
+    Settings, journal, approvals and receipts stay. The caller holds the run lock. If this is cut
+    off, the samples are gone from the list, and another reset deletes what is left.
+    """
+    root, models = session.workspace.root, session.workspace.root / "dbt/models/silver"
+    # Whatever can fail because of an edited file comes before the first change.
+    config = load_pipeline_config(resolve_pipeline_ref(session.source_id, project_root=root).path)
+    table, schema = sql_names_for_config(config), resolve_path(root, config.schema_path).resolve()
+    _resetting(session).touch()
+    path = _list(session)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("[]", encoding="utf-8")
+    tmp.replace(path)
+    for made in (session.lake / "raw", *_moved(session).values(), session.run_log):
+        _remove(made)
+    provider, name = fs_dataset_parts(session.source_id)
+    # Someone may have pointed the pipeline at a file that other sources use.
+    if schema.is_relative_to(root.resolve() / "schemas" / provider / name):
+        _remove(schema)
+    _remove(root / f".det/onboard/{session.source_id}.scaffold-pending")
+    for sql in (*models.glob("stg_*.sql"), *models.glob("silver_*.sql")):
+        if _made_for(session, sql.stem.split("_", 1)[1]):
+            sql.unlink()
+    _drop_models(session, models / "_silver__models.yml")
+    _drop_table(models / "sources.yml", *table)
+    _resetting(session).unlink()
+
+
+def _resetting(session: Session) -> Path:
+    """There while ``clear`` is at work, or if it was cut off."""
+    return session.dir / "resetting"
+
+
+def left_over(session: Session) -> bool:
+    return _resetting(session).exists()
+
+
+def _made_for(session: Session, model: str) -> bool:
+    """Whether a model, named without its layer, is this source's.
+
+    ``acme__widgets__parts`` is a list inside ``acme.widgets``, unless ``acme.widgets__parts`` is
+    a source of its own.
+    """
+    folders = (session.workspace.root / ".det" / "scout").glob("*.*")
+    slugs = [dbt_model_slug(folder.name) for folder in folders if folder.is_dir()]
+    owners = [slug for slug in slugs if model == slug or model.startswith(f"{slug}__")]
+    return max(owners, key=len, default=None) == dbt_model_slug(session.source_id)
+
+
+def _drop_models(session: Session, path: Path) -> None:
+    if not path.is_file():
+        return
+    doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    models = doc.get("models") or []
+    left = [m for m in models if not _made_for(session, m["name"].removeprefix("silver_"))]
+    if not left:
+        path.unlink()
+    elif len(left) < len(models):  # written as DET writes it
+        text = yaml.safe_dump(
+            doc | {"models": left}, sort_keys=False, default_flow_style=False, allow_unicode=True
+        )
+        _replace_text(path, text)
+
+
+def _drop_table(path: Path, source: str, table: str) -> None:
+    """Take one table out of ``sources.yml``, as text: reading and writing it changes its quotes."""
+    if not path.is_file():
+        return
+    text = path.read_text(encoding="utf-8")
+    # Two sources can have a table of the same name, so look inside the right one only.
+    outer = re.search(rf"(?m)^  - name: {re.escape(source)}\n(?:(?!  - name:).*\n?)*", text)
+    if outer is None:
+        return
+    inner = re.search(
+        rf"(?m)^      - name: {re.escape(table)}\n(?:(?! {{0,6}}- name:).*\n?)*", outer[0]
+    )
+    if inner is None:
+        return
+    block = outer[0][: inner.start()] + outer[0][inner.end() :]
+    if not re.search(r"(?m)^      - name:", block):  # that was its only table
+        block = ""
+    text = text[: outer.start()] + block + text[outer.end() :]
+    if re.search(r"(?m)^  - name:", text):
+        _replace_text(path, text)
+    else:
+        path.unlink()
+
+
+def _replace_text(path: Path, text: str) -> None:
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
 
 
 def _put_back(session: Session, *, cut_off: bool = False) -> None:
