@@ -468,7 +468,8 @@ in review.
 - **`unique` is a guess:** a field that never repeated within a pull and is named like a key of this
   source, such as `id`. `customer_id` in `shop.orders` doesn't count.
 - **A record count is only given for a sample where Scout saw the last of several pages.** One page
-  proves nothing, and neither do pages shorter than Scout asked for, or a source's own code. Samples from before Scout saved this have no count.
+  proves nothing, and neither do pages shorter than Scout asked for, paging set by hand to start
+  later or stop earlier, or a source's own code. Samples from before Scout saved this have no count.
 - **There are no spot checks**, because those would put real values in the report.
 
 `report/spec.py` defines the format and `report/build.py` fills it in, from the saved settings, the

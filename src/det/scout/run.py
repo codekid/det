@@ -454,7 +454,11 @@ async def _read(
     credentials = found.pop("credentials")
     if not settings_only:  # hidden here instead, because that process ran the source's own code
         await anyio.to_thread.run_sync(_credential, session, credentials, env)
-    return scrubbed(found)
+    shown = scrubbed(found)
+    # The SQL ran with the names as they were.
+    if "sql_works" in found and shown["fields"] != found["fields"]:
+        shown["sql_works"] = False
+    return shown
 
 
 def scrubbed(value: Any) -> Any:

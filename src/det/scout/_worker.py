@@ -172,12 +172,19 @@ def _setup(options: Mapping[str, Any], root: Path, plain: bool) -> str:
 
 
 def _full_pages(config: PipelineConfig, root: Path, raw_dir: Any) -> bool:
-    """False if skipping records by the page size went past some.
+    """False if the pages may have gone past some records, or stopped before the last.
 
-    That happens when the API gives fewer records per page than it was asked for.
+    Records are skipped by the page size, so it goes past some if the API gives fewer per page than
+    it was asked for. Settings made by hand can start later or stop earlier.
     """
     paging = config.source.overrides.get("paginator")
-    if not isinstance(paging, dict) or paging.get("type") != "offset":
+    if not isinstance(paging, dict):
+        return True
+    if any(paging.get(name) is not None for name in ("maximum_offset", "maximum_page")):
+        return False
+    if paging.get("offset") or paging.get("page") not in (None, paging.get("base_page", 0)):
+        return False
+    if paging.get("type") != "offset":
         return True
     source = get_source(config.source.type, project_root=root)
     manifest: dict[str, Any] = dict(read_manifest(raw_dir))
@@ -188,7 +195,8 @@ def _full_pages(config: PipelineConfig, root: Path, raw_dir: Any) -> bool:
     pages = [held[Path(one["path"]).name] for one in manifest.get("artifacts") or []]
     size = paging.get("limit")
     filled = [number for number in pages if number]  # an empty page can end it
-    return all(number == size for number in filled[:-1])
+    # The last may hold fewer. If it is the only one, that may be all the API gives per page.
+    return all(number == size for number in filled[:-1] or filled)
 
 
 def _with_options(config: PipelineConfig, options: Mapping[str, Any]) -> PipelineConfig:
