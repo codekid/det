@@ -175,6 +175,10 @@ def _write(session: Session, draft: Draft) -> None:
     )["id"]
     claim_approval(root, REPORT_COMMAND, argv, approval, require=True, settings=settings)
     folder.mkdir(parents=True, exist_ok=True)
+    # Until the end no report counts as up to date, so that the next call finishes the job if this
+    # one is cut off: writes the report again, and records it.
+    begun = {"files": _last(session)["files"], "content": "", "questions": draft.asked}
+    _replace({_list(session): json.dumps(begun)})
     _replace({folder / name: text for name, text in draft.files})
     consume_approval(root, approval, settings=settings)
     Journal(session).append(
@@ -183,7 +187,6 @@ def _write(session: Session, draft: Draft) -> None:
         by="user",
         approval=approval,
     )
-    # Last: without it the next call writes the report again, and records that.
     noted = {"files": digests, "content": draft.content, "questions": draft.asked}
     _replace({_list(session): json.dumps(noted)})
 

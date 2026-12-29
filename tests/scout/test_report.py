@@ -376,11 +376,15 @@ def test_a_report_missing_from_the_history_is_written_again(
     pulled: Scout, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pulled.answer = WRITE
-    with monkeypatch.context() as patch:
-        patch.setattr(write.Journal, "append", lambda *_, **__: 1 / 0)
-        pulled.error("scout_report")
-    pulled.ok("scout_report")
-    assert [e.kind for e in Journal(_session()).entries()].count("report") == 1
+    questions = ["Who owns it?"]
+    for reports in (1, 2):  # the second time over one that was edited, with nothing else new
+        with monkeypatch.context() as patch:
+            patch.setattr(write.Journal, "append", lambda *_, **__: 1 / 0)
+            pulled.error("scout_report", open_questions=questions)
+        assert pulled.ok("scout_report")["open_questions"][0] == "Who owns it?"
+        assert [e.kind for e in Journal(_session()).entries()].count("report") == reports
+        assert "up to date already" in pulled.ok("scout_report")["message"]
+        (pulled.root / "scout" / SOURCE / README).write_text("a note")
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
