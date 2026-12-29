@@ -6,6 +6,7 @@ What goes back to the server, and from there to the AI, holds field names, types
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from collections import Counter
@@ -23,10 +24,12 @@ from det.runtime.masking import shape
 from det.runtime.naming import apply_naming
 from det.scaffold.flatten import plan_flatten
 from det.scaffold.onboard import dbt_plan, draft_schema, preview_records, schema_is_placeholder
+from det.scout.marks import Marks, to_names
 from det.sources.base import Interval
 from det.sources.http_json import dig, source_bearer_token
 from det.sources.rest import rest_request
 from det.validation.jsonschema_validator import load_json_schema
+from det.validation.pii import apply_marks
 
 # A page of records with long texts easily passes det-mcp's limit, which is on what it shows.
 _MAX_BYTES = 8 * 1024 * 1024
@@ -168,14 +171,14 @@ def _names_a_total(key: str) -> bool:
     return any(w.startswith("total") or w in ("count", "found", "hits", "matches") for w in words)
 
 
-def preview(config: PipelineConfig, root: Path, interval: Interval) -> dict[str, Any]:
+def preview(config: PipelineConfig, root: Path, interval: Interval, marks: Marks) -> dict[str, Any]:
     """Fetch the first page as a pull would, and say what a pull would build from it."""
     records = preview_records(config, root, interval)
     if not records:
         return {"records": 0}
     if problem := _names_problem(config, records):
         return {"records": len(records)} | problem
-    draft = draft_schema(config, records, pii="suggested")
+    draft = draft_schema(config, records, pii="suggested", marks=marks)
     kept = not schema_is_placeholder(config, root)
     schema = load_json_schema(resolve_path(root, config.schema_path)) if kept else draft.schema
     tags = {tuple(tag["path"].split(".")): tag["category"] for tag in draft.pii}
@@ -189,6 +192,7 @@ def preview(config: PipelineConfig, root: Path, interval: Interval) -> dict[str,
         "more_fields": more,
         "personal": personal,
         "inside_personal": inside,
+        "marks_not_found": to_names(apply_marks(copy.deepcopy(draft.schema), marks)),
         "fields_already_saved": kept,
         "tables": [Path(m["path"]).stem for m in dbt_plan(config, schema, root)["models"]],
     }

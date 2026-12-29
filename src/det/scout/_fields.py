@@ -16,13 +16,16 @@ from det.runtime.config.pipeline import PipelineConfig
 from det.runtime.naming import to_snake_case
 from det.scaffold.onboard import records_from_run
 from det.scout._look import Path_, _safe_name
-from det.scout._sample import _mark, _marked
+from det.scout._sample import _mark, _marked, _tidy
+from det.scout.marks import Marks, said
 
 _ITEM = "[]"  # a step into a list. No field that is kept can have this name
 _COLUMN = re.compile(r"[a-z_][a-z0-9_]*")
 
 
-def describe(config: PipelineConfig, root: Path, *, folders: Sequence[str]) -> dict[str, Any]:
+def describe(
+    config: PipelineConfig, root: Path, *, folders: Sequence[str], marks: Marks
+) -> dict[str, Any]:
     """The fields of every record in *folders*, and which of them may be personal."""
     records = [r for folder in folders for r in records_from_run(config, root, Path(folder))]
     types: dict[Path_, set[str]] = {}
@@ -57,14 +60,20 @@ def describe(config: PipelineConfig, root: Path, *, folders: Sequence[str]) -> d
     shown = [path for path in types if path and not (types[path] == {"object"} and path in groups)]
     columns = {path: _column(path) for path in shown}
     taken = Counter(columns.values())
-    marked = _marked(config, root, {_names(path) for path in types if _names(path)}, records)
+    names = {_names(path) for path in types if _names(path)}
+    marked, _ = _marked(config, root, names, records, marks)
+
+    def confirmed(path: Path_) -> bool:
+        return said(marks, _tidy(_names(path))) is True
+
     masks: dict[Path_, str] = {}
     for path in types:
         # The outermost marked one covers what is inside it.
-        for whole in (path[:n] for n in range(1, len(path) + 1)):
-            if category := _mark(_names(whole), marked):
-                masks[whole] = category
-                break
+        around = [path[:n] for n in range(1, len(path) + 1)]
+        hidden = [(whole, kind) for whole in around if (kind := _mark(_names(whole), marked))]
+        # One that the person named is listed too, in a group that is only a guess.
+        named = [(whole, kind) for whole, kind in hidden if confirmed(whole)]
+        masks.update([*hidden[:1], *named[:1]])
     return {
         "sample": {"records": len(records), "names_left_out": len(left_out)},
         "fields": [
@@ -76,7 +85,14 @@ def describe(config: PipelineConfig, root: Path, *, folders: Sequence[str]) -> d
             }
             for path in shown
         ],
-        "masking": [{"path": _join(path), "category": kind} for path, kind in masks.items()],
+        "masking": [
+            {
+                "path": _join(path),
+                "category": category,
+                "confirmed": confirmed(path),
+            }
+            for path, category in masks.items()
+        ],
     }
 
 

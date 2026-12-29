@@ -45,6 +45,7 @@ from det.scout._fields import describe
 from det.scout._look import inspect, preview
 from det.scout._sample import sample
 from det.scout.explain import dbt_log_size, explain
+from det.scout.marks import load_marks
 from det.scout.plan import config_digest, host_url, url_host
 from det.scout.samples import run_name
 from det.scout.secret_names import hide_value
@@ -271,6 +272,7 @@ def main() -> None:
         if job["task"] == "plan":
             send(plan=plan | {"config_digest": digest})
             return
+        marks = load_marks(root, job["pipeline"])
         if job["task"] in ("sample", "fields"):
             # Other settings could look for the records in another place.
             if job["settings_only"]:  # no code here that could take the key
@@ -280,10 +282,11 @@ def main() -> None:
             same = [one for one in job["samples"] if one["setup"] == plan["setup"]]
             found: dict[str, Any] = {}
             if same and job["task"] == "fields":
-                found = describe(config, root, folders=[one["folder"] for one in same])
+                folders = [one["folder"] for one in same]
+                found = describe(config, root, folders=folders, marks=marks)
             elif same:
                 what = {key: job[key] for key in ("show", "only", "limit")}
-                found = sample(config, root, samples=same, **what)
+                found = sample(config, root, samples=same, marks=marks, **what)
             send(
                 result=found
                 | {
@@ -308,7 +311,9 @@ def main() -> None:
             interval = Interval(start=job["interval_start"], end=job["interval_end"])
             inspecting = job["task"] == "inspect"
             send(
-                result=inspect(config, interval) if inspecting else preview(config, root, interval)
+                result=inspect(config, interval)
+                if inspecting
+                else preview(config, root, interval, marks)
             )
             return
 
@@ -335,6 +340,7 @@ def main() -> None:
                 dbt_profiles_dir=Path(str(files("det.scout") / "project/dbt")),
                 on_step=on_step,
                 earlier=job.get("earlier"),
+                marks=marks,
             )
     except Exception as exc:  # noqa: BLE001 - every failure goes back to the server
         logger.exception("scout run failed")

@@ -28,7 +28,8 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   Scout's own sandbox. Samples of different days add up, even if the fields differ, and a failed
   pull leaves them alone. `scout_sample` shows pulled records as shapes, with real values only of
   fields the person agrees to, and says what differs between samples. `scout_reset` deletes a
-  source's samples and what was made from them. The MCP prompt `scout` guides an AI app through
+  source's samples and what was made from them. `scout_mark` corrects which fields are treated as
+  personal data, and asks before one stops being hidden. The MCP prompt `scout` guides an AI app through
   the conversation, one question at a time. It can't write a report yet, but the format of its
   machine-readable part is published: `docs/source-spec.schema.json`.
 

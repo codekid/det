@@ -16,7 +16,8 @@ from mcp.types import InputRequiredResult
 from det.errors import DetConfigError
 from det.scout.confirm import agreed_fields, confirm_reset, declined, forget_agreed, may_show
 from det.scout.journal import Journal
-from det.scout.look import Result, chosen_days, count
+from det.scout.look import Result, chosen_days, count, marks_not_found
+from det.scout.marks import load_marks
 from det.scout.run import read_samples, recover_interrupted, start_over
 from det.scout.samples import STARTED_OVER, Sample, left_over
 from det.scout.samples import saved as saved_samples
@@ -27,6 +28,7 @@ from det.scout.workspace import Workspace
 RECORDS = 10
 MAX_RECORDS = 200
 _MAX_ASKED = 10  # fields in one question, so that a person reads them all
+_TRIES = 3
 _MAX_NAMES = 40
 _OTHER_SETTINGS = {
     "message": "The samples were made with other settings than the ones saved now, so Scout can't "
@@ -61,14 +63,23 @@ async def sample(
     plain = await anyio.to_thread.run_sync(only_settings, session)
 
     async def read(show: Sequence[str]) -> dict[str, Any]:
-        return await read_samples(
-            session,
-            chosen,
-            days=_days,
-            settings_only=plain,
-            show=show,
-            only=fields or [],
-            limit=records,
+        """Again if the marks change meanwhile: a field marked just now must not be shown."""
+        for _ in range(_TRIES):
+            marks = await anyio.to_thread.run_sync(load_marks, workspace.root, source)
+            found = await read_samples(
+                session,
+                chosen,
+                days=_days,
+                settings_only=plain,
+                show=show,
+                only=fields or [],
+                limit=records,
+            )
+            if marks == await anyio.to_thread.run_sync(load_marks, workspace.root, source):
+                return found
+        raise DetConfigError(
+            "The marks for personal data keep changing, so nothing was shown. Try again.",
+            code="scout_plan_changed",
         )
 
     asked = list(dict.fromkeys(real_values or []))
@@ -98,6 +109,7 @@ async def sample(
             found = await read(asked)
             if "records" not in found:  # changed while the person was answering
                 return dict(_OTHER_SETTINGS)
+            _check_showable(asked, found["fields"])  # one may have been marked meanwhile
     shown = [one for one, wanted in chosen if wanted]
     return _answer(shown, len(kept) - len(shown), found, asked, show)
 
@@ -148,7 +160,7 @@ def _answer(
         )
     if left := found["too_long"]:
         message += f" {count(left, 'more record')} would have made the answer too long."
-    steps = []
+    steps = [lost.strip()] if (lost := marks_not_found(found)) else []
     if left:
         steps.append("To see more records, name only some fields.")
     if other := found["other_settings"]:
@@ -207,8 +219,7 @@ def _chosen(kept: list[Sample], first: str | None, last: str | None) -> list[tup
         )
     start, _, end = chosen_days(first, last)
     return [
-        (one, one.start[:10] < end.isoformat() and start.isoformat() < one.end[:10])
-        for one in kept
+        (one, one.start[:10] < end.isoformat() and start.isoformat() < one.end[:10]) for one in kept
     ]
 
 
@@ -237,7 +248,7 @@ def _check_showable(names: Sequence[str], fields: Mapping[str, str]) -> None:
     if personal := [name for name in names if fields[name] == "personal"]:
         raise DetConfigError(
             f"Scout never shows fields marked as personal data: {', '.join(personal)}. Leave them "
-            "out of real_values.",
+            "out of real_values. Only if the person says that a mark is wrong, call scout_mark.",
             code="scout_personal_field",
         )
     if groups := [name for name in names if fields[name] == "group"]:
@@ -267,7 +278,7 @@ async def reset(workspace: Workspace, ctx: Context, source: str) -> Result:
     forget_agreed(session)
     entry = await anyio.to_thread.run_sync(start_over, session, runs)
     return {
-        "message": f"{entry.summary} The settings and the history are still there.",
+        "message": f"{entry.summary} The settings, marks and history are still there.",
         "next_step": "Ask what the person wants to change. scout_set changes a setting, and "
         "scout_pull gets a new sample.",
     }

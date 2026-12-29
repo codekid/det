@@ -48,6 +48,7 @@ src/det/scout/
   run.py           # plans and pulls in a separate process with a chosen environment
   plan.py          # what one pull will do; shown, approved and enforced
   tools.py         # what each tool does
+  marks.py         # what the person said is personal data; mark_tool.py is scout_mark
   settings.py      # the choices scout_set takes, in plain names
   yaml_edit.py     # change YAML values, leave other lines alone
   journal.py       # append-only journal of steps and decisions
@@ -154,8 +155,8 @@ files could still open it, or the sandbox itself, so Scout's instructions must t
 The AI's guide through these steps is `src/det/scout/prompts/scout.md`. `det-scout` offers it as
 the MCP prompt `scout`, which the person picks in their app. It ships in the package, so it works
 outside a DET checkout. The server's short instructions hold the main rules for a chat that starts
-without it. The guide says what this version can't do yet: enter a key on a page (step 2), change a
-personal-data mark or leave out a field unless the API can (step 4), and write the report (step 7).
+without it. The guide says what this version can't do yet: enter a key on a page (step 2), leave out
+a field unless the API can (step 4), and write the report (step 7).
 Update it when a tool is added; a test checks that it names every tool, and no others.
 
 If a step cannot be fixed (unsupported API, auth never works), Scout still writes a
@@ -178,7 +179,8 @@ Every tool returns plain-language `message` and `next_step` plus structured data
 | `scout_status(source?)` | — | — | saved settings, journal, `secret_status` |
 | `scout_sample(source, first_day?, last_day?, fields?, real_values?, records?)` | — | Before real values of a field are shown | raw answers, DET's masking |
 | `scout_report()` | Report folder | Elicitation | `report/` |
-| `scout_undo(source, step)` | Config + journal | — | journal |
+| `scout_mark(source, reason, personal?, not_personal?)` | Scout's own config + journal | Before a field stops being hidden | DET's personal-data tags |
+| `scout_undo(source, step)` | Config + journal | Only if it would take a personal-data mark away | journal |
 | `scout_reset(source)` | Deletes the source's samples and what was made from them + journal | Elicitation | new |
 | `scout_settings()` | User settings | — | `config.py` |
 | `scout_doctor()` | — | — | checks below |
@@ -272,6 +274,21 @@ in SQL gets around masking.
   decides whether that needs a new `wire_version`; Scout never changes it.
 - **Samples made with other settings** than the saved ones can't be read, because the records may be
   in another place.
+
+`scout_mark` saves what the person said about personal data, in
+`configs/personal/<provider>/<name>.yaml`: `true` for a field that is, `false` for one that isn't.
+It's kept apart from Scout's guesses, which every pull makes again, so it survives a pull and a
+reset. The preview, the pull, `scout_sample` and the spec all correct the guesses with it.
+
+- **Hiding more needs no question. Hiding less does**, also when `scout_undo` would take a mark
+  back. A field that loses its mark still isn't shown: real values need their own yes.
+- **A group covers all fields in it.** Clearing one field of a marked group leaves the rest hidden.
+- **Any new choice makes Scout forget** which real values the person had agreed to for that source.
+- **A name that fits no field** is saved all the same, because the first question comes before the
+  first sample. The next preview or sample says so.
+- The question names what is hidden inside a group too, as far as Scout knows it.
+- If the file can't be read, nothing is shown or pulled (`scout_marks_file`). As with the journal,
+  an AI that can edit files could change it.
 
 `scout_reset` deletes a source's raw and bronze data, DuckDB file, run log, drafted schema and dbt
 models, after a yes. In the dbt files that all sources share, only this source's part goes. The
@@ -426,7 +443,8 @@ file yet. What to know about it:
 - **`always_present` goes by the sample**, and `sample` says how many records that was.
 - **It holds no value from a record and no key**, only how to sign in. Fields whose name may be data are
   left out and counted. The purpose, query and headers are given as they were saved.
-- **Marks for personal data are guesses** (`confirmed: false`) until a person can confirm them (#211).
+- **Marks for personal data are guesses** (`confirmed: false`), except those the person made or
+  confirmed with `scout_mark`. A field they cleared isn't listed.
 - **DET's own settings are left out**, such as `max_pages`. They belong in the appendix.
 - **A source with code of its own** has unknown requests, because its code may ask for something else.
 

@@ -108,8 +108,9 @@ class Request(_Part):
         description="Sent with every request. A list: send the parameter once for each value"
     )
     headers: dict[str, str] = Field(description="Sent with every request")
-    dates: Dates | None = Field(description="How to ask for some days only. null: not possible, "
-        "unless unknown names it")
+    dates: Dates | None = Field(
+        description="How to ask for some days only. null: not possible, unless unknown names it"
+    )
     paging: Paging | None = Field(description="How to get the next page. null: see unknown")
 
 
@@ -151,11 +152,12 @@ class Mask(_Part):
     path: str = Field(description="A field, or a group with everything in it")
     category: str = Field(
         description="The kind of personal data, such as direct (a name or contact detail), "
-        "online_id, financial or credential"
+        "online_id, financial or credential. personal: the person who asked said so"
     )
     rule: Literal["drop", "hash", "mask"] | None = Field(description="null: not decided yet")
     confirmed: bool = Field(
-        description="false: a guess from the field's name and what its values look like"
+        description="true: the person who asked said that it is personal. false: a guess from "
+        "the field's name and what its values look like"
     )
 
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import tempfile
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -32,7 +32,7 @@ from det.sources.base import Interval, merge_source_config
 from det.sources.http_json import stop_at_page_cap
 from det.sources.rest import RestApiSource
 from det.validation.jsonschema_validator import load_json_schema
-from det.validation.pii import PII_KEY, iter_props, suggest_pii
+from det.validation.pii import PII_KEY, apply_marks, iter_props, pii_paths, suggest_pii
 
 logger = get_logger(__name__)
 
@@ -112,11 +112,16 @@ def records_from_run(config: PipelineConfig, root: Path, raw_dir: LakePath) -> l
 
 
 def draft_schema(
-    config: PipelineConfig, records: Iterable[dict[str, Any]], *, pii: PiiMode
+    config: PipelineConfig,
+    records: Iterable[dict[str, Any]],
+    *,
+    pii: PiiMode,
+    marks: Mapping[tuple[str, ...], bool] | None = None,
 ) -> SchemaDraft:
     """Infer the bronze schema from source rows (named like bronze) and apply *pii*.
 
     ``none`` drops every tag; ``suggested`` keeps the detector's tags as confirmed.
+    *marks* are a person's corrections to those (``apply_marks``).
     """
     from det.mcp.generate import infer_schema_from_records  # noqa: PLC0415
 
@@ -136,6 +141,13 @@ def draft_schema(
             del node[PII_KEY]
         else:
             node[PII_KEY] = {"category": tag["category"]}
+    if marks:
+        apply_marks(schema, marks)
+        reasons = {tag["path"]: tag["reason"] for tag in tags}
+        tags = [
+            {"path": name, "category": category, "reason": reasons.get(name, "marked")}
+            for name, category in ((".".join(p), c) for p, c in pii_paths(schema).items())
+        ]
     schema["description"] = f"{config.name} bronze contract (drafted by det onboard)."
     return SchemaDraft(
         schema=schema,
@@ -196,6 +208,7 @@ def _write_drafted_schema(
     raw_dir: LakePath,
     pii: PiiMode,
     earlier: Iterable[LakePath] = (),
+    marks: Mapping[tuple[str, ...], bool] | None = None,
 ) -> str:
     try:
         from det.mcp.generate import schema_to_yaml  # noqa: PLC0415
@@ -217,7 +230,7 @@ def _write_drafted_schema(
         )
     with use_settings(settings):
         before = [r for run in earlier for r in records_from_run(config, root, run)]
-    draft = draft_schema(config, [*before, *records], pii=pii)
+    draft = draft_schema(config, [*before, *records], pii=pii, marks=marks)
     pending = scaffold_pending_path(config, root)
     pending.parent.mkdir(parents=True, exist_ok=True)
     pending.touch()
@@ -249,6 +262,7 @@ def run_onboard(
     on_step: OnStep | None = None,
     dbt_profiles_dir: Path | None = None,
     earlier: Sequence[tuple[str, str, str]] | None = None,
+    marks: Mapping[tuple[str, ...], bool] | None = None,
 ) -> OnboardResult:
     """Run extract → schema → load → scaffold-dbt → dbt build for one pipeline.
 
@@ -261,6 +275,7 @@ def run_onboard(
     *earlier* names raw runs to use too, as (interval start, interval end, extract run). The
     schema and dbt models are then made again from all of them, even if there are some, and each
     run is loaded. The new run must have records of its own.
+    *marks* correct the PII tags of a drafted schema (``draft_schema``).
     Callers own approval gating: ``det onboard`` claims and consumes its approval
     around this call. Raises ``OnboardStepError`` at the first failing step, with
     the original exception as ``__cause__``. ``on_step`` errors are logged and
@@ -292,7 +307,8 @@ def run_onboard(
         drafted = earlier is not None or schema_is_placeholder(config, root)
         if drafted:
             old = [runner.raw_dir(config, *run) for run in earlier or ()]
-            done(_write_drafted_schema(config, root, settings, extracted.raw_dir, pii, old))
+            raw_dir = extracted.raw_dir
+            done(_write_drafted_schema(config, root, settings, raw_dir, pii, old, marks))
         else:
             done(f"kept {config.schema_path}")
 

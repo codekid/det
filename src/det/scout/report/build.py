@@ -103,7 +103,7 @@ def fill_in(
         records=records,
         sample=sample,
         fields=fields,
-        masking=[Mask(**one, rule=None, confirmed=False) for one in found.get("masking", [])],
+        masking=[Mask(**one, rule=None) for one in found.get("masking", [])],
         transforms=[],
         acceptance=None,
     )

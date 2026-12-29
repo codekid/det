@@ -82,6 +82,7 @@ def _add_tools(server) -> None:
 
     from det.scout import look, tools  # noqa: PLC0415
     from det.scout.confirm import SAMPLE_PAGES  # noqa: PLC0415
+    from det.scout.mark_tool import mark, undo  # noqa: PLC0415
     from det.scout.pull import pull  # noqa: PLC0415
     from det.scout.sample import MAX_RECORDS, RECORDS, reset, sample  # noqa: PLC0415
     from det.scout.settings import Settings  # noqa: PLC0415
@@ -107,13 +108,34 @@ def _add_tools(server) -> None:
         """
         return tools.change(resolve_workspace(), source, settings, reason, decided_by)
 
-    def scout_undo(source: str, step: int) -> dict[str, Any]:
-        """Take back the last scout_set.
+    async def scout_mark(
+        ctx: Context,
+        source: str,
+        reason: str,
+        personal: list[str] | None = None,
+        not_personal: list[str] | None = None,
+    ) -> dict[str, Any] | InputRequiredResult:
+        """Save what the person said about which fields are personal data.
+
+        Only what they said, never your own guess. personal: fields that are, also to confirm a
+        guess. Their real values are never shown. not_personal: fields that aren't; the person is
+        asked in the app first. A group's name covers all fields in it. Names are as
+        scout_preview shows them, such as owner.user_id. reason: a few words, for the data team.
+        """
+        return await mark(
+            resolve_workspace(), ctx, source, reason, personal or [], not_personal or []
+        )
+
+    async def scout_undo(
+        ctx: Context, source: str, step: int
+    ) -> dict[str, Any] | InputRequiredResult:
+        """Take back the last scout_set or scout_mark.
 
         step: the number in can_undo, from the latest answer about this source. To go further
-        back, call again with the new number.
+        back, call again with the new number. The person is asked first if a field would lose its
+        protection as personal data.
         """
-        return tools.undo(resolve_workspace(), source, step)
+        return await undo(resolve_workspace(), ctx, source, step)
 
     def scout_status(source: str | None = None) -> dict[str, Any]:
         """Show what is set up for a source and what to do next, or list all sources."""
@@ -184,7 +206,7 @@ def _add_tools(server) -> None:
     async def scout_reset(ctx: Context, source: str) -> dict[str, Any] | InputRequiredResult:
         """Delete all samples of a source and the tables made from them, to start over.
 
-        The person is asked first. It can't be undone. The settings and the history stay.
+        The person is asked first. It can't be undone. The settings, marks and history stay.
         """
         return await reset(resolve_workspace(), ctx, source)
 
@@ -204,6 +226,7 @@ def _add_tools(server) -> None:
     for tool in (
         scout_start,
         scout_set,
+        scout_mark,
         scout_undo,
         scout_status,
         scout_inspect,
