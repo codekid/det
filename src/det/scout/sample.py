@@ -28,6 +28,13 @@ RECORDS = 10
 MAX_RECORDS = 200
 _MAX_ASKED = 10  # fields in one question, so that a person reads them all
 _STARTED_OVER = "Started over"
+_MAX_NAMES = 40
+_OTHER_SETTINGS = {
+    "message": "The samples were made with other settings than the ones saved now, so Scout can't "
+    "tell where their records are.",
+    "next_step": "Take the change back with scout_undo, or offer to pull again with scout_pull: "
+    "the new sample replaces them.",
+}
 
 
 async def sample(
@@ -70,12 +77,7 @@ async def sample(
     show = agreed_fields(session, setup, asked)
     found = await read(show)
     if "records" not in found:
-        return {
-            "message": "The samples were made with other settings than the ones saved now, so "
-            "Scout can't tell where their records are.",
-            "next_step": "Take the change back with scout_undo, or offer to pull again with "
-            "scout_pull: the new sample replaces them.",
-        }
+        return dict(_OTHER_SETTINGS)
     _check_names("fields", fields or [], found["fields"])
     if asked:
         if not plain:  # its code could change what a field holds, and must not get the key
@@ -95,6 +97,8 @@ async def sample(
                     "no real values were shown", ", or which fields they'd rather keep private"
                 )
             found = await read(asked)
+            if "records" not in found:  # changed while the person was answering
+                return dict(_OTHER_SETTINGS)
     shown = [one for one, wanted in chosen if wanted]
     return _answer(shown, len(kept) - len(shown), found, asked, show)
 
@@ -107,7 +111,7 @@ def _no_samples(session: Session) -> dict[str, Any]:
         }
     deleted = [e for e in Journal(session).entries() if e.summary.startswith(_STARTED_OVER)]
     if deleted:
-        day = datetime.fromisoformat(deleted[-1].at).astimezone().date()  # the person's own day
+        day = _local_day(deleted[-1].at)
         return {
             "message": f"There are no samples of {session.source_id}: they were deleted on {day}.",
             "next_step": "Offer to get a new one with scout_pull.",
@@ -129,7 +133,9 @@ def _answer(
     that the person had said yes to before this call.
     """
     rows = found["records"]
-    personal = [name for name, kind in found["fields"].items() if kind == "personal"]
+    marked = {name for name, kind in found["fields"].items() if kind == "personal"}
+    # A group stands for all that is in it.
+    personal = [name for name in found["fields"] if name in marked and not _parents(name) & marked]
     message = f"{len(rows)} of {count(found['of'], 'record')}. "
     if asked:
         message += f"Real values: {', '.join(asked)}. Everything else is"
@@ -177,10 +183,17 @@ def _answer(
         "records": rows,
     }
     if personal:
-        answer["never_shown"] = {"why": "marked as personal data", "fields": personal[:40]}
+        answer["never_shown"] = {"why": "marked as personal data", "fields": personal[:_MAX_NAMES]}
+        if len(personal) > _MAX_NAMES:
+            answer["never_shown"]["more_fields"] = len(personal) - _MAX_NAMES
     if different and different["found"]:
         answer["differences"] = {name: value for name, value in different.items() if value}
     return answer
+
+
+def _parents(name: str) -> set[str]:
+    parts = name.split(".")
+    return {".".join(parts[:n]) for n in range(1, len(parts))}
 
 
 def _chosen(kept: list[Sample], first: str | None, last: str | None) -> list[tuple[Sample, bool]]:
@@ -200,9 +213,14 @@ def _chosen(kept: list[Sample], first: str | None, last: str | None) -> list[tup
     ]
 
 
+def _local_day(at: str) -> date:
+    """The day on the person's own calendar. Scout saves times in UTC."""
+    return datetime.fromisoformat(at).astimezone().date()
+
+
 def _days(one: Sample) -> str:
     if not one.dated:
-        return f"pulled {one.run[:10]}"
+        return f"pulled {_local_day(one.run)}"
     last = date.fromisoformat(one.end[:10]) - timedelta(days=1)
     return " to ".join(dict.fromkeys((one.start[:10], last.isoformat())))
 

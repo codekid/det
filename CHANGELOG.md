@@ -14,7 +14,8 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 - Suggested `x-det-pii` tags also cover passwords, bank and tax numbers, usernames and logins, more
   kinds of names (`maiden_name`, `author.name`), blood group, and height, weight, hair and eyes in
-  records about a person. Names in camelCase are recognised too. Existing tags don't change.
+  records about a person, and tokens and API keys. Names in camelCase are recognised too. Existing
+  tags don't change, also those inside a group that would now get a tag of its own.
 
 - `dbt.stg.flatten.depth: 0` keeps every nested object in one column. Needed when a nested
   field name can't be part of a column name, such as `+1`.

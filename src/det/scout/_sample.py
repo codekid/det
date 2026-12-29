@@ -139,13 +139,25 @@ def _mark(path: Path_, marked: Mapping[Path_, str]) -> str | None:
     return next((marked[tidy[:n]] for n in range(1, len(tidy) + 1) if tidy[:n] in marked), None)
 
 
+def _kinds(value: Any) -> set[str]:
+    """Its type. For a list also what it holds, which can change between samples too."""
+    if not isinstance(value, list):
+        return {"empty" if value == "" else _type(value)}
+    kinds: set[str] = set()
+    for item in value:
+        if isinstance(item, list):
+            kinds |= _kinds(item)
+        elif item is not None:
+            kinds.add(f"list of {_type(item)}")
+    return kinds - {"empty"} or {"empty"}
+
+
 def _look_through(days: str, records: list[dict[str, Any]]) -> _Seen:
     seen = _Seen(days)
 
     def look(value: Any, path: Path_) -> None:
         if path:
-            kind = "empty" if value in ("", []) else _type(value)
-            seen.types.setdefault(path, set()).add(kind)
+            seen.types.setdefault(path, set()).update(_kinds(value))
         if isinstance(value, dict):
             if value:
                 seen.filled.add(path)

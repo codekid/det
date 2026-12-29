@@ -698,7 +698,7 @@ def test_a_personal_group_counts_as_one_field(scout: Scout, api: Api) -> None:
     """As in the answer of a pull, which counts the marks in the saved schema."""
     api.body = [{"id": 1, "address": {"city": "a", "geo": {"x": 1}}, "email": "jane@example.com"}]
     found = scout.ok("scout_preview")
-    assert "2 fields may hold personal data" in found["message"]
+    assert "and 3 fields. 2 fields may hold personal data. A personal group" in found["message"]
     assert "personal" in _names(found)["address.city"]
 
 

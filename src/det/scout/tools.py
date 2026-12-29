@@ -25,7 +25,7 @@ from det.runtime.secrets import (
 )
 from det.scaffold.init_source import init_source
 from det.scout.journal import By, Entry, Journal, undoable
-from det.scout.samples import Sample, unfinished
+from det.scout.samples import Sample, left_over, unfinished
 from det.scout.samples import saved as saved_samples
 from det.scout.sandbox import refuse_links
 from det.scout.session import Session, open_session
@@ -48,6 +48,9 @@ _RECENT = 10
 _UNFINISHED = (
     "A pull is running, or was cut off. If it was cut off, the next scout_pull first puts back "
     "what was there."
+)
+_UNFINISHED_RESET = (
+    "Deleting this source's samples was cut off, so real data may still be on this computer."
 )
 GUESSED_MARKS = (
     "Marks for personal data are only a guess and can miss some, so ask about every field."
@@ -284,6 +287,8 @@ def _report(session: Session) -> dict[str, Any]:
             "samples, scout_pull gets another one, and scout_reset deletes them. Scout can't write "
             "the report yet."
         )
+    if cut_off := left_over(session):
+        next_step = f"{_UNFINISHED_RESET} Offer to finish it with scout_reset."
     return {
         "message": f"{done} of {len(steps)} setup steps are done.",
         "next_step": next_step,
@@ -295,6 +300,7 @@ def _report(session: Session) -> dict[str, Any]:
         "last_pull": _line(pulls[-1]) if pulls else None,
         "samples": [_sample(sample) for sample in samples],
         "unfinished_pull": _UNFINISHED if unfinished(session) else None,
+        "unfinished_reset": _UNFINISHED_RESET if cut_off else None,
         "recent": [_line(entry) for entry in entries[-_RECENT:]],
         # An AI that picks up an earlier session may call nothing else.
         "good_to_know": [about_max_pages(saved.get("max_pages")), GUESSED_MARKS],

@@ -41,7 +41,11 @@ _NAME_HINTS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
             "trade_union|biometric|genetic|blood_group|blood_type",
         ),
         ("criminal", "criminal|conviction|offence|offense"),
-        ("credential", "password|passwd|passcode|pin|pin_code|cvv|cvc|security_code"),
+        (
+            "credential",
+            "password|passwd|passcode|pin|pin_code|cvv|cvc|security_code|"
+            "api_?key|access_key|secret_key|private_key|credentials?",
+        ),
         (
             "financial",
             "iban|bank_account|account_number|account_no|routing_number|sort_code|card_number|"
@@ -67,6 +71,8 @@ _NAME_HINTS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     )
 )
 
+# Only as the last word: a ``token_count`` is no secret.
+_SECRET = re.compile(r"(?:^|_)(?:token|secret)$")
 # ``name`` and ``login`` say who someone is only next to a word for a person:
 # ``author.name``, ``author_name``. Matched on the last two names, joined.
 _PERSON_NAME = re.compile(
@@ -257,8 +263,12 @@ def _values_by_path(records: list[dict[str, Any]]) -> dict[FieldPath, list[Any]]
 def _name_hint(path: FieldPath, siblings: set[str]) -> str | None:
     """Category that a field's name suggests. *siblings* are the tidy names next to it."""
     leaf = to_snake_case(path[-1])
-    if hit := next((cat for cat, rx in _NAME_HINTS if rx.search(leaf)), None):
+    # Lowercased too, because postCode is a postcode.
+    names = (leaf, path[-1].lower())
+    if hit := next((cat for cat, rx in _NAME_HINTS if any(map(rx.search, names))), None):
         return hit
+    if _SECRET.search(leaf):
+        return "credential"
     if leaf == "login" or _PERSON_NAME.search("_".join(map(to_snake_case, path[-2:]))):
         return "online_id" if leaf.endswith("login") else "direct"
     if _BODY.search(leaf) and any(map(_ABOUT_A_PERSON.match, siblings)):
@@ -288,8 +298,12 @@ def suggest_pii(
     siblings: dict[FieldPath, set[str]] = {}
     for path, _ in nodes:
         siblings.setdefault(path[:-1], set()).add(to_snake_case(path[-1]))
+    # A tag for the whole group would replace the tags inside it, which someone may have confirmed.
+    holds_carried = {p[:n] for p, _ in nodes if p in carried for n in range(1, len(p))}
     for path, node in nodes:
         if any(path[:i] in tagged for i in range(1, len(path) + 1)):
+            continue
+        if path in holds_carried:
             continue
         if path in carried:
             node[PII_KEY] = carried_nodes[path]

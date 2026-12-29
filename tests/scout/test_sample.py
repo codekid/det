@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
@@ -30,7 +31,7 @@ from test_look import (  # noqa: F401
     scout,
 )
 
-from det.scout import _sample, confirm, run, samples
+from det.scout import _sample, confirm, run, sample, samples
 from det.scout.journal import Journal
 from det.scout.session import Session
 from det.scout.workspace import resolve_workspace
@@ -186,6 +187,25 @@ def test_a_password_is_never_shown(pulled: Scout) -> None:
     assert not pulled.questions
 
 
+def test_a_personal_group_is_named_once_and_the_rest_counted(pulled: Scout) -> None:
+    many = {f"email_{n}": "a" for n in range(45)}
+    _answered({"id": 1, "address": {"city": "a", "geo": {"x": 1}}} | many, JAN_DAYS)
+    hidden = pulled.ok("scout_sample", **JAN)["never_shown"]
+    assert hidden["fields"][0] == "address" and "address.city" not in hidden["fields"]
+    assert len(hidden["fields"]) == 40 and hidden["more_fields"] >= 6
+
+
+def test_days_are_those_of_the_person(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TZ", "America/Chicago")
+    time.tzset()
+    try:
+        one = samples.Sample("2026-12-29T02:05:09.885840Z")
+        assert sample._days(one) == "pulled 2026-12-28"
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
 def test_what_differs_between_samples(pulled: Scout) -> None:
     found = pulled.ok("scout_sample", records=1)  # compared in full anyway
     differs = {(d["field"], d["what"]): d for d in found["differences"]["found"]}
@@ -235,6 +255,18 @@ def test_many_new_names_may_be_a_break() -> None:
     seen = [_sample._look_through(days, [dict.fromkeys(n, 1)]) for days, n in names.items()]
     [found] = _sample._differences(seen, set())["may_break"]
     assert found["from"] == "b" and "many fields" in found["why"]
+
+
+def test_lists_of_another_type_differ() -> None:
+    def compare(*values: object) -> dict:
+        seen = [_sample._look_through(str(n), [{"tags": v}]) for n, v in enumerate(values)]
+        return _sample._differences(seen, set())
+
+    found = compare([1], ["x"])
+    assert found["found"][0]["types"] == {"0": "list of number", "1": "list of text"}
+    assert found["may_break"] == [{"from": "1", "why": "tags has another type"}]
+    for same in (([1], []), ([1], [None]), ([[1]], [[2], []]), ([{"a": 1}], [{"a": 2}])):
+        assert not compare(*same)["may_break"]
 
 
 def test_nothing_pulled_yet(scout: Scout, api: Api) -> None:
@@ -358,7 +390,7 @@ def test_samples_that_changed_while_asking_are_kept(pulled: Scout) -> None:
 def test_a_whole_session(scout: Scout, api: Api) -> None:
     api.body = {"items": JANUARY, "total": 70}
     seen = scout.ok("scout_inspect")
-    assert "The API says there are 70 in total." in seen["message"]
+    assert "as 70, which may be how many there are in total." in seen["message"]
     scout.set(records_at="items", date_filter={"start": "since", "end": "until"})
     assert "3 records" in scout.ok("scout_preview", **JAN)["message"]
     scout.answer = PULL
@@ -434,6 +466,29 @@ def test_a_setup_that_can_not_be_read_deletes_nothing(pulled: Scout) -> None:
     assert pulled.files() == before
 
 
+@pytest.mark.parametrize("text", ["models: [", "models: [jane]", "- jane"])
+def test_an_edited_models_file_deletes_nothing(pulled: Scout, text: str) -> None:
+    models = pulled.root / "dbt/models/silver/_silver__models.yml"
+    models.write_text(text)
+    before = pulled.files()
+    pulled.answer = DELETE
+    assert "nothing was deleted" in pulled.error("scout_reset")
+    assert pulled.files() == before and len(samples.saved(_session())) == 2
+
+
+def test_settings_that_change_while_the_person_answers(
+    pulled: Scout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def agree(*_: object) -> bool:
+        config = pulled.root / "configs/pipelines/acme/widgets.yaml"
+        config.write_text(config.read_text().replace("record_path: items", "record_path: other"))
+        return True
+
+    monkeypatch.setattr(sample, "may_show", agree)
+    found = pulled.ok("scout_sample", real_values=["state"])
+    assert "made with other settings" in found["message"] and "records" not in found
+
+
 def test_a_reset_cut_off_late_can_be_finished(
     pulled: Scout, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -441,11 +496,14 @@ def test_a_reset_cut_off_late_can_be_finished(
         raise KeyboardInterrupt
 
     with monkeypatch.context() as patch:
-        patch.setattr(samples, "_drop_models", stop)
+        patch.setattr(samples, "_rewrite", stop)
         with pytest.raises(KeyboardInterrupt):
             run.start_over(_session(), [one.run for one in samples.saved(_session())])
+    status = pulled.ok("scout_status")
+    assert "was cut off" in status["unfinished_reset"] and "scout_reset" in status["next_step"]
     pulled.answer = DELETE
     pulled.ok("scout_reset")
+    assert pulled.ok("scout_status")["unfinished_reset"] is None
     assert not (pulled.root / "dbt/models/silver/_silver__models.yml").exists()
     assert "nothing to delete" in pulled.ok("scout_reset")["message"]
 

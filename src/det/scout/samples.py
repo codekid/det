@@ -19,6 +19,7 @@ from typing import Any
 
 import yaml
 
+from det.errors import DetConfigError
 from det.logging import get_logger
 from det.runtime.config import load_pipeline_config, resolve_path
 from det.runtime.ids import dbt_model_slug, fs_dataset_parts, sql_names_for_config
@@ -252,7 +253,13 @@ def clear(session: Session) -> None:
     root, models = session.workspace.root, session.workspace.root / "dbt/models/silver"
     # Whatever can fail because of an edited file comes before the first change.
     config = load_pipeline_config(resolve_pipeline_ref(session.source_id, project_root=root).path)
-    table, schema = sql_names_for_config(config), resolve_path(root, config.schema_path).resolve()
+    schema = resolve_path(root, config.schema_path).resolve()
+    shared = {
+        models / "_silver__models.yml": _without_models(session, models / "_silver__models.yml"),
+        models / "sources.yml": _without_table(
+            models / "sources.yml", *sql_names_for_config(config)
+        ),
+    }
     _resetting(session).touch()
     path = _list(session)
     tmp = path.with_suffix(".tmp")
@@ -268,8 +275,8 @@ def clear(session: Session) -> None:
     for sql in (*models.glob("stg_*.sql"), *models.glob("silver_*.sql")):
         if _made_for(session, sql.stem.split("_", 1)[1]):
             sql.unlink()
-    _drop_models(session, models / "_silver__models.yml")
-    _drop_table(models / "sources.yml", *table)
+    for path, text in shared.items():
+        _rewrite(path, text)
     _resetting(session).unlink()
 
 
@@ -294,43 +301,61 @@ def _made_for(session: Session, model: str) -> bool:
     return max(owners, key=len, default=None) == dbt_model_slug(session.source_id)
 
 
-def _drop_models(session: Session, path: Path) -> None:
+def _without_models(session: Session, path: Path) -> str:
+    """The text of *path* without this source's models. Empty if no others are left."""
     if not path.is_file():
-        return
-    doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    models = doc.get("models") or []
-    left = [m for m in models if not _made_for(session, m["name"].removeprefix("silver_"))]
+        return ""
+    text = path.read_text(encoding="utf-8")
+    try:
+        doc = yaml.safe_load(text) or {}
+        models = doc.get("models") or []
+        left = [
+            m for m in models if not _made_for(session, str(m.get("name")).removeprefix("silver_"))
+        ]
+    except (yaml.YAMLError, AttributeError, TypeError):  # its text could quote anything
+        raise DetConfigError(
+            f"{path.name} in dbt/models/silver was edited and can't be read, so nothing was "
+            "deleted. Correct it, then ask for the reset again.",
+            code="scout_models_file",
+        ) from None
     if not left:
-        path.unlink()
-    elif len(left) < len(models):  # written as DET writes it
-        text = yaml.safe_dump(
-            doc | {"models": left}, sort_keys=False, default_flow_style=False, allow_unicode=True
-        )
-        _replace_text(path, text)
+        return ""
+    if len(left) == len(models):
+        return text
+    return yaml.safe_dump(  # as DET writes it
+        doc | {"models": left}, sort_keys=False, default_flow_style=False, allow_unicode=True
+    )
 
 
-def _drop_table(path: Path, source: str, table: str) -> None:
-    """Take one table out of ``sources.yml``, as text: reading and writing it changes its quotes."""
+def _without_table(path: Path, source: str, table: str) -> str:
+    """The text of ``sources.yml`` without one table. Empty if no others are left.
+
+    Not read as YAML, because writing it again would change its quotes.
+    """
     if not path.is_file():
-        return
+        return ""
     text = path.read_text(encoding="utf-8")
     # Two sources can have a table of the same name, so look inside the right one only.
     outer = re.search(rf"(?m)^  - name: {re.escape(source)}\n(?:(?!  - name:).*\n?)*", text)
     if outer is None:
-        return
+        return text
     inner = re.search(
         rf"(?m)^      - name: {re.escape(table)}\n(?:(?! {{0,6}}- name:).*\n?)*", outer[0]
     )
     if inner is None:
-        return
+        return text
     block = outer[0][: inner.start()] + outer[0][inner.end() :]
     if not re.search(r"(?m)^      - name:", block):  # that was its only table
         block = ""
     text = text[: outer.start()] + block + text[outer.end() :]
-    if re.search(r"(?m)^  - name:", text):
+    return text if re.search(r"(?m)^  - name:", text) else ""
+
+
+def _rewrite(path: Path, text: str) -> None:
+    if not text:
+        path.unlink(missing_ok=True)
+    elif text != path.read_text(encoding="utf-8"):
         _replace_text(path, text)
-    else:
-        path.unlink()
 
 
 def _replace_text(path: Path, text: str) -> None:

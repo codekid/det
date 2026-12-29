@@ -92,6 +92,23 @@ def test_names_that_tell_of_a_person():
     assert _suggested(commit) == {"author.name", "committer_name", "login"}
 
 
+def test_camel_case_names_and_secrets():
+    names = ["postCode", "surName", "nickName", "passWord", "apiKey", "access_token", "secret"]
+    names += ["client_secret", "private_key", "sessionToken"]
+    assert _suggested(dict.fromkeys(names, "a")) == set(names)
+    assert not _suggested({"token_count": 1, "key": "a", "secretary_desk": "a"})
+
+
+def test_a_tag_inside_a_group_is_kept_on_redraft():
+    def schema(tag: dict) -> dict:
+        inner = {"type": "object", "properties": {"holder": {"type": "string"} | tag}}
+        return {"type": "object", "properties": {"bank_account": inner}}
+
+    old, new = schema({"x-det-pii": {"category": "direct", "data_subject": True}}), schema({})
+    suggest_pii(new, [], existing=old)
+    assert new == old
+
+
 def test_names_that_tell_of_a_thing():
     parcel = {"name": "a", "height": 1, "weight": 1, "eye_color": "a", "last_login": "a"}
     assert not _suggested(parcel | {"repo": {"name": "a"}, "shipping": "a", "opinion": "a"})
