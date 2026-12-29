@@ -305,6 +305,11 @@ async def run_pull(
                     dated=plan.dated,
                     rows=result["rows"],
                     pages=result["pages"],
+                    # A source's own code decides itself how much to get.
+                    complete=plan.settings_only
+                    and result["full_pages"]
+                    and 1 < result["pages"] < (plan.pages or 0)
+                    and (plan.bounded or not plan.dated),
                 )
                 work.keep([*joins, new])
             return result | {

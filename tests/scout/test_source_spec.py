@@ -34,7 +34,10 @@ SETTINGS: dict[str, Any] = {
 }
 FOUND: dict[str, Any] = {
     "sample": {"records": 3, "names_left_out": 0},
-    "fields": [{"path": "id", "column": "id", "types": ["integer"], "always_present": True}],
+    "fields": [
+        {"path": "id", "column": "id", "types": ["integer"], "always_present": True}
+        | {"unique": True}
+    ],
     "masking": [],
 }
 
@@ -166,7 +169,9 @@ def test_the_spec_of_a_pulled_source(pulled: Scout) -> None:
         "column": "id",
         "types": ["integer"],
         "always_present": True,
+        "unique": True,
     }
+    assert [name for name, one in fields.items() if one["unique"]] == ["id", "note", "email"]
     assert fields["price"]["types"] == ["integer", "string"]
     # null in one record, missing from another, and in a group that was null
     assert not any(fields[name]["always_present"] for name in ("state", "old", "owner.city"))
@@ -239,6 +244,7 @@ def test_names_are_the_apis_own(scout: Scout, api: Api) -> None:
         "column": "none",
         "types": [],
         "always_present": False,
+        "unique": False,
     }
     assert fields["lines"]["always_present"] and not fields["lines[].unitPrice"]["always_present"]
     assert doc["sample"] == {"records": 2, "names_left_out": 2}

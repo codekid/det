@@ -17,17 +17,20 @@ fields:
   column: user_id
   types: [integer]
   always_present: true
+  unique: false
 - path: person.name
   column: person__name
   types: [string]
   always_present: true
+  unique: false
 - path: person.phones[].number
   column: null
   types: [string]
   always_present: true
+  unique: false
 masking:
 - {path: userId, category: personal, rule: null, confirmed: true}
 - {path: person, category: direct, rule: null, confirmed: false}
 - {path: person.name, category: direct, rule: null, confirmed: true}
 transforms: []
-acceptance: null
+acceptance: {file: acceptance.yaml}

@@ -105,6 +105,8 @@ def _website(certificate: Path) -> Iterator[Api]:
             api.agents.append(self.headers.get("User-Agent"))
             status, headers = api.status, api.headers
             body = api.bodies.get(parts.path, api.body)
+            if callable(body):
+                body = body(query)
             if any(self.headers.get(name) != value for name, value in api.wants.items()):
                 status, body = 401, {"error": "invalid key"}
             elif api.moved_to:

@@ -14,6 +14,7 @@ import shutil
 import signal
 import sys
 import threading
+from collections import Counter
 from collections.abc import Mapping
 from contextlib import nullcontext
 from importlib.resources import files
@@ -36,6 +37,7 @@ from det.runtime.config import load_pipeline_config, resolve_path
 from det.runtime.config.pipeline import PipelineConfig
 from det.runtime.discovery import project_sources_dir
 from det.runtime.explain import clean
+from det.runtime.manifest import read_manifest
 from det.runtime.pipelines import resolve_pipeline_ref
 from det.runtime.registry import get_source, register_source
 from det.runtime.settings import DetSettings
@@ -167,6 +169,26 @@ def _setup(options: Mapping[str, Any], root: Path, plain: bool) -> str:
         code = {str(p.relative_to(folder)): p.read_text() for p in folder.rglob("*.py")}
     said = json.dumps([asked, code], sort_keys=True, default=str)
     return hashlib.sha256(said.encode()).hexdigest()
+
+
+def _full_pages(config: PipelineConfig, root: Path, raw_dir: Any) -> bool:
+    """False if skipping records by the page size went past some.
+
+    That happens when the API gives fewer records per page than it was asked for.
+    """
+    paging = config.source.overrides.get("paginator")
+    if not isinstance(paging, dict) or paging.get("type") != "offset":
+        return True
+    source = get_source(config.source.type, project_root=root)
+    manifest: dict[str, Any] = dict(read_manifest(raw_dir))
+    rows = source.records_from_raw(
+        config=config.source.overrides, raw_dir=raw_dir, manifest=manifest
+    )
+    held = Counter(row.filename for row in rows)
+    pages = [held[Path(one["path"]).name] for one in manifest.get("artifacts") or []]
+    size = paging.get("limit")
+    filled = [number for number in pages if number]  # an empty page can end it
+    return all(number == size for number in filled[:-1])
 
 
 def _with_options(config: PipelineConfig, options: Mapping[str, Any]) -> PipelineConfig:
@@ -352,6 +374,7 @@ def main() -> None:
                 "total_rows": done.total_rows,
                 "run": run_name(done.extract.raw_dir.name),
                 "pages": done.extract.artifacts,  # RestApiSource saves each page as one
+                "full_pages": _full_pages(config, root, done.extract.raw_dir),
                 "tables": [f"{layer}_{dbt_model_slug(config.name)}" for layer in ("stg", "silver")],
                 "personal": len(pii_paths(_schema(job["pipeline"], root) or {})),
                 "schema_drafted": done.schema_drafted,

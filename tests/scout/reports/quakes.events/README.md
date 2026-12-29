@@ -57,8 +57,8 @@ Names are the API's own. A dot goes into a group, and `[]` into each item of a l
 | Field | Suggested column | Type | Always there | Personal |
 | --- | --- | --- | --- | --- |
 | `id` | `id` | text | yes |  |
-| `properties.mag` | `properties__mag` | whole number or number | yes |  |
-| `properties.felt` | `properties__felt` | always empty | yes |  |
+| `properties.mag` | `properties__mag` | number | yes |  |
+| `properties.felt` | `properties__felt` | always empty | no |  |
 | `geometry.coordinates` | `geometry__coordinates` | list | yes | maybe |
 | `geometry.coordinates[]` | – | number | yes | maybe |
 
@@ -76,6 +76,7 @@ Names are the API's own. A dot goes into a group, and `[]` into each item of a l
 
 - The request worked, and gave 20 records in 2 samples.
 - The records were saved in tables on the computer of the person who asked, and the tables passed their basic tests.
+- The SQL in `transforms/quakes_events.sql` ran on the sample, and its result passed the checks in `acceptance.yaml`. It was tried on one kind of database, named in the file.
 - **Not checked:** the total number of records, fields that are rare, and how the data changes over time.
 
 ## 8. Open questions
@@ -87,3 +88,5 @@ Names are the API's own. A dot goes into a group, and `[]` into each item of a l
 
 - `README.md`: this page
 - `source-spec.yaml`: the request, the fields and the personal data, for programs
+- `transforms/quakes_events.sql`: SQL that turns raw records into a table with the columns above
+- `acceptance.yaml`: checks that a finished pipeline should pass

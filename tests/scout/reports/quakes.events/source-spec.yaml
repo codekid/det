@@ -19,23 +19,29 @@ fields:
   column: id
   types: [string]
   always_present: true
+  unique: true
 - path: properties.mag
   column: properties__mag
-  types: [integer, number]
+  types: [number]
   always_present: true
+  unique: false
 - path: properties.felt
   column: properties__felt
   types: []
-  always_present: true
+  always_present: false
+  unique: false
 - path: geometry.coordinates
   column: geometry__coordinates
   types: [array]
   always_present: true
+  unique: false
 - path: geometry.coordinates[]
   column: null
   types: [number]
   always_present: true
+  unique: false
 masking:
 - {path: geometry, category: location, rule: null, confirmed: false}
-transforms: []
-acceptance: null
+transforms:
+- {file: transforms/quakes_events.sql, makes: quakes_events}
+acceptance: {file: acceptance.yaml}

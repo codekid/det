@@ -30,6 +30,7 @@ from det.scout.report.spec import (
     Unknown,
     Value,
 )
+from det.scout.report.transform import ACCEPTANCE, mask_around
 from det.scout.samples import Sample
 
 README, SPEC = "README.md", "source-spec.yaml"
@@ -158,6 +159,11 @@ def render(
             "## 9. Files",
             f"- `{README}`: this page",
             f"- `{SPEC}`: the request, the fields and the personal data, for programs",
+            *(
+                f"- `{one.file}`: SQL that turns raw records into a table with the columns above"
+                for one in spec.transforms
+            ),
+            f"- `{ACCEPTANCE}`: checks that a finished pipeline should pass",
         ],
     ]
     return "\n".join(_spaced([line for part in parts for line in part])) + "\n"
@@ -350,10 +356,8 @@ def _type(field: SpecField) -> str:
 
 
 def _personal_word(path: str, masks: Sequence[Mask]) -> str:
-    around = [m for m in masks if path == m.path or path.startswith((f"{m.path}.", f"{m.path}[]"))]
-    if not around:
-        return ""
-    return "yes" if max(around, key=lambda m: len(m.path)).confirmed else "maybe"
+    mask = mask_around(path, masks)
+    return "" if mask is None else "yes" if mask.confirmed else "maybe"
 
 
 def _personal(spec: SourceSpec) -> list[str]:
@@ -391,6 +395,14 @@ def _checked(spec: SourceSpec, samples: Sequence[Sample]) -> list[str]:
         lines.append("- Scout can't tell how many pages came.")
     elif not any(isinstance(request.paging, SinglePage) for request in spec.requests):
         lines.append("- Going to the next page was **not** seen to work: only one page came.")
+    if spec.transforms:
+        lines.append(
+            f"- The SQL in `{spec.transforms[0].file}` ran on the sample, and its result passed "
+            f"the checks in `{ACCEPTANCE}`. It was tried on one kind of database, named in the "
+            "file."
+        )
+    else:
+        lines.append("- Scout couldn't make SQL that works on the sample, so there is none here.")
     lines.append(
         "- **Not checked:** the total number of records, fields that are rare, and how the data "
         "changes over time."

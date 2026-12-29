@@ -45,6 +45,9 @@ class Sample:
     dated: bool = False
     rows: int = 0
     pages: int = 0
+    # Whether these are all the records there were, because Scout saw the last page. False
+    # if it can't tell. One page proves nothing: wrong paging settings look the same.
+    complete: bool = False
 
 
 def _list(session: Session) -> Path:

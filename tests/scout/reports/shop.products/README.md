@@ -63,6 +63,7 @@ No field was marked as personal. That is only a guess, so check them all.
 - The request worked, and gave 60 records in 1 sample.
 - The records were saved in tables on the computer of the person who asked, and the tables passed their basic tests.
 - Going to the next page worked.
+- The SQL in `transforms/shop_products.sql` ran on the sample, and its result passed the checks in `acceptance.yaml`. It was tried on one kind of database, named in the file.
 - **Not checked:** the total number of records, fields that are rare, and how the data changes over time.
 
 ## 8. Open questions
@@ -73,3 +74,5 @@ No field was marked as personal. That is only a guess, so check them all.
 
 - `README.md`: this page
 - `source-spec.yaml`: the request, the fields and the personal data, for programs
+- `transforms/shop_products.sql`: SQL that turns raw records into a table with the columns above
+- `acceptance.yaml`: checks that a finished pipeline should pass

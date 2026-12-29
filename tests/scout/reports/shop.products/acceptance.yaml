@@ -1,0 +1,19 @@
+# Checks for a finished pipeline of shop.products. Written by DET Scout.
+#
+# They are guesses from 60 sampled records, and each sample passes them. If one fails, the check
+# itself may be wrong: look at the data before you change the pipeline.
+#
+# table: the table to check, with the columns that source-spec.yaml suggests
+# unique: the column that looks like the key. null: Scout found none
+# not_null: columns that were never empty in the sample
+# row_counts: how many records the API gave when Scout saw the last page. Records may have been
+# added or deleted since.
+checks_version: 1
+table: shop_products
+unique: id
+not_null:
+- id
+- title
+row_counts:
+- records: 60
+  counted_on: '2026-12-28'
