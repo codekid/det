@@ -382,3 +382,11 @@ def test_low_tier_parent_errors_mask_tagged_children():
         assert caught.value.value == value
         out = redact_coerce_error(caught.value, pub)
         assert (out == str(caught.value)) is shown and (value in out) is shown
+
+
+def test_a_number_in_place_of_a_group_with_tagged_fields_is_masked():
+    paths = {("medical", "subject_id"): "direct"}
+    known = {("medical",): True, ("medical", "subject_id"): False, ("count",): False}
+    out = redact({"medical": [137, None], "count": 3}, paths, known=known)
+    assert out == {"medical": ["[redacted:pii]", None], "count": 3}
+    assert redact({"medical": {"room": 4}}, paths) == {"medical": {"room": 4}}

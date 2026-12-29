@@ -154,7 +154,9 @@ def redact(
             if cat == SUSPECTED and _has_tagged_below(paths, path):
                 return mask(value, "pii")
     if not cat:
-        return value
+        # Tagged fields inside a group: a plain value in its place may be one of them.
+        inside = path and value is not None and _has_tagged_below(paths, path)
+        return mask(value, "pii") if inside else value
     masked = mask(value, cat)
     if cat == SUSPECTED and masked is not value and suspected is not None:
         suspected.add(path)

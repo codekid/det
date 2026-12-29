@@ -375,6 +375,19 @@ def test_an_answer_from_before_the_reset_does_not_count(pulled: Scout) -> None:
     assert [ticket in confirm._shown for ticket in before] == [False, True, True]
 
 
+def test_a_yes_during_a_reset_does_not_count(
+    pulled: Scout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def slow_yes(*_: object) -> bool:
+        confirm.forget_agreed(_session())
+        return True
+
+    pulled.mode = "legacy"
+    monkeypatch.setattr(confirm, "_ask", slow_yes)
+    assert "was reset while waiting" in pulled.error("scout_sample", real_values=["state"])
+    assert not confirm._may_see
+
+
 def test_a_reset_that_is_not_in_the_journal_can_be_finished(
     pulled: Scout, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -420,6 +433,16 @@ def test_only_one_table_leaves_a_shared_file(tmp_path: Path, other: str) -> None
     left = samples._without_table(path, "bronze_acme", "parts_v1")
     assert left == "version: 2\nsources:\n  # ours\n  # someone else's\n" + other
     assert samples._without_table(path, "bronze_none", "parts_v1") == path.read_text()
+
+
+def test_a_source_that_shares_lines_with_another(tmp_path: Path) -> None:
+    path = tmp_path / "sources.yml"
+    path.write_text(
+        "version: 2\nsources: [{name: bronze_acme,\n tables: [{name: widgets_v1}]},\n"
+        " {name: bronze_zeta, tables: [{name: keep_v1}]}]\n"
+    )
+    left = samples._without_table(path, "bronze_acme", "widgets_v1")
+    assert "bronze_acme" not in left and "bronze_zeta" in left and "keep_v1" in left
 
 
 def test_other_sections_of_a_shared_file_stay(pulled: Scout, tmp_path: Path) -> None:

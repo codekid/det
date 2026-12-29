@@ -16,6 +16,7 @@ import getpass
 import secrets as tokens
 import socket
 import time
+from collections import Counter
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -103,6 +104,7 @@ _allowed: set[tuple[Path, str | None, str]] = set()
 # Fields the AI may see real values of, as (project, source, setup, field). With another setup
 # the same name can hold something else. In memory for the same reason.
 _may_see: set[tuple[Path, str, str | None, str]] = set()
+_resets: Counter[tuple[Path, str]] = Counter()  # by project and source
 
 
 async def confirm_and_pull(
@@ -211,6 +213,7 @@ def agreed_fields(session: Session, setup: str | None, fields: Collection[str]) 
 def forget_agreed(session: Session) -> None:
     """After a reset the person is asked about every field again."""
     about = (session.workspace.root, session.source_id)
+    _resets[about] += 1
     _may_see.difference_update([one for one in _may_see if one[:2] == about])
     # A late yes to a question from before the reset must not count either.
     for ticket, (ask, shown_for, *_) in list(_shown.items()):
@@ -246,8 +249,15 @@ async def may_show(
     )
     if _form_needs_second_call(ctx):
         return _question(session, (setup, new), question, _SHOW)
+    about = (session.workspace.root, session.source_id)
+    before = _resets[about]
     if not await _ask(ctx, question, _SHOW):
         return False
+    if _resets[about] != before:  # while the question was open
+        raise ScoutRunError(
+            "The source was reset while waiting for an answer, so no real values were shown.",
+            code="scout_plan_changed",
+        )
     _let_see(session, setup, new)
     return True
 

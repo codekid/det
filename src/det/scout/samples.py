@@ -360,7 +360,11 @@ def _without_table(path: Path, source: str, table: str) -> str:
     # Writing it again changes quotes and drops comments, so only the lines are taken out if
     # that gives the same.
     shorter = _cut_lines(text, *cut)
-    return shorter if dumped and yaml.safe_load(shorter) == yaml.safe_load(dumped) else dumped
+    try:
+        same = bool(dumped) and yaml.safe_load(shorter) == yaml.safe_load(dumped)
+    except yaml.YAMLError:  # its lines hold parts of others too
+        same = False
+    return shorter if same else dumped
 
 
 def _cut_lines(text: str, source: int, table: int | None) -> str:
