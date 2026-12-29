@@ -253,7 +253,7 @@ in SQL gets around masking.
 
 - **Values are shown as shapes** (`aaa 99`), as DET does for any source without a privacy tier.
   `real_values` names fields to show as they are. The person is asked first, once for each field
-  until Scout restarts, because the marks for personal data are only a guess: they come
+  until Scout restarts or the source is reset, because the marks for personal data are only a guess: they come
   from a field's name and from what its values look like.
 - **Fields marked as personal are never shown**, nor are saved keys. In a field that was agreed to,
   text that looks like an email address, phone number, card number or IP address stays hidden.

@@ -139,10 +139,13 @@ def test_real_values_of_the_fields_agreed_to(pulled: Scout, mode: str) -> None:
     assert data["state"] == "open" and data["owner"]["city"] == "Oslo"
     # An address and the key inside a text stay hidden: ok() checks for both.
     assert data["note"].startswith("ask [redacted:suspected], echo ")
-    pulled.ok("scout_sample", real_values=["state"])
-    assert len(pulled.questions) == 1  # agreed to before
-    pulled.ok("scout_sample", real_values=["state", "price"])
+    assert "agreed" not in found["message"]
+    found = pulled.ok("scout_sample", real_values=["state"])
+    assert len(pulled.questions) == 1
+    assert "agreed to state earlier, so Scout didn't ask about it again" in found["message"]
+    found = pulled.ok("scout_sample", real_values=["state", "price"])
     assert "real values of price?" in pulled.questions[1]
+    assert "agreed to state earlier" in found["message"]
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
@@ -312,6 +315,19 @@ def test_start_over_deletes_only_this_source(pulled: Scout, mode: str) -> None:
         found = pulled.ok(tool)
         assert f"they were deleted on {date.today()}" in found["message"]
         assert "scout_pull" in found["next_step"]
+
+
+def test_a_reset_forgets_which_values_may_be_shown(pulled: Scout) -> None:
+    others = {(pulled.root, "zeta.widgets", None, "state")}
+    confirm._may_see.update(others)
+    pulled.ok("scout_sample", real_values=["state"])
+    pulled.answer = NO
+    pulled.ok("scout_reset")
+    setup = samples.saved(_session())[0].setup
+    assert confirm.agreed_fields(_session(), setup, ["state"]) == ["state"]
+    pulled.answer = DELETE
+    pulled.ok("scout_reset")
+    assert confirm._may_see == others
 
 
 def test_a_reset_that_was_cut_off_can_be_finished(

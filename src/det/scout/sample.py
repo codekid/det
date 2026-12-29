@@ -14,7 +14,7 @@ from mcp.server.mcpserver import Context
 from mcp.types import InputRequiredResult
 
 from det.errors import DetConfigError
-from det.scout.confirm import agreed_fields, confirm_reset, declined, may_show
+from det.scout.confirm import agreed_fields, confirm_reset, declined, forget_agreed, may_show
 from det.scout.journal import Journal
 from det.scout.look import Result, chosen_days, count
 from det.scout.run import read_samples, recover_interrupted, start_over
@@ -96,7 +96,7 @@ async def sample(
                 )
             found = await read(asked)
     shown = [one for one, wanted in chosen if wanted]
-    return _answer(shown, len(kept) - len(shown), found, asked)
+    return _answer(shown, len(kept) - len(shown), found, asked, show)
 
 
 def _no_samples(session: Session) -> dict[str, Any]:
@@ -119,9 +119,15 @@ def _no_samples(session: Session) -> dict[str, Any]:
 
 
 def _answer(
-    shown: list[Sample], others: int, found: dict[str, Any], asked: list[str]
+    shown: list[Sample],
+    others: int,
+    found: dict[str, Any],
+    asked: list[str],
+    agreed: list[str],
 ) -> dict[str, Any]:
-    """*others*: how many samples there are besides those *shown*."""
+    """*others*: how many samples there are besides those *shown*. *agreed*: the fields of *asked*
+    that the person had said yes to before this call.
+    """
     rows = found["records"]
     personal = [name for name, kind in found["fields"].items() if kind == "personal"]
     message = f"{len(rows)} of {count(found['of'], 'record')}. "
@@ -130,6 +136,11 @@ def _answer(
     else:
         message += "Values are"
     message += " shown as shapes, not real values."
+    if agreed:
+        message += (
+            f" The person agreed to {', '.join(agreed)} earlier, so Scout didn't ask about "
+            f"{'it' if len(agreed) == 1 else 'them'} again."
+        )
     if left := found["too_long"]:
         message += f" {count(left, 'more record')} would have made the answer too long."
     steps = []
@@ -236,6 +247,7 @@ async def reset(workspace: Workspace, ctx: Context, source: str) -> Result:
         return runs
     if runs is None:
         return declined("nothing was deleted")
+    forget_agreed(session)
     await anyio.to_thread.run_sync(start_over, session, runs)
     what = count(len(runs), "sample") if runs else "what was left"
     entry = Journal(session).append(

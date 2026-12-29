@@ -208,6 +208,12 @@ def agreed_fields(session: Session, setup: str | None, fields: Collection[str]) 
     return [name for name in fields if (*about, name) in _may_see]
 
 
+def forget_agreed(session: Session) -> None:
+    """After a reset the person is asked about every field again."""
+    about = (session.workspace.root, session.source_id)
+    _may_see.difference_update([one for one in _may_see if one[:2] == about])
+
+
 async def may_show(
     session: Session, ctx: Context, setup: str | None, fields: Sequence[str]
 ) -> bool | InputRequiredResult:
@@ -231,7 +237,7 @@ async def may_show(
             f"Let the AI see real values of {', '.join(new)}?",
             f"From {session.source_id}. They leave this computer: the AI's provider gets them too.",
             "Say no if they could hold names or other personal data. A yes lasts until Scout "
-            "restarts.",
+            "restarts or the source is reset.",
         )
     )
     if _form_needs_second_call(ctx):
