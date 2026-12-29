@@ -189,10 +189,22 @@ def _sources_has_table(text: str, table: str) -> bool:
     return re.search(rf"(?m)^\s+- name:\s*{re.escape(table)}\s*$", text) is not None
 
 
-def _sources_has_source(text: str, source_name: str) -> bool:
-    return re.search(
-        rf"(?m)^\s+- name:\s*{re.escape(source_name)}\s*$", text
-    ) is not None
+def _source_span(text: str, source_name: str) -> tuple[int, int] | None:
+    """Where one source's entry starts and ends. Two sources can have a table of the same name."""
+    section = re.search(r"(?m)^sources:.*$", text)
+    first = section and re.compile(r"(?m)^([ \t]*)- ").search(text, section.end())
+    if not first:
+        return None
+    # Only at the indent of the list: a table or column can be named like a source.
+    indent = re.escape(first[1])
+    start = re.compile(rf"(?m)^{indent}- name:\s*{re.escape(source_name)}\s*$").search(
+        text, first.start()
+    )
+    if start is None:
+        return None
+    # Up to the next source, or the next section of the file.
+    end = re.compile(rf"(?m)^(?:{indent}- |[A-Za-z_])").search(text, start.end())
+    return start.start(), end.start() if end else len(text)
 
 
 def _insert_source_block(text: str, source_only: str, *, source_name: str) -> str:
@@ -309,7 +321,8 @@ def _merge_sources_table(
             text,
             count=1,
         )
-    if not _sources_has_source(text, source_name):
+    span = _source_span(text, source_name)
+    if span is None:
         block = _render(
             "sources.yml.j2",
             source_name=source_name,
@@ -327,7 +340,9 @@ def _merge_sources_table(
         actions.append(ScaffoldAction(path=sources_path, action="write", detail=detail))
         return
 
-    if _sources_has_table(text, table):
+    begin, end = span
+    own = text[begin:end]
+    if _sources_has_table(own, table):
         if not force:
             actions.append(
                 ScaffoldAction(path=sources_path, action="skip", detail=f"table {table} exists")
@@ -336,7 +351,7 @@ def _merge_sources_table(
         # Stop at the next peer table (same indent) or a less-indented source
         # entry — not at more-indented ``columns: - name:`` items.
         start_m = re.search(
-            rf"(?m)^(?P<indent>\s*)- name:\s*{re.escape(table)}\s*$", text
+            rf"(?m)^(?P<indent>\s*)- name:\s*{re.escape(table)}\s*$", own
         )
         if start_m is None:
             actions.append(
@@ -353,7 +368,7 @@ def _merge_sources_table(
             rf"(?m)^{re.escape(indent)}- name:\s*{re.escape(table)}\s*\n"
             rf"(?:(?!^\s{{0,{indent_len}}}- name:)[^\n]*\n)*"
         )
-        new_text, n = pattern.subn(table_yaml + "\n", text, count=1)
+        new_text, n = pattern.subn(lambda _: table_yaml + "\n", own, count=1)
         if n == 0:
             actions.append(
                 ScaffoldAction(
@@ -364,9 +379,10 @@ def _merge_sources_table(
             )
             return
         detail = "replace table"
-        text = new_text
+        text = text[:begin] + new_text + text[end:]
     else:
-        text = _append_table_under_source(text, source_name, table_yaml)
+        added = _append_table_under_source(own, source_name, table_yaml)
+        text = text[:begin] + added + text[end:]
         detail = "add table"
 
     if dry_run:
