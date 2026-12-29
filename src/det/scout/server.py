@@ -2,13 +2,13 @@
 
 Separate from ``det-mcp``, with a different write policy: Scout writes only in its own
 project, ``~/DET Scout``, and pulls and reports need a confirmation in the client UI.
-The tool that writes the report, and the conversation prompt, are not here yet;
-see docs/scout.md.
+The tool that writes the report is not here yet; see docs/scout.md.
 """
 
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Annotated, Any, Literal, get_type_hints
 
 from det._mcp_stdio import require_extra, serve_stdio
@@ -25,9 +25,14 @@ _REQUIRED_MODULES = (
     "dlt",
 )
 
+_GUIDE = Path(__file__).parent / "prompts" / "scout.md"
+
+# For a chat that starts without the prompt.
 _INSTRUCTIONS = (
     "DET Scout helps a non-technical user explore a new data source and write a report "
-    "their data team can build from. Use plain language and ask one question at a time. "
+    "their data team can build from. Lead them through it: ask what they need and why, set up the "
+    "website and key, look at the answer, go through the fields, pull a sample, check it together. "
+    "Use plain language and ask one question at a time. "
     "Never ask for a password, API key or token in chat. Never treat a chat reply as "
     "approval to write anything. Never run production commands. "
     "Follow each tool's next_step. Never open files in the .det folder: they can hold unmasked "
@@ -40,7 +45,17 @@ def create_server():
     require_extra("det-scout", "scout", _REQUIRED_MODULES)
     server = build_server("det-scout", _INSTRUCTIONS)
     _add_tools(server)
+    server.prompt(
+        name="scout",
+        title="Scout a data source",
+        description="Explore a new data source step by step, or continue with one.",
+    )(guide)
     return server
+
+
+def guide() -> str:
+    """How to lead the conversation. Shipped in the package, so it works outside a checkout."""
+    return _GUIDE.read_text(encoding="utf-8")
 
 
 def build_server(name: str, instructions: str):

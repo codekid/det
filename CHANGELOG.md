@@ -28,7 +28,8 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   Scout's own sandbox. Samples of different days add up, even if the fields differ, and a failed
   pull leaves them alone. `scout_sample` shows pulled records as shapes, with real values only of
   fields the person agrees to, and says what differs between samples. `scout_reset` deletes a
-  source's samples and what was made from them. It can't write a report yet.
+  source's samples and what was made from them. The MCP prompt `scout` guides an AI app through
+  the conversation, one question at a time. It can't write a report yet.
 
 - `det extract` / `det run` / `det onboard` `--record DIR` / `--replay DIR`: save
   masked `RestApiSource` responses (credential scrubbed, PII-tagged and

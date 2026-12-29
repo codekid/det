@@ -13,10 +13,10 @@ from det.ingestion.jsonl import write_jsonl_partition
 
 
 def main() -> int:
-    typed = importlib.resources.files("det").joinpath("py.typed")
-    if not typed.is_file():
-        print("py.typed missing from package", file=sys.stderr)
-        return 1
+    for name in ("py.typed", "scout/prompts/scout.md"):
+        if not importlib.resources.files("det").joinpath(name).is_file():
+            print(f"{name} missing from package", file=sys.stderr)
+            return 1
 
     with tempfile.TemporaryDirectory() as tmp:
         partition = Path(tmp) / "bronze" / "run"

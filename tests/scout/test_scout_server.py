@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -12,6 +13,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 ENV = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+GUIDE = ROOT / "src/det/scout/prompts/scout.md"
 TOOLS = ["scout_start", "scout_set", "scout_undo", "scout_status", "scout_inspect", "scout_preview"]
 TOOLS += ["scout_pull", "scout_sample", "scout_reset"]
 
@@ -112,6 +114,36 @@ def test_the_newest_protocol_works_over_stdio(tmp_path: Path) -> None:
             return client.protocol_version, [t.name for t in tools.tools]
 
     assert anyio.run(session) == ("2026-07-28", TOOLS)
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_the_conversation_guide_is_a_prompt(mode: str) -> None:
+    pytest.importorskip("mcp")
+    import anyio  # noqa: PLC0415
+    from mcp import Client  # noqa: PLC0415
+
+    from det.scout.server import create_server  # noqa: PLC0415
+
+    async def session() -> tuple[list[str], str]:
+        async with Client(create_server(), mode=mode) as client:
+            listed = await client.list_prompts()
+            assert listed.prompts[0].description and not listed.prompts[0].arguments
+            found = await client.get_prompt("scout")
+            return [p.name for p in listed.prompts], found.messages[0].content.text
+
+    names, text = anyio.run(session)
+    assert names == ["scout"]
+    assert text == GUIDE.read_text(encoding="utf-8")
+
+
+def test_the_guide_covers_every_step_and_tool() -> None:
+    text = GUIDE.read_text(encoding="utf-8")
+    steps = ["Describe", "Connect", "Explore", "Shape", "Pull", "Check", "Report", "Revise"]
+    assert re.findall(r"^### (\d)\. (\w+)$", text, re.MULTILINE) == [
+        (str(number), step) for number, step in enumerate(steps, 1)
+    ]
+    # A tool it names must exist, and a new tool must get a place in it.
+    assert set(re.findall(r"scout_\w+", text)) == set(TOOLS)
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])

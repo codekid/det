@@ -150,6 +150,13 @@ files could still open it, or the sandbox itself, so Scout's instructions must t
 | 7. Report | "Your scouting report is ready" | Render, final masking pass, open the folder |
 | 8. Revise | "The team asked whether you need closed issues" | Reopen session, change, re-render with a changelog entry |
 
+The AI's guide through these steps is `src/det/scout/prompts/scout.md`. `det-scout` offers it as
+the MCP prompt `scout`, which the person picks in their app. It ships in the package, so it works
+outside a DET checkout. The server's short instructions hold the main rules for a chat that starts
+without it. The guide says what this version can't do yet: enter a key on a page (step 2), change a
+personal-data mark or leave out a field unless the API can (step 4), and write the report (step 7).
+Update it when a tool is added; a test checks that it names every tool, and no others.
+
 If a step cannot be fixed (unsupported API, auth never works), Scout still writes a
 **partial report** marked "Discovery incomplete" with everything learned.
 
