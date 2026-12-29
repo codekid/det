@@ -355,7 +355,7 @@ async def confirm_report(
         if answered is None or (answered[1] and answered[0] != draft):
             raise _too_late("written", "report", "The source or the report changed meanwhile, or ")
         return answered[1]
-    replaces = "It replaces the one from before. " if draft.before else ""
+    replaces = "It replaces the one from before. " if draft.there else ""
     if draft.edited:
         replaces = f"Changes someone made to {' and '.join(draft.edited)} will be lost. "
     question = "\n".join(

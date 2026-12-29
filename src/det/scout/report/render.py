@@ -70,7 +70,7 @@ _STOPPED = re.compile(r"^A pull stopped \([^)]*\): ")
 _CUT_OFF = re.compile(r"^A pull was cut off \([^)]*\)\.")
 
 
-_ADDRESS = re.compile(r"[\w.+-]+(?:@|%40)[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}")
+_ADDRESS = re.compile(r"(?<![\w.+-])[\w.+-]+(?:@|%40)[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}")
 _DATE = re.compile(r"(\d{4}-\d\d-\d\d(?:[T ][\d:.+Z-]+)?|\b\d{1,2}[./-]\d{1,2}[./-]\d{4}\b)")
 _DIGITS = re.compile(r"(?<![\w.,/-])[+(]*\d(?:[ ().-]{0,2}\d){6,14}(?!\w)")
 _AMOUNT = re.compile(r"\d{1,7}|\d{1,3}(?:[.,]\d{3})+|(?:19|20)\d\d(?: (?:19|20)\d\d)+")
@@ -100,22 +100,35 @@ def _without_known(text: str) -> str:
     return _REDACTED.sub(HIDDEN, redact_patterns(text))
 
 
-def hide_addresses(spec: SourceSpec) -> SourceSpec:
-    """Without the email addresses in its request. Numbers stay: they can be ids it needs."""
+def cleaned(spec: SourceSpec) -> SourceSpec:
+    """As it goes into the report: its purpose is free text, and its request may hold an address.
+
+    Numbers in the request stay, because they can be ids it needs.
+    """
 
     def hide(value: Any) -> Any:
         if isinstance(value, str):
             return _ADDRESS.sub(HIDDEN, value)
         if isinstance(value, list):
             return [hide(one) for one in value]
-        return {k: hide(v) for k, v in value.items()} if isinstance(value, dict) else value
+        if not isinstance(value, dict):
+            return value
+        found: dict[str, Any] = {}
+        for name, one in value.items():
+            shown, number = hide(name), 2
+            while shown in found:  # two addresses as names
+                shown, number = f"{hide(name)} {number}", number + 1
+            found[shown] = hide(one)
+        return found
 
     names = ("url", "path_values", "query", "headers")
     requests = [
         one.model_copy(update={name: hide(getattr(one, name)) for name in names})
         for one in spec.requests
     ]
-    return spec.model_copy(update={"requests": requests})
+    purpose = spec.source.purpose
+    source = spec.source.model_copy(update={"purpose": clean(purpose) if purpose else None})
+    return spec.model_copy(update={"requests": requests, "source": source})
 
 
 def render(
@@ -285,6 +298,16 @@ def in_place(entries: Sequence[Entry]) -> list[Entry]:
     ]
 
 
+def changed_since(entries: Sequence[Entry], report: Entry) -> bool:
+    """Whether what the report says about the source's history would differ now."""
+    then = [e for e in entries if e.seq <= report.seq]
+
+    def purpose(some: Sequence[Entry]) -> str | None:
+        return next((e.summary for e in reversed(some) if e.kind == "purpose"), None)
+
+    return in_place(then) != in_place(entries) or purpose(then) != purpose(entries)
+
+
 def _steps(entries: Sequence[Entry]) -> list[str]:
     lines = [
         "## 4. Steps taken",
@@ -430,7 +453,10 @@ def _code(value: object) -> str:
     text = " ".join(str(value).split())
     if not text:
         return "(empty)"
-    return f"`` {text} ``" if "`" in text else f"`{text}`"
+    if "`" not in text:
+        return f"`{text}`"
+    fence = "`" * (max(map(len, re.findall("`+", text))) + 1)
+    return f"{fence} {text} {fence}"
 
 
 def _cell(value: object) -> str:

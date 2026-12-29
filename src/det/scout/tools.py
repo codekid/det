@@ -26,6 +26,7 @@ from det.runtime.secrets import (
 from det.scaffold.init_source import init_source
 from det.scout.journal import By, Entry, Journal, undoable
 from det.scout.marks import load_marks, to_saved
+from det.scout.report.render import changed_since
 from det.scout.samples import Sample, left_over, unfinished
 from det.scout.samples import saved as saved_samples
 from det.scout.sandbox import refuse_links
@@ -290,12 +291,13 @@ def _report(session: Session) -> dict[str, Any]:
             "scout_report writes the report for the data team."
         )
     reports = [e for e in entries if e.kind == "report"]
-    if reports and entries[-1] is not reports[-1] and samples and done == len(steps):
+    outdated = bool(reports) and changed_since(entries, reports[-1])
+    if outdated and samples and done == len(steps):
         next_step = (
             "Something changed since the last report. Offer to bring it up to date with "
             "scout_report, after a new scout_pull if the change affects the data."
         )
-    elif reports and entries[-1] is reports[-1]:
+    elif reports and not outdated:
         next_step = (
             f"The report is in the folder {session.report_dir}. If the data team has questions, "
             "change what is needed and write it again with scout_report."

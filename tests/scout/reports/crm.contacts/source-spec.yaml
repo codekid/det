@@ -1,6 +1,6 @@
 spec_version: 1
 unknown: [paging]
-source: {name: crm.contacts, purpose: 'Who to invite | ask *Jo* <b>or</b> jo@example.com, +47 912 34 567'}
+source: {name: crm.contacts, purpose: 'Who to invite | ask *Jo* <b>or</b> [hidden], [hidden]'}
 auth: {type: bearer}
 requests:
 - method: GET

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -29,7 +30,7 @@ from det.scout import mark_tool
 from det.scout.journal import Entry, FileChange, Journal
 from det.scout.report import write
 from det.scout.report.build import fill_in
-from det.scout.report.render import README, SPEC, clean, hide_addresses, in_place, render
+from det.scout.report.render import README, SPEC, changed_since, clean, cleaned, in_place, render
 from det.scout.report.spec import SourceSpec, to_yaml
 from det.scout.samples import Sample
 from det.scout.settings import Settings, from_config, to_config
@@ -163,10 +164,9 @@ def _with_a_key() -> dict[str, Any]:
     }
 
 
-def _made(example: dict[str, Any], *, hide: bool = False) -> tuple[SourceSpec, str]:
+def _made(example: dict[str, Any]) -> tuple[SourceSpec, str]:
     saved = from_config(to_config(Settings(**example["settings"]))) | example.get("by_hand", {})
-    spec = fill_in(example["source"], example["purpose"], saved, example["found"])
-    spec = hide_addresses(spec) if hide else spec
+    spec = cleaned(fill_in(example["source"], example["purpose"], saved, example["found"]))
     text = render(
         spec, example["entries"], example["samples"], example["questions"], date(2026, 12, 29)
     )
@@ -216,13 +216,15 @@ def test_phone_numbers(number: str) -> None:
 def test_values_in_the_request() -> None:
     example = _paged()
     example["by_hand"] = {
-        "query": {"titles": "A|B", "owner": "jane@example.com", "team": "1234567890"},
+        "query": {"titles": "A|B", "owner": "jane@example.com", "team": "1234567890"}
+        | {"a@b.example": 1, "c@d.example": 2, "code": "a``b"},
         "headers": {"User-Agent": "acme jane@example.com"},
         "path": "/@acme.shop/products",
     }
-    _, text = _made(example, hide=True)
+    _, text = _made(example)
     assert "- `titles`: `A|B`" in text and "- `team`: `1234567890`" in text
     assert "jane" not in text and "- `User-Agent`: `acme [hidden]`" in text
+    assert "- `[hidden]`: `1`\n- `[hidden] 2`: `2`\n- `code`: ``` a``b ```" in text
     assert "/@acme.shop/products" in text and "Which one should the pipeline send?" in text
 
 
@@ -231,6 +233,27 @@ def test_steps_that_no_longer_count() -> None:
     again = Entry(2, first.at, "record_path", first.summary, "a guess")
     undone = _step(3, "record_path", "Undid: Set records_at to data", undoes=1)
     assert in_place([first, again, undone]) == []
+
+
+def test_what_puts_a_report_out_of_date() -> None:
+    first = _step(1, "record_path", "Set records_at to data")
+    report = Entry(2, first.at, "report", "Wrote the report.")
+    again = Entry(3, first.at, "record_path", first.summary)
+    mark = _step(4, "pii", "Marked id as personal")
+    back = _step(5, "pii", "Undid: Marked id as personal", undoes=4)
+    assert not changed_since([first, report, again], report)
+    assert changed_since([first, report, mark], report)
+    assert not changed_since([first, report, mark, back], report)
+    assert changed_since([first, report, _step(6, "record_path", "Undid", undoes=1)], report)
+    assert changed_since([first, report, _step(7, "purpose", "Another")], report)
+
+
+def test_a_long_value_takes_no_time() -> None:
+    example = _paged()
+    example["by_hand"] = {"query": {"ids": "a" * 200_000}}
+    started = time.monotonic()
+    _made(example)
+    assert time.monotonic() - started < 5
 
 
 def test_no_open_questions() -> None:
@@ -311,6 +334,53 @@ def test_a_new_day_and_the_open_questions(pulled: Scout, monkeypatch: pytest.Mon
 def _asked(scout: Scout) -> str:
     scout.ok("scout_report")
     return scout.questions[-1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_notes_added_while_asking_are_kept(
+    pulled: Scout, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    pulled.mode, pulled.answer = mode, WRITE
+    pulled.ok("scout_report")
+    readme = pulled.root / "scout" / SOURCE / README
+    readme.write_text("first note")
+    ask = write.confirm_report
+
+    async def slow(session: Any, ctx: Any, draft: Any) -> Any:
+        found = await ask(session, ctx, draft)
+        if ctx.request_state is None:
+            readme.write_text("second note")
+        return found
+
+    monkeypatch.setattr(write, "confirm_report", slow)
+    assert "changed" in pulled.error("scout_report") and readme.read_text() == "second note"
+
+
+def test_both_files_or_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    one, two, new = tmp_path / "one", tmp_path / "two", tmp_path / "new"
+    one.write_text("old")
+    replace = Path.replace
+
+    def stuck(self: Path, target: Path) -> Path:
+        if target == two:
+            raise OSError("disk full")
+        return replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", stuck)
+    with pytest.raises(OSError, match="disk full"):
+        write._replace({one: "1", new: "3", two: "2"})
+    assert one.read_text() == "old" and [p.name for p in tmp_path.iterdir()] == ["one"]
+
+
+def test_a_report_missing_from_the_history_is_written_again(
+    pulled: Scout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pulled.answer = WRITE
+    with monkeypatch.context() as patch:
+        patch.setattr(write.Journal, "append", lambda *_, **__: 1 / 0)
+        pulled.error("scout_report")
+    pulled.ok("scout_report")
+    assert [e.kind for e in Journal(_session()).entries()].count("report") == 1
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])

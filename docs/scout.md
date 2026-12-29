@@ -159,7 +159,7 @@ without it. The guide says what this version can't do yet: enter a key on a page
 a field unless the API can (step 4).
 Update it when a tool is added; a test checks that it names every tool, and no others.
 
-If a step cannot be fixed (unsupported API, auth never works), Scout still writes a
+Later (#153): if a step cannot be fixed (unsupported API, auth never works), Scout still writes a
 **partial report** marked "Discovery incomplete" with everything learned.
 
 ## Tools
@@ -476,8 +476,8 @@ don't know and refuse a version they don't know. The published schema therefore 
 entries, while Scout itself refuses to write one. Until the first release with a report, version 1
 can still change.
 
-**Final masking pass:** `report/redact.py` reruns DET PII masking (`pii.redact`,
-`mask_policy`) over every file. A test fails if any unmasked raw sandbox value
+**Final masking pass (later, #152):** `report/redact.py` will rerun DET PII masking (`pii.redact`,
+`mask_policy`) over every file, with a test that fails if any unmasked raw sandbox value
 appears in the report folder.
 
 ## Sandbox

@@ -27,7 +27,7 @@ from det.scout.report.render import (
     README,
     SPEC,
     clean,
-    hide_addresses,
+    cleaned,
     open_questions,
     render,
 )
@@ -55,7 +55,7 @@ class Draft:
     dropped: tuple[str, ...]  # those of the last report that aren't in this one
     questions: tuple[str, ...]  # with those Scout added
     hidden: bool  # whether something was taken out of the text
-    before: bool  # whether there is a report already
+    there: tuple[tuple[str, str], ...]  # its files now, with a digest of what is in them
     edited: tuple[str, ...]  # its files that someone changed since
 
 
@@ -94,7 +94,7 @@ async def report(
             code="scout_plan_changed",
         )
     await anyio.to_thread.run_sync(_write, session, draft)
-    return _written(session, draft, f"{'Updated' if draft.before else 'Wrote'} the report.")
+    return _written(session, draft, f"{'Updated' if draft.there else 'Wrote'} the report.")
 
 
 async def _draft(session: Session, questions: Sequence[str] | None) -> Draft | None:
@@ -107,15 +107,13 @@ async def _draft(session: Session, questions: Sequence[str] | None) -> Draft | N
         await anyio.to_thread.run_sync(saved_samples, session), key=lambda one: one.start
     )
     # Settings can't hold a key, but one may have been put in the file by hand.
-    spec = hide_addresses(SourceSpec(**scrubbed(spec.model_dump())))
+    spec = cleaned(SourceSpec(**scrubbed(spec.model_dump())))
     last = await anyio.to_thread.run_sync(_last, session)
     earlier = last["questions"]
     asked = tuple(q for q in map(clean, questions) if q) if questions is not None else earlier
-    purpose = spec.source.purpose
-    source = spec.source.model_copy(update={"purpose": clean(purpose) if purpose else None})
-    spec_text = to_yaml(spec.model_copy(update={"source": source}))
+    spec_text = to_yaml(spec)
     undated = render(spec, entries, samples, asked, date.min)
-    before, edited = await anyio.to_thread.run_sync(_before, session, last["files"])
+    there = await anyio.to_thread.run_sync(_there, session)
     return Draft(
         content=_digest(json.dumps([undated, spec_text, asked]).encode()),
         files=((README, render(spec, entries, samples, asked, date.today())), (SPEC, spec_text)),
@@ -124,8 +122,8 @@ async def _draft(session: Session, questions: Sequence[str] | None) -> Draft | N
         dropped=tuple(q for q in earlier if q not in asked),
         questions=tuple(open_questions(spec, asked)),
         hidden=HIDDEN in undated.replace("\\", ""),
-        before=before,
-        edited=edited,
+        there=there,
+        edited=tuple(name for name, digest in there if digest != last["files"].get(name)),
     )
 
 
@@ -150,16 +148,14 @@ def _last(session: Session) -> dict[str, Any]:
         return {"files": {}, "content": "", "questions": ()}
 
 
-def _before(session: Session, wrote: dict[str, str]) -> tuple[bool, tuple[str, ...]]:
-    """Whether there is a report, and which of its files Scout didn't write as they are."""
-    there = [name for name in (README, SPEC) if (session.report_dir / name).exists()]
-    edited = [n for n in there if _digest((session.report_dir / n).read_bytes()) != wrote.get(n)]
-    return bool(there), tuple(edited)
+def _there(session: Session) -> tuple[tuple[str, str], ...]:
+    paths = [session.report_dir / name for name in (README, SPEC)]
+    return tuple((path.name, _digest(path.read_bytes())) for path in paths if path.exists())
 
 
 def _up_to_date(session: Session, draft: Draft) -> bool:
-    there = all((session.report_dir / name).is_file() for name, _ in draft.files)
-    return there and not draft.edited and _last(session)["content"] == draft.content
+    there = len(draft.there) == len(draft.files) and not draft.edited
+    return there and _last(session)["content"] == draft.content
 
 
 def _write(session: Session, draft: Draft) -> None:
@@ -179,27 +175,44 @@ def _write(session: Session, draft: Draft) -> None:
     )["id"]
     claim_approval(root, REPORT_COMMAND, argv, approval, require=True, settings=settings)
     folder.mkdir(parents=True, exist_ok=True)
-    for name, text in draft.files:
-        _replace(folder / name, text)
-    noted = {"files": digests, "content": draft.content, "questions": draft.asked}
-    _replace(_list(session), json.dumps(noted))
+    _replace({folder / name: text for name, text in draft.files})
     consume_approval(root, approval, settings=settings)
     Journal(session).append(
         "report",
-        f"{'Updated' if draft.before else 'Wrote'} the report.",
+        f"{'Updated' if draft.there else 'Wrote'} the report.",
         by="user",
         approval=approval,
     )
+    # Last: without it the next call writes the report again, and records that.
+    noted = {"files": digests, "content": draft.content, "questions": draft.asked}
+    _replace({_list(session): json.dumps(noted)})
 
 
-def _replace(path: Path, text: str) -> None:
-    """Replaced, not written into: it could be a hard link to someone else's file."""
-    tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+def _replace(texts: dict[Path, str]) -> None:
+    """Replace all of the files, or none.
+
+    Not written into: one could be a hard link to someone else's file.
+    """
+    staged = {path: path.with_name(f".{path.name}.{uuid4().hex}.tmp") for path in texts}
+    before = {path: path.read_bytes() if path.exists() else None for path in texts}
+    done: list[Path] = []
     try:
-        tmp.write_bytes(text.encode())
-        tmp.replace(path)
+        for path, tmp in staged.items():
+            tmp.write_bytes(texts[path].encode())
+        for path, tmp in staged.items():
+            tmp.replace(path)
+            done.append(path)
+    except BaseException:
+        for path in done:
+            if (old := before[path]) is None:
+                path.unlink(missing_ok=True)
+            else:
+                staged[path].write_bytes(old)
+                staged[path].replace(path)
+        raise
     finally:
-        tmp.unlink(missing_ok=True)
+        for tmp in staged.values():
+            tmp.unlink(missing_ok=True)
 
 
 def _written(session: Session, draft: Draft, what: str) -> dict[str, Any]:
