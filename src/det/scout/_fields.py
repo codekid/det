@@ -62,13 +62,18 @@ def describe(
     taken = Counter(columns.values())
     names = {_names(path) for path in types if _names(path)}
     marked, _ = _marked(config, root, names, records, marks)
+
+    def confirmed(path: Path_) -> bool:
+        return said(marks, _tidy(_names(path))) is True
+
     masks: dict[Path_, str] = {}
     for path in types:
         # The outermost marked one covers what is inside it.
-        for whole in (path[:n] for n in range(1, len(path) + 1)):
-            if category := _mark(_names(whole), marked):
-                masks[whole] = category
-                break
+        around = [path[:n] for n in range(1, len(path) + 1)]
+        hidden = [(whole, kind) for whole in around if (kind := _mark(_names(whole), marked))]
+        # One that the person named is listed too, in a group that is only a guess.
+        named = [(whole, kind) for whole, kind in hidden if confirmed(whole)]
+        masks.update([*hidden[:1], *named[:1]])
     return {
         "sample": {"records": len(records), "names_left_out": len(left_out)},
         "fields": [
@@ -84,7 +89,7 @@ def describe(
             {
                 "path": _join(path),
                 "category": category,
-                "confirmed": said(marks, _tidy(_names(path))) is True,
+                "confirmed": confirmed(path),
             }
             for path, category in masks.items()
         ],

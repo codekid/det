@@ -20,6 +20,7 @@ from test_sample import PULL, SHOW, _session, pulled, pulled_once  # noqa: F401
 
 from det.errors import DetConfigError, DetError
 from det.scout import confirm, mark_tool
+from det.scout import sample as sample_tool
 from det.scout.journal import Journal
 from det.scout.marks import load_marks, loosened, marks_file, parse_marks, tidy_name
 from det.scout.report.build import source_spec
@@ -165,6 +166,19 @@ def test_the_spec_says_what_was_confirmed(pulled: Scout) -> None:
     ]
 
 
+def test_the_spec_lists_a_confirmed_field_of_a_guessed_group(scout: Scout, api: Api) -> None:
+    api.body = {"items": [{"id": 1, "address": {"city": "Oslo", "unit": "Q"}}]}
+    scout.set(records_at="items")
+    scout.answer = PULL
+    scout.ok("scout_pull")
+    _mark(scout, personal=["address.city"])
+    spec = anyio.run(source_spec, resolve_workspace(), SOURCE)
+    assert [(m.path, m.category, m.confirmed) for m in spec.masking] == [
+        ("address", "location", False),
+        ("address.city", "location", True),
+    ]
+
+
 @pytest.mark.parametrize(
     ("choice", "error"),
     [
@@ -185,10 +199,13 @@ def test_a_damaged_file_stops_everything(pulled: Scout) -> None:
     _mark(pulled, personal=["note"])
     (pulled.root / marks_file(SOURCE)).write_text("marks: {note: maybe}\n")
     assert "can't be read" in pulled.error("scout_sample")
-    for text in ("marks: [a]", "- a", "marks: {1: true}", "marks: {"):
+    (pulled.root / marks_file(SOURCE)).write_bytes(b"marks: {note: true} # \xff")
+    assert "can't be read" in pulled.ok("scout_status")["marks"]["problem"]
+    bad = ("marks: [a]", "- a", "marks: {1: true}", "marks: {", "marks: false", "marks: []")
+    for text in (*bad, "marks: 0", "false", "mark: {note: true}"):
         with pytest.raises(DetConfigError):
             parse_marks(text)
-    assert parse_marks("") == {}
+    assert parse_marks("") == parse_marks("marks:") == {}
 
 
 def test_a_damaged_file_doesnt_hide_that_a_setting_was_saved(scout: Scout) -> None:
@@ -215,6 +232,7 @@ def test_a_group_without_one_of_its_fields(pulled: Scout) -> None:
     # And later that one too, which the person is reminded of.
     _mark(pulled, not_personal=["owner"])
     assert "You marked owner.city." in pulled.questions[-1] and len(pulled.questions) == 2
+    assert Journal(_session()).entries()[-1].summary == "Marked owner as not personal"
     assert _hidden(pulled) == ["email"]
 
 
@@ -240,6 +258,44 @@ def test_a_mark_made_while_asking_isnt_lost(pulled: Scout) -> None:
     with pytest.raises(DetError, match="changed at the same time"):
         mark_tool._save(_session(), choice, choice, "r", agreed=[("owner",)])
     assert load_marks(pulled.root, SOURCE) == {("owner", "city"): True}
+
+
+@pytest.mark.parametrize("agreed", [True, False])
+def test_a_field_marked_while_a_sample_is_read(
+    pulled: Scout, monkeypatch: pytest.MonkeyPatch, agreed: bool
+) -> None:
+    pulled.answer = SHOW
+    if agreed:
+        pulled.ok("scout_sample", real_values=["state"])
+    read, choice = sample_tool.read_samples, {("state",): True}
+
+    async def slow(*args: Any, show: Any, **kwargs: Any) -> dict[str, Any]:
+        found = await read(*args, show=show, **kwargs)
+        if show:  # the real values were read, but not handed over yet
+            mark_tool._save(_session(), choice, choice, "r")
+        return found
+
+    monkeypatch.setattr(sample_tool, "read_samples", slow)
+    text = pulled.error("scout_sample", real_values=["state"])
+    assert "never shows fields marked as personal" in text
+
+
+def test_undoing_a_cleared_mark_ends_what_was_agreed_to(pulled: Scout) -> None:
+    pulled.answer = UNMARK
+    _mark(pulled, not_personal=["email"])
+    pulled.answer = SHOW
+    pulled.ok("scout_sample", real_values=["email"])
+    assert confirm._may_see
+    _undo(pulled)
+    assert not confirm._may_see
+
+
+def test_a_file_with_windows_line_endings(scout: Scout) -> None:
+    _mark(scout, personal=["note"])
+    file = scout.root / marks_file(SOURCE)
+    file.write_bytes(file.read_bytes().replace(b"\n", b"\r\n"))
+    _mark(scout, personal=["city"])
+    assert load_marks(scout.root, SOURCE) == {("note",): True, ("city",): True}
 
 
 def test_a_linked_folder_is_refused(scout: Scout, tmp_path: Path) -> None:

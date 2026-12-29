@@ -28,19 +28,39 @@ def marks_file(source: str) -> str:
 
 
 def load_marks(root: Path, source: str) -> Marks:
-    path = root / marks_file(source)
-    return parse_marks(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return parse_marks(read_text(root / marks_file(source)))
+
+
+def read_text(path: Path) -> str:
+    """The text with its line endings as they are, as the journal compares it."""
+    try:
+        return path.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeDecodeError) as exc:
+        raise _unreadable() from exc
 
 
 def parse_marks(text: str) -> Marks:
     """Never leaves out what it can't read: a mark that got lost would show personal data."""
     try:
-        saved = (yaml.safe_load(text) or {}).get(KEY) or {}
-        if all(isinstance(k, str) and isinstance(v, bool) for k, v in saved.items()):
-            return from_saved(saved)
-    except (yaml.YAMLError, AttributeError):
-        pass
-    raise DetConfigError(
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise _unreadable() from exc
+    if data is None:
+        return {}
+    if not isinstance(data, dict) or KEY not in data:
+        raise _unreadable()
+    saved = {} if data[KEY] is None else data[KEY]
+    if not isinstance(saved, dict) or not all(
+        isinstance(name, str) and isinstance(value, bool) for name, value in saved.items()
+    ):
+        raise _unreadable()
+    return from_saved(saved)
+
+
+def _unreadable() -> DetConfigError:
+    return DetConfigError(
         "The file with the person's choices about personal data can't be read. Take back the "
         "last edit made to it by hand.",
         code="scout_marks_file",

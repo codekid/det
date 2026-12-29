@@ -28,6 +28,7 @@ from det.scout.marks import (
     loosened,
     marks_file,
     parse_marks,
+    read_text,
     said,
     tidy_name,
     to_saved,
@@ -121,8 +122,9 @@ async def undo(workspace: Workspace, ctx: Context, source: str, step: int) -> Re
             return declined("nothing was undone")
         if await anyio.to_thread.run_sync(_weaker_after_undo, session, step) != weaker:
             raise _changed()
+    before = await anyio.to_thread.run_sync(_text, session)
     done = await anyio.to_thread.run_sync(tools.undo, workspace, source, step)
-    if weaker:
+    if await anyio.to_thread.run_sync(_text, session) != before:
         forget_agreed(session)
     return done
 
@@ -143,7 +145,7 @@ def _save(
     if not path.exists():
         tools.create(path, EMPTY)
     for _ in range(_TRIES):
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path)
         marks = parse_marks(text)
         new = with_choices(marks, choices)
         if marks in (new, with_choices(marks, whole)):
@@ -151,7 +153,11 @@ def _save(
         if agreed is not None and not set(loosened(marks, new)) <= set(agreed):
             raise _changed()
         # Not those saved just before, while the person was asked about the others.
-        changed = {name: value for name, value in choices.items() if marks.get(name) is not value}
+        changed = {
+            name: value
+            for name, value in choices.items()
+            if with_choices(marks, {name: value}) != marks
+        }
         parts = [
             f"{_names([p for p in changed if changed[p] is value])} as {what}"
             for value, what in ((True, "personal"), (False, "not personal"))
@@ -170,6 +176,14 @@ def _save(
             if exc.code != "scout_file_changed":
                 raise
     raise _changed()
+
+
+def _text(session: Session) -> str | None:
+    """None if it can't be read, which must not stop the undo of something else."""
+    try:
+        return read_text(session.workspace.root / marks_file(session.source_id))
+    except DetConfigError:
+        return None
 
 
 def _changed() -> DetConflictError:
