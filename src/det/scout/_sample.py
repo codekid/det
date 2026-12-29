@@ -23,8 +23,16 @@ from det.runtime.masking import mask, redact_patterns, shape, suspect
 from det.runtime.naming import apply_naming, to_snake_case
 from det.scaffold.onboard import records_from_run
 from det.scout._look import Path_, _hidden_paths, _safe_name, _type
+from det.scout.marks import Marks, to_names
 from det.validation.jsonschema_validator import load_json_schema
-from det.validation.pii import pii_paths, suggest_pii
+from det.validation.pii import (
+    PERSONAL,
+    PII_KEY,
+    apply_marks,
+    iter_props,
+    pii_paths,
+    suggest_pii,
+)
 
 _MAX_CHARS = 30_000  # of records. An AI app cuts off or refuses a much longer answer.
 _MAX_ITEMS = 5  # shown of each list inside a record
@@ -52,6 +60,7 @@ def sample(
     show: Collection[str],
     only: Collection[str],
     limit: int,
+    marks: Marks,
 ) -> dict[str, Any]:
     """Records of the *samples* marked ``wanted``, and what differs between those.
 
@@ -74,7 +83,7 @@ def sample(
         for path, types in one.types.items():
             kinds.setdefault(path, set()).update(types)
 
-    marked = _marked(config, root, kinds, everything)
+    marked, not_found = _marked(config, root, kinds, everything, marks)
     writer = _Writer(marked, hidden, {tuple(name.split(".")) for name in show})
     wanted = [(one["days"], records) for one, records in read if one["wanted"]]
     rows, left_out = _rows(writer, wanted, [tuple(name.split(".")) for name in only], limit)
@@ -93,6 +102,7 @@ def sample(
             else "value"
             for path, types in fields.items()
         },
+        "marks_not_found": to_names(not_found),
         "differences": _differences(compared, hidden) if len(compared) > 1 else None,
     }
 
@@ -110,8 +120,10 @@ def _marked(
     root: Path,
     paths: Collection[Path_],
     records: list[dict[str, Any]],
-) -> dict[Path_, str]:
-    """Personal fields: those marked in the saved schema, and those that look it now.
+    marks: Marks,
+) -> tuple[dict[Path_, str], list[Path_]]:
+    """Personal fields: those marked in the saved schema, and those that look it now, as corrected
+    by the person. Also which of their *marks* fit no field.
 
     Both, and by their tidy names, because ``field_names`` may have changed since the pull. A
     drafted schema leaves out what is inside a field that is a group in one record and text in
@@ -123,11 +135,19 @@ def _marked(
         for part in path:
             node = node.setdefault("properties", {}).setdefault(part, {})
     suggest_pii(every, records)
+    saved: dict[Path_, str] = {}
+    schema = load_json_schema(resolve_path(root, config.schema_path))
+    for path, category in pii_paths(schema).items():
+        if category != PERSONAL:  # from a mark at the time, which may be gone by now
+            saved.setdefault(_tidy(path), category)
+    for path, node in iter_props(every):
+        if category := saved.get(_tidy(path)):
+            node[PII_KEY] = {"category": category}
+    not_found = apply_marks(every, marks)
     found: dict[Path_, str] = {}
-    for schema in (load_json_schema(resolve_path(root, config.schema_path)), every):
-        for path, category in pii_paths(schema).items():
-            found.setdefault(_tidy(path), category)
-    return found
+    for path, category in pii_paths(every).items():
+        found.setdefault(_tidy(path), category)
+    return found, not_found
 
 
 def _tidy(path: Path_) -> Path_:

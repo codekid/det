@@ -28,7 +28,12 @@ class Workspace:
     @property
     def init_dirs(self) -> tuple[Path, ...]:
         """Project folders Scout creates."""
-        return (pipelines_dir(self.root), self.root / "schemas", self.root / "dbt")
+        return (
+            pipelines_dir(self.root),
+            self.root / "configs" / "personal",  # marks.py
+            self.root / "schemas",
+            self.root / "dbt",
+        )
 
     def ensure(self) -> None:
         """Create the project, and bring its dbt files up to date with this DET version.

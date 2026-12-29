@@ -120,7 +120,7 @@
           "type": "string"
         },
         "category": {
-          "description": "The kind of personal data, such as direct (a name or contact detail), online_id, financial or credential",
+          "description": "The kind of personal data, such as direct (a name or contact detail), online_id, financial or credential. personal: the person who asked said so",
           "title": "Category",
           "type": "string"
         },
@@ -142,7 +142,7 @@
           "title": "Rule"
         },
         "confirmed": {
-          "description": "false: a guess from the field's name and what its values look like",
+          "description": "true: the person who asked said that it is personal. false: a guess from the field's name and what its values look like",
           "title": "Confirmed",
           "type": "boolean"
         }

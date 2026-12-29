@@ -7,7 +7,7 @@ set per pipeline by ``classification.tier`` (see ``det.mcp.pii.mask_policy``).
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from det.runtime.naming import to_snake_case
@@ -30,6 +30,7 @@ def rank(cat: str | None) -> int:
     if cat == SUSPECTED:
         return 1
     return 2 if cat in SHAPE_ONLY else 3
+
 
 # Name hints, matched on ``_``-separated tokens of the leaf name (after snake_case).
 _NAME_HINTS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
@@ -177,6 +178,58 @@ def data_subject_paths(schema: dict[str, Any]) -> list[str]:
     return [".".join(path) for path in data_subject_fields(schema)]
 
 
+def guess_from_name(path: FieldPath) -> str | None:
+    """The category that the names in *path* suggest, for the field or a group it is in."""
+    schema: dict[str, Any] = {}
+    node = schema
+    for part in path:
+        node = node.setdefault("properties", {}).setdefault(part, {})
+    suggest_pii(schema, [])
+    return next(iter(pii_paths(schema).values()), None)
+
+
+# For a field that a person marked and nothing else suggests. Other categories are guesses.
+PERSONAL = "personal"
+
+
+def apply_marks(schema: dict[str, Any], marks: Mapping[FieldPath, bool]) -> list[FieldPath]:
+    """Change the tags in *schema* to what a person said about the fields.
+
+    *marks* has tidy names, and ``False`` for a field that isn't personal. A longer path wins
+    over the group it is in. Returns the marks for which there is no field.
+    """
+    nodes: dict[FieldPath, list[dict[str, Any]]] = {}
+    for path, node in iter_props(schema):
+        nodes.setdefault(tuple(to_snake_case(part) for part in path), []).append(node)
+
+    def take(path: FieldPath) -> Any:
+        """Remove the tag of *path*. An empty one is a tag too."""
+        found = [node.pop(PII_KEY) for node in nodes.get(path, []) if PII_KEY in node]
+        return {"category": _category(found[0])} if found else None
+
+    def give(path: FieldPath, tag: Any) -> None:
+        for node in nodes[path]:
+            node.setdefault(PII_KEY, dict(tag))
+
+    for path, personal in sorted(marks.items(), key=lambda one: len(one[0])):
+        if path not in nodes:
+            continue
+        above = [path[:n] for n in range(1, len(path))]
+        if personal:
+            if not any(PII_KEY in node for p in above for node in nodes.get(p, [])):
+                give(path, {"category": PERSONAL})
+            continue
+        for group in above:  # its tag goes to everything else in it
+            if tag := take(group):
+                for inside in nodes:
+                    if inside[:-1] == group and inside != path:
+                        give(inside, tag)
+        for inside in nodes:
+            if inside[: len(path)] == path:
+                take(inside)
+    return [path for path in marks if path not in nodes]
+
+
 def suggested_paths(schema: dict[str, Any]) -> list[str]:
     """Dotted paths whose tag still has ``suggested: true`` (not yet confirmed)."""
     return sorted(
@@ -201,17 +254,15 @@ _CHECKS = (
     (
         "direct",
         "card_number",
-        lambda t: bool(_CARD.match(t))
-        and 13 <= len(d := re.sub(r"\D", "", t)) <= 19
-        and _luhn(d),
+        lambda t: bool(_CARD.match(t)) and 13 <= len(d := re.sub(r"\D", "", t)) <= 19 and _luhn(d),
     ),
     ("online_id", "ipv4", lambda t: bool(_IPV4.match(t))),
     (
         "direct",
         "phone",
-        lambda t: bool(_PHONE.match(t))
-        and 10 <= len(re.sub(r"\D", "", t)) <= 15
-        and not t.isdigit(),
+        lambda t: (
+            bool(_PHONE.match(t)) and 10 <= len(re.sub(r"\D", "", t)) <= 15 and not t.isdigit()
+        ),
     ),
 )
 

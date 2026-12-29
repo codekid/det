@@ -25,6 +25,7 @@ from det.runtime.secrets import (
 )
 from det.scaffold.init_source import init_source
 from det.scout.journal import By, Entry, Journal, undoable
+from det.scout.marks import load_marks, to_saved
 from det.scout.samples import Sample, left_over, unfinished
 from det.scout.samples import saved as saved_samples
 from det.scout.sandbox import refuse_links
@@ -53,7 +54,8 @@ _UNFINISHED_RESET = (
     "Deleting this source's samples was cut off, so real data may still be on this computer."
 )
 GUESSED_MARKS = (
-    "Marks for personal data are only a guess and can miss some, so ask about every field."
+    "Marks for personal data are only a guess and can miss some, so ask about every field, and "
+    "save the answers with scout_mark."
 )
 _PLUGIN_IMPORTS = {
     "from __future__ import annotations",
@@ -87,9 +89,9 @@ def start(workspace: Workspace, source: str, purpose: str) -> dict[str, Any]:
         ) from exc
     refuse_links(Session(workspace, source))  # before anything is written
     session = open_session(workspace, source)
-    created = _create(_plugin_path(session), new.plugin_text)
+    created = create(_plugin_path(session), new.plugin_text)
     # Last, because the source exists once this file does.
-    created = _create(_pipeline_path(session), new.pipeline_text or "") or created
+    created = create(_pipeline_path(session), new.pipeline_text or "") or created
     journal = Journal(session)
     purposes = [e.summary for e in journal.entries() if e.kind == "purpose"]
     if purposes[-1:] != [purpose.strip()]:
@@ -255,7 +257,7 @@ def _plugin_path(session: Session) -> Path:
     return session.workspace.root / "sources" / provider / f"{name}.py"
 
 
-def _create(path: Path, text: str) -> bool:
+def create(path: Path, text: str) -> bool:
     """Write a new file. False if there is one already, which is left alone."""
     path.parent.mkdir(parents=True, exist_ok=True)
     # Written elsewhere first, so that stopping half-way can't leave part of a file.
@@ -296,6 +298,7 @@ def _report(session: Session) -> dict[str, Any]:
         "purpose": next((e.summary for e in reversed(entries) if e.kind == "purpose"), None),
         "settings": saved,
         "steps": steps,
+        "marks": _marks(session),
         "can_undo": {"step": last.seq, "what": last.summary} if last else None,
         "last_pull": _line(pulls[-1]) if pulls else None,
         "samples": [_sample(sample) for sample in samples],
@@ -304,6 +307,17 @@ def _report(session: Session) -> dict[str, Any]:
         "recent": [_line(entry) for entry in entries[-_RECENT:]],
         # An AI that picks up an earlier session may call nothing else.
         "good_to_know": [about_max_pages(saved.get("max_pages")), GUESSED_MARKS],
+    }
+
+
+def _marks(session: Session) -> dict[str, Any]:
+    try:
+        marks = to_saved(load_marks(session.workspace.root, session.source_id))
+    except DetConfigError as exc:  # no reason to hide what else there is to say
+        return {"problem": str(exc)}
+    return {
+        "personal": [name for name, personal in marks.items() if personal],
+        "not_personal": [name for name, personal in marks.items() if not personal],
     }
 
 

@@ -60,13 +60,13 @@ saved turns out to be wrong, take it back with scout_undo.
 
 Use scout_preview to see the fields. Describe them in groups, in plain words, and ask whether
 anything they need is missing. As a question of its own, ask which fields could be about a person,
-and name the ones you suspect. The marks for personal data are only a guess.
+and name the ones you suspect. The marks for personal data are only a guess. Save the answer with
+scout_mark: only what the person said, never your own view. Scout asks them before a mark is
+removed. Never suggest removing one yourself.
 
 Scout itself can't leave a field out. Some APIs can, with a setting that names the wanted fields:
 if the documentation has one, save it with scout_set, check it with scout_preview, and say that new
 fields won't show up by themselves. If there is none, say that the field will be in the sample.
-Scout can't change a personal-data mark yet either. Say so if one is wrong, and that the data team
-should be told.
 
 ### 5. Pull
 

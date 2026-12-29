@@ -84,12 +84,16 @@ class _ResetAnswer(BaseModel):
     answer: Literal["No, cancel", "Yes, delete it"] = Field(title="Delete this data?")
 
 
+class _UnmarkAnswer(BaseModel):
+    answer: Literal["No, cancel", "Yes, not personal"] = Field(title="Not personal data?")
+
+
 @dataclass(frozen=True)
 class _Ask:
     """A kind of question. The form has a yes that says what it agrees to."""
 
     name: str
-    form: type[_Answer | _KeyAnswer | _ContactAnswer | _ShowAnswer | _ResetAnswer]
+    form: type[_Answer | _KeyAnswer | _ContactAnswer | _ShowAnswer | _ResetAnswer | _UnmarkAnswer]
     yes: str
 
 
@@ -98,13 +102,14 @@ _SEND_KEY = _Ask("key", _KeyAnswer, "Yes, send it")
 _CONTACT = _Ask("website", _ContactAnswer, "Yes, contact it")
 _SHOW = _Ask("values", _ShowAnswer, "Yes, show them")
 _RESET = _Ask("reset", _ResetAnswer, "Yes, delete it")
+_UNMARK = _Ask("marks", _UnmarkAnswer, "Yes, not personal")
 # Which websites Scout may contact, in which project, and with which key (None: without one).
 # Only in memory: the AI could edit a file.
 _allowed: set[tuple[Path, str | None, str]] = set()
 # Fields the AI may see real values of, as (project, source, setup, field). With another setup
 # the same name can hold something else. In memory for the same reason.
 _may_see: set[tuple[Path, str, str | None, str]] = set()
-_resets: Counter[tuple[Path, str]] = Counter()  # by project and source
+_forgotten: Counter[tuple[Path, str]] = Counter()  # how often, by project and source
 
 
 async def confirm_and_pull(
@@ -211,11 +216,11 @@ def agreed_fields(session: Session, setup: str | None, fields: Collection[str]) 
 
 
 def forget_agreed(session: Session) -> None:
-    """After a reset the person is asked about every field again."""
+    """After a reset or a new mark the person is asked about every field again."""
     about = (session.workspace.root, session.source_id)
-    _resets[about] += 1
+    _forgotten[about] += 1
     _may_see.difference_update([one for one in _may_see if one[:2] == about])
-    # A late yes to a question from before the reset must not count either.
+    # A late yes to a question from before that must not count either.
     for ticket, (ask, shown_for, *_) in list(_shown.items()):
         if (ask, shown_for) == (_SHOW, session):
             del _shown[ticket]
@@ -250,12 +255,13 @@ async def may_show(
     if _form_needs_second_call(ctx):
         return _question(session, (setup, new), question, _SHOW)
     about = (session.workspace.root, session.source_id)
-    before = _resets[about]
+    before = _forgotten[about]
     if not await _ask(ctx, question, _SHOW):
         return False
-    if _resets[about] != before:  # while the question was open
+    if _forgotten[about] != before:  # while the question was open
         raise ScoutRunError(
-            "The source was reset while waiting for an answer, so no real values were shown.",
+            "The source was reset while waiting for an answer, or its marks for personal data "
+            "changed, so no real values were shown.",
             code="scout_plan_changed",
         )
     _let_see(session, setup, new)
@@ -265,6 +271,36 @@ async def may_show(
 def _let_see(session: Session, setup: str | None, fields: Sequence[str]) -> None:
     about = (session.workspace.root, session.source_id, setup)
     _may_see.update((*about, name) for name in fields)
+
+
+async def may_unmark(
+    session: Session,
+    ctx: Context,
+    fields: Sequence[tuple[str, ...]],
+    weaker: Sequence[tuple[str, ...]],
+    likely: str,
+) -> bool | InputRequiredResult:
+    """Whether *fields* may lose their protection. *likely* says why they are hidden.
+
+    *weaker* are the marks this changes. A yes only counts for the same ones.
+    """
+    asked = (tuple(fields), tuple(weaker))
+    if ctx.request_state is not None:
+        answered = _take(session, ctx, ctx.request_state, _UNMARK)
+        if answered is None or answered[0] != asked:
+            raise _too_late("changed", "change")
+        return answered[1]
+    names = ", ".join(".".join(path) for path in fields)
+    question = "\n".join(
+        (
+            f"Stop hiding {names} as personal data?",
+            f"From {session.source_id}, with everything inside. {likely}".rstrip(),
+            "After a yes, the AI may ask you to show real values, and the report won't hide them.",
+        )
+    )
+    if _form_needs_second_call(ctx):
+        return _question(session, asked, question, _UNMARK)
+    return await _ask(ctx, question, _UNMARK)
 
 
 async def confirm_reset(
@@ -285,7 +321,7 @@ async def confirm_reset(
         (
             f"Delete {what} of {session.source_id} from this computer?",
             "This can't be undone. The tables and fields made from the data go too.",
-            "The settings and the history stay.",
+            "The settings, marks and history stay.",
         )
     )
     if _form_needs_second_call(ctx):

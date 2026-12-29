@@ -151,12 +151,14 @@ class Journal:
         reason: str,
         files: Mapping[str, Mapping[str, Any]],
         by: By = "user",
+        expected: Mapping[str, str] | None = None,
     ) -> Entry:
         """Set values in project YAML files and record them as one decision.
 
         *files* maps a project-relative file to its config path → value pairs. Either all
         files change or none do. When every value is already set, only the decision is
-        recorded and there is nothing to undo.
+        recorded and there is nothing to undo. *expected* is the text of files that the values
+        were worked out from: if one has changed since, nothing does (``scout_file_changed``).
         """
         if kind == "pull":
             raise ValueError("record a pull with append(), which checks its approval")
@@ -174,6 +176,11 @@ class Journal:
                 original = _read(paths[file])
                 if original is None:
                     raise DetNotFoundError(f"{file} does not exist.", code="scout_file_not_found")
+                if original != (expected or {}).get(file, original):
+                    raise DetConflictError(
+                        f"{file} was changed at the same time, so nothing was saved. Try again.",
+                        code="scout_file_changed",
+                    )
                 doc = YamlDoc(original)
                 change = _apply(doc, file, values)
                 if change.after:

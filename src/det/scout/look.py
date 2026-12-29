@@ -126,18 +126,32 @@ async def preview(
     looks = f" {count(personal, 'field')} may hold personal data." if personal else ""
     if inside:
         looks += " A personal group, such as an address, counts as one field."
+    lost = marks_not_found(found)
     return {
         "message": f"The first page has {count(found['records'], 'record')} and "
         f"{count(fields, 'field')}.{looks} Nothing was saved.",
-        "next_step": "Show the person the fields. Ask whether anything is missing, and which "
-        f"fields hold personal data. {GUESSED_MARKS} Then offer to get a sample with scout_pull.",
+        "next_step": f"{lost}Show the person the fields. Ask whether anything is missing, "
+        f"and which fields hold personal data. {GUESSED_MARKS} Then offer to get a "
+        "sample with scout_pull.",
         "website": plan.host,
         "key_name": plan.credential,
         "max_pages": plan.max_pages,
         "about_max_pages": about_max_pages(plan.max_pages),
         **(days if saved.get("date_filter") else {}),
-        **_only(found, "fields", "more_fields", "fields_already_saved", "tables"),
+        **_only(
+            found, "fields", "more_fields", "fields_already_saved", "tables", "marks_not_found"
+        ),
     }
+
+
+def marks_not_found(found: Mapping[str, Any]) -> str:
+    """A field can also be missing because it is rare, so this is no error."""
+    if not (names := found.get("marks_not_found")):
+        return ""
+    return (
+        f"The person's choice about {', '.join(names)} fits no field here. Check the name, and "
+        "correct it with scout_mark if it is wrong. "
+    )
 
 
 async def _ask_api(

@@ -12,6 +12,8 @@ from det.runtime.check import _pii_findings, _retention_findings
 from det.runtime.config import ClassificationConfig, RetentionConfig, load_pipeline_config
 from det.scaffold.dbt import scaffold_dbt
 from det.validation.pii import (
+    apply_marks,
+    iter_props,
     pii_paths,
     suggest_pii,
     suggested_paths,
@@ -281,3 +283,63 @@ def test_unreadable_existing_schema_warning_hides_source_text(tmp_path: Path):
     out = schema_from_sample_dry_run(pipeline="demo.things", records=RECORDS, root=tmp_path)
     (warning,) = [w for w in out["warnings"] if "unreadable" in w]
     assert "alice" not in warning and "line" in warning
+
+
+def _tags(marks: dict[str, bool], tagged: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """Tags of a record with an address and a list of people, after *marks*."""
+
+    def group(*names: str) -> dict:
+        return {"type": "object", "properties": {name: {"type": "string"} for name in names}}
+
+    new = {"properties": {"address": group("city", "street"), "uni": {"type": "string"}}}
+    new["properties"]["address"]["properties"]["geo"] = group("lat", "lng")
+    new["properties"]["People"] = {"type": "array", "items": group("fullName", "team")}
+    nodes = {".".join(path): node for path, node in iter_props(new)}
+    for name, category in tagged.items():
+        nodes[name]["x-det-pii"] = category
+    lost = apply_marks(new, {tuple(name.split(".")): said for name, said in marks.items()})
+    return {".".join(p): c for p, c in pii_paths(new).items()}, [".".join(p) for p in lost]
+
+
+@pytest.mark.parametrize(
+    ("marks", "tagged", "left"),
+    [
+        ({"uni": True}, {}, {"uni": "personal"}),
+        ({"uni": True}, {"uni": "direct"}, {"uni": "direct"}),
+        ({"uni": False}, {"uni": "direct"}, {}),
+        # One field of a marked group: the rest stays marked.
+        (
+            {"address.city": False},
+            {"address": "location"},
+            {"address.street": "location", "address.geo": "location"},
+        ),
+        (
+            {"address.geo.lat": False},
+            {"address": "location"},
+            {
+                "address.city": "location",
+                "address.street": "location",
+                "address.geo.lng": "location",
+            },
+        ),
+        # A whole group, and one field of it that is personal after all.
+        ({"address": False}, {"address.city": "location"}, {}),
+        ({"address": False, "address.city": True}, {"address": "x"}, {"address.city": "personal"}),
+        (
+            {"address": True, "address.city": False},
+            {},
+            {"address.street": "personal", "address.geo": "personal"},
+        ),
+        # Tidy names, and items of a list.
+        ({"people.full_name": False}, {"People": "direct"}, {"People.team": "direct"}),
+        ({"people.full_name": True}, {}, {"People.fullName": "personal"}),
+    ],
+)
+def test_a_persons_choice_corrects_the_tags(
+    marks: dict[str, bool], tagged: dict[str, str], left: dict[str, str]
+) -> None:
+    assert _tags(marks, tagged) == (left, [])
+
+
+def test_a_choice_that_fits_no_field_is_reported() -> None:
+    assert _tags({"unii": True}, {"uni": "direct"}) == ({"uni": "direct"}, ["unii"])
