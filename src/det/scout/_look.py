@@ -96,7 +96,7 @@ def _records(
     is_list = isinstance(records, list)
     if is_list and not all(isinstance(record, dict) for record in records):
         return {"answer": "mixed"}  # a pull would drop what isn't a record
-    fields, more, _ = _describe(records if is_list else [records], _MAX_FIELDS)
+    fields, more, *_ = _describe(records if is_list else [records], _MAX_FIELDS)
     found: dict[str, Any] = {
         "records": len(records) if is_list else None,
         "fields": fields,
@@ -104,6 +104,10 @@ def _records(
         "paging": paging,
         "total_at": _total(body, len(records), place) if is_list else None,
     }
+    if found["total_at"]:
+        total = dig(body, found["total_at"])
+        if scrub_secrets(str(total)) == str(total):  # a key can be a number
+            found["total"] = total
     # The place is made of names from the answer, which can hold data like any other.
     if isinstance(paging, dict) and not _safe_place(
         paging.get("next_url_path") or paging.get("cursor_path")
@@ -176,7 +180,7 @@ def preview(config: PipelineConfig, root: Path, interval: Interval) -> dict[str,
     schema = load_json_schema(resolve_path(root, config.schema_path)) if kept else draft.schema
     tags = {tuple(tag["path"].split(".")): tag["category"] for tag in draft.pii}
     named = [apply_naming(record, config.bronze.naming) for record in records]
-    fields, more, personal = _describe(
+    fields, more, personal, inside = _describe(
         named, _MAX_FIELDS, tags=tags, hide=_hidden_paths(records, named)
     )
     return {
@@ -184,6 +188,7 @@ def preview(config: PipelineConfig, root: Path, interval: Interval) -> dict[str,
         "fields": fields,
         "more_fields": more,
         "personal": personal,
+        "inside_personal": inside,
         "fields_already_saved": kept,
         "tables": [Path(m["path"]).stem for m in dbt_plan(config, schema, root)["models"]],
     }
@@ -219,6 +224,8 @@ def _hidden_paths(raw: Iterable[Any], named: Iterable[Any], at: Path_ = ()) -> s
     """
     found: set[Path_] = set()
     for old, new in zip(raw, named, strict=True):
+        if isinstance(old, list):
+            found |= _hidden_paths(old, new, at)
         if not isinstance(old, dict):
             continue
         kept = [(str(key), value) for key, value in old.items() if key is not None]
@@ -268,10 +275,11 @@ def _describe(
     skip: Path_ | None = None,
     tags: Mapping[Path_, str] | None = None,
     hide: Set[Path_] = frozenset(),
-) -> tuple[list[dict[str, str]], int, int]:
+) -> tuple[list[dict[str, str]], int, int, int]:
     """Each field's name, type and shape, how many didn't fit, and how many may be personal.
 
-    Personal ones come first if not all fit.
+    A personal group counts as one field, as in the saved schema. Last is how many of the fields
+    are inside one. Personal ones come first if not all fit.
     """
     types: dict[Path_, list[str]] = {}
     shapes: dict[Path_, str] = {}
@@ -302,15 +310,18 @@ def _describe(
     for record in records:
         look(record, ())
     out: list[dict[str, str]] = []
-    hidden, personal = False, 0
+    hidden, personal, inside = False, set[Path_](), 0
     for path, kinds in types.items():
-        looks = next((c for p, c in (tags or {}).items() if path[: len(p)] == p), None)
-        personal += looks is not None
+        at = next((p for p in tags or {} if path[: len(p)] == p), None)
+        looks = tags[at] if tags and at else None
+        if at:
+            personal.add(at)
         name = ".".join(_safe_name(part) for part in path)
         if _HIDDEN in name or any(path[:n] in hide for n in range(1, len(path) + 1)):
             hidden = True
             continue
         field = {"name": name, "type": " or ".join(k for k in kinds if k != "empty") or "empty"}
+        inside += at is not None and at != path
         if looks:
             field["personal"] = looks
         elif path in shapes and shapes[path] != "bool":
@@ -320,7 +331,7 @@ def _describe(
         out.append({"name": _HIDDEN, "type": "names that look like data"})
     if len(out) > limit:
         out.sort(key=lambda field: "personal" not in field)
-    return out[:limit], max(0, len(out) - limit), personal
+    return out[:limit], max(0, len(out) - limit), len(personal), inside
 
 
 def _type(value: Any) -> str:

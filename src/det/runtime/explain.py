@@ -116,9 +116,13 @@ def _explain(
 
 
 def safe_error(
-    exc: BaseException, root: Path | None = None, *, schema: dict[str, Any] | None = None
+    exc: BaseException,
+    root: Path | None = None,
+    *,
+    schema: dict[str, Any] | None = None,
+    show_code: bool = True,
 ) -> str:
-    """``explain_error`` as one line."""
+    """``explain_error`` as one line. *show_code*: end with the line of code that raised it."""
     found = explain_error(exc, root or Path(), schema=schema)
     details, text = found["details"], found["error"]
     if "status" in details:
@@ -130,7 +134,7 @@ def safe_error(
     ]
     if facts:
         text += f" ({'; '.join(facts)})"
-    if details.get("where"):
+    if show_code and details.get("where"):
         last = details["where"][-1]
         text += f" at {last['file']}:{last['line']}: {last['code']}"
         if types := last.get("variables"):

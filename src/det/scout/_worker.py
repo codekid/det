@@ -1,7 +1,8 @@
 """The process behind ``det.scout.run``: one job, reported as JSON lines on stdout.
 
-The job is a ``plan``, ``pull``, ``inspect`` or ``preview``. All but a plan
-first ask for the source's credential, and get one JSON line back on stdin.
+The job is a ``plan``, ``pull``, ``inspect``, ``preview`` or ``sample``. All but a plan
+first ask for the source's credential, and get one JSON line back on stdin. A sample only uses
+it to hide it, and doesn't ask if the source has code of its own.
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ from det.runtime.settings import DetSettings
 from det.scaffold.dbt import dbt_model_slug
 from det.scaffold.onboard import run_onboard
 from det.scout._look import inspect, preview
+from det.scout._sample import sample
 from det.scout.explain import dbt_log_size, explain
 from det.scout.plan import config_digest, host_url, url_host
 from det.scout.samples import run_name
@@ -50,6 +52,7 @@ from det.sources.http import HttpError
 from det.sources.http_json import source_credential_names, stop_at_page_cap
 from det.sources.rest import RestApiSource, rest_request
 from det.validation.jsonschema_validator import load_json_schema
+from det.validation.pii import pii_paths
 
 logger = get_logger(__name__)
 
@@ -267,6 +270,23 @@ def main() -> None:
         if job["task"] == "plan":
             send(plan=plan | {"config_digest": digest})
             return
+        if job["task"] == "sample":
+            # Other settings could look for the records in another place.
+            if job["settings_only"]:  # no code here that could take the key
+                send(credential=plan["credentials"])
+                for value in json.loads(answers.get()).values():
+                    hide_value(value)  # an API may repeat the key it was sent, also as a name
+            same = [one for one in job["samples"] if one["setup"] == plan["setup"]]
+            what = {key: job[key] for key in ("show", "only", "limit")}
+            found = sample(config, root, samples=same, **what) if same else {}
+            send(
+                result=found
+                | {
+                    "credentials": plan["credentials"],
+                    "other_settings": len(job["samples"]) - len(same),
+                }
+            )
+            return
         # A plugin's options can also come from places the digest doesn't cover.
         approved = {"config_digest": digest, "host": plan["host"], "max_pages": plan["max_pages"]}
         if job.get("setup"):  # it also decides which samples are combined
@@ -322,6 +342,7 @@ def main() -> None:
                 "run": run_name(done.extract.raw_dir.name),
                 "pages": done.extract.artifacts,  # RestApiSource saves each page as one
                 "tables": [f"{layer}_{dbt_model_slug(config.name)}" for layer in ("stg", "silver")],
+                "personal": len(pii_paths(_schema(job["pipeline"], root) or {})),
                 "schema_drafted": done.schema_drafted,
                 "scaffolded": done.scaffolded,
             }

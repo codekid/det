@@ -21,6 +21,9 @@ def explain(
     """``error``, ``code`` and ``details`` for *exc*, raised by a run in the project *root*."""
     found = explain_error(exc, root, schema=schema, names_reviewed=False)
     details = found["details"]
+    # Lines of the source's own code help to correct it. DET's own don't.
+    if where := [at for at in details.pop("where", []) if not at["file"].startswith("det/")]:
+        details["where"] = where
     if isinstance(exc, OnboardStepError):
         details["step"] = exc.step
     if found["code"] == "dbt_failed":

@@ -231,7 +231,7 @@ def test_look_at_an_api_from_first_question_to_preview(scout: Scout, api: Api, m
         f"Send your saved key ACME_API_KEY to {api.site}?\n"
         "This name leads to a private address, probably in your own network. "
         "Scout needs it to look at acme.widgets. It won't save any data.\n"
-        "Say yes only if the key is for this website. Scout asks again after a restart."
+        "Say yes only if the key is for this website. A yes lasts until Scout restarts."
     ]
     assert api.keys == [f"Bearer {KEY}"] * 3
 
@@ -368,7 +368,7 @@ def test_a_public_website_is_asked_about_once(scout: Scout, api: Api, mode: str)
         f"Let Scout contact {api.site}?\n"
         "This name leads to a private address, probably in your own network. "
         "It will look at acme.widgets there, without a key. It won't save any data.\n"
-        "Say yes only if you expected this website. Scout asks again after a restart."
+        "Say yes only if you expected this website. A yes lasts until Scout restarts."
     ]
     assert api.keys == [None, None]
 
@@ -692,6 +692,14 @@ def test_personal_fields_are_counted_even_if_they_do_not_fit(scout: Scout, api: 
     found = scout.ok("scout_preview")
     assert "1 field may hold personal data" in found["message"] and found["more_fields"] == 11
     assert "personal" in _names(found)["email"]
+
+
+def test_a_personal_group_counts_as_one_field(scout: Scout, api: Api) -> None:
+    """As in the answer of a pull, which counts the marks in the saved schema."""
+    api.body = [{"id": 1, "address": {"city": "a", "geo": {"x": 1}}, "email": "jane@example.com"}]
+    found = scout.ok("scout_preview")
+    assert "and 3 fields. 2 fields may hold personal data. A personal group" in found["message"]
+    assert "personal" in _names(found)["address.city"]
 
 
 def test_a_field_in_the_last_record_is_shown(scout: Scout, api: Api) -> None:

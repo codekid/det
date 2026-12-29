@@ -55,7 +55,8 @@ def test_a_sample_stops_quietly_and_is_recorded(pages: Scout, api: Api, mode: st
     pages.mode = mode
     found = pages.ok("scout_pull")
     assert "a sample of 6 records from 3 pages. There may be more." in found["message"]
-    assert "only a sample" in found["next_step"] and "can't show the data" in found["next_step"]
+    assert "only a sample" in found["next_step"] and "scout_sample" in found["next_step"]
+    assert "1 field is marked as personal data" in found["message"]
     assert (found["records"], found["pages"]) == (6, 3) and "first_day" not in found
     assert found["tables"] == ["stg_acme__widgets", "silver_acme__widgets"]
     assert [path for path, _, _ in api.asked] == ["/v1/widgets", "/p2", "/p3"]

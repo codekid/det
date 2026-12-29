@@ -25,7 +25,7 @@ from det.runtime.secrets import (
 )
 from det.scaffold.init_source import init_source
 from det.scout.journal import By, Entry, Journal, undoable
-from det.scout.samples import Sample, unfinished
+from det.scout.samples import Sample, left_over, unfinished
 from det.scout.samples import saved as saved_samples
 from det.scout.sandbox import refuse_links
 from det.scout.session import Session, open_session
@@ -48,6 +48,9 @@ _RECENT = 10
 _UNFINISHED = (
     "A pull is running, or was cut off. If it was cut off, the next scout_pull first puts back "
     "what was there."
+)
+_UNFINISHED_RESET = (
+    "Deleting this source's samples was cut off, so real data may still be on this computer."
 )
 GUESSED_MARKS = (
     "Marks for personal data are only a guess and can miss some, so ask about every field."
@@ -100,7 +103,7 @@ def change(
     workspace: Workspace, source: str, settings: Settings, reason: str, decided_by: By
 ) -> dict[str, Any]:
     """Save choices about a source as one step that can be undone."""
-    session = _existing(workspace, source)
+    session = existing(workspace, source)
     if not settings.model_fields_set:
         raise DetConfigError("Give at least one setting to change.", code="scout_no_settings")
     if not reason.strip():
@@ -124,7 +127,7 @@ def change(
 
 def undo(workspace: Workspace, source: str, step: int) -> dict[str, Any]:
     """Take back *step*, which must be the latest change that is still in place."""
-    session = _existing(workspace, source)
+    session = existing(workspace, source)
     entry = Journal(session).undo(seq=step)
     found = _report(session)
     return found | {"message": f"{entry.summary}. {found['message']}"}
@@ -133,7 +136,7 @@ def undo(workspace: Workspace, source: str, step: int) -> dict[str, Any]:
 def status(workspace: Workspace, source: str | None) -> dict[str, Any]:
     """Where a source stands, or which sources there are."""
     if source is not None:
-        return _report(_existing(workspace, source))
+        return _report(existing(workspace, source))
     folder = workspace.root / ".det" / "scout"
     names = sorted(p.name for p in folder.glob("*.*") if _started(workspace, p.name))
     if not names:
@@ -158,7 +161,7 @@ def find_setup(
     *changes* are source options for one request, under DET's names. They come back third, with
     the saved query parameters added.
     """
-    session = _existing(workspace, source)
+    session = existing(workspace, source)
     text, _ = Journal(session).with_config(_pipeline_file(source))
     overrides = _options(YamlDoc(text))
     options = dict(changes)
@@ -225,7 +228,7 @@ def _started(workspace: Workspace, source: str) -> bool:
     return session.journal_path.is_file() and _pipeline_path(session).is_file()
 
 
-def _existing(workspace: Workspace, source: str) -> Session:
+def existing(workspace: Workspace, source: str) -> Session:
     _check_name(source)
     if not _started(workspace, source):
         raise DetNotFoundError(
@@ -274,14 +277,18 @@ def _report(session: Session) -> dict[str, Any]:
     last = undoable(entries)
     steps, next_step = _steps(session, saved)
     done = sum(step["done"] for step in steps)
-    pulls = [e for e in entries if e.kind == "pull"]
+    samples = saved_samples(session)
+    pulls = [e for e in entries if e.kind == "pull"] if samples else []  # none after a reset
     # Not after a change or a failure: the sample may be from other settings.
     news = [e for e in entries if e.changes or e.undoes is not None or e.kind in ("pull", "error")]
     if pulls and news[-1] is pulls[-1] and done == len(steps):
         next_step = (
-            "A sample was pulled (last_pull). Scout can't show it or write the report yet, so tell "
-            "the person that is as far as this version goes. scout_pull gets another sample."
+            "A sample was pulled (last_pull). scout_sample shows records and what differs between "
+            "samples, scout_pull gets another one, and scout_reset deletes them. Scout can't write "
+            "the report yet."
         )
+    if cut_off := left_over(session):
+        next_step = f"{_UNFINISHED_RESET} Offer to finish it with scout_reset."
     return {
         "message": f"{done} of {len(steps)} setup steps are done.",
         "next_step": next_step,
@@ -291,8 +298,9 @@ def _report(session: Session) -> dict[str, Any]:
         "steps": steps,
         "can_undo": {"step": last.seq, "what": last.summary} if last else None,
         "last_pull": _line(pulls[-1]) if pulls else None,
-        "samples": [_sample(sample) for sample in saved_samples(session)],
+        "samples": [_sample(sample) for sample in samples],
         "unfinished_pull": _UNFINISHED if unfinished(session) else None,
+        "unfinished_reset": _UNFINISHED_RESET if cut_off else None,
         "recent": [_line(entry) for entry in entries[-_RECENT:]],
         # An AI that picks up an earlier session may call nothing else.
         "good_to_know": [about_max_pages(saved.get("max_pages")), GUESSED_MARKS],

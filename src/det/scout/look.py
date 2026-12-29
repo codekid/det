@@ -81,8 +81,15 @@ async def inspect(
     steps += look_up
     if not settings and not look_up and records != 0:
         steps.append("Then call scout_preview to see what a pull would get.")
+    # Told apart by its name only, so it may count something else.
+    total = (
+        f" It gives {found['total_at']} as {found['total']}, which may be how many there are in "
+        "total."
+        if found.get("total")
+        else ""
+    )
     return {
-        "message": f"{plan.host} answered with {what} and {count(fields, 'field')}. "
+        "message": f"{plan.host} answered with {what} and {count(fields, 'field')}.{total} "
         "Nothing was saved.",
         "next_step": " ".join(steps),
         "suggested_settings": settings,
@@ -114,8 +121,11 @@ async def preview(
         }
     if "bad_names" in found:
         return _bad_names(found["bad_names"], found["original_helps"])
-    fields, personal = len(found["fields"]) + found["more_fields"], found["personal"]
+    inside, personal = found["inside_personal"], found["personal"]
+    fields = len(found["fields"]) + found["more_fields"] - inside
     looks = f" {count(personal, 'field')} may hold personal data." if personal else ""
+    if inside:
+        looks += " A personal group, such as an address, counts as one field."
     return {
         "message": f"The first page has {count(found['records'], 'record')} and "
         f"{count(fields, 'field')}.{looks} Nothing was saved.",

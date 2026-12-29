@@ -1,8 +1,9 @@
 # DET Scout
 
 **Status:** in progress. `det-scout` can set up a source (`scout_start`, `scout_set`,
-`scout_undo`, `scout_status`), look at an API's answer (`scout_inspect`, `scout_preview`) and pull a
-sample (`scout_pull`), but can't show the sample or write a report yet. Work is tracked in the
+`scout_undo`, `scout_status`), look at an API's answer (`scout_inspect`, `scout_preview`), pull a
+sample (`scout_pull`), show it (`scout_sample`) and start over (`scout_reset`), but can't write a
+report yet. Work is tracked in the
 [DET Scout epic (#172)](https://github.com/codekid/det/issues/172) and the
 "DET Scout" GitHub Project.
 
@@ -42,6 +43,7 @@ src/det/scout/
   workspace.py     # Scout's own DET project, ~/DET Scout
   project/         # dbt project and macros installed there
   secret_names.py  # which secrets a run may get, and masking them
+  sample.py        # scout_sample and scout_reset; _sample.py reads the samples
   explain.py       # dbt errors, on top of det.runtime.explain
   run.py           # plans and pulls in a separate process with a chosen environment
   plan.py          # what one pull will do; shown, approved and enforced
@@ -166,10 +168,10 @@ Every tool returns plain-language `message` and `next_step` plus structured data
 | `scout_set(source, settings, reason, decided_by)` | Scout's own config + journal | — (undoable) | scaffolders |
 | `scout_pull(source, first_day?, last_day?, pages?)` | Sandbox + journal | Elicitation | onboard chain |
 | `scout_status(source?)` | — | — | saved settings, journal, `secret_status` |
-| `scout_sample(question)` | — | — | `sample_raw`, `query_analytics` |
+| `scout_sample(source, first_day?, last_day?, fields?, real_values?, records?)` | — | Before real values of a field are shown | raw answers, DET's masking |
 | `scout_report()` | Report folder | Elicitation | `report/` |
 | `scout_undo(source, step)` | Config + journal | — | journal |
-| `scout_reset()` | Deletes session sandbox data | Elicitation | new |
+| `scout_reset(source)` | Deletes the source's samples and what was made from them + journal | Elicitation | new |
 | `scout_settings()` | User settings | — | `config.py` |
 | `scout_doctor()` | — | — | checks below |
 
@@ -196,7 +198,7 @@ The AI picks the website, so a mistake could lead anywhere, and could give a key
 Both tools therefore ask the person before Scout first contacts a website (`may_contact`), in the
 same form or browser page as a pull. If the source has a key, one question covers both. A yes to a
 website alone is not a yes to sending a key there. The yes is kept in memory for each project, so
-Scout asks again after a restart. A pull always asks its own question.
+A yes lasts until Scout restarts. A pull always asks its own question.
 
 The question warns if the website's name leads to a private address, or if Scout couldn't look it
 up. That takes a DNS lookup before the answer, and the name could lead elsewhere later. Internal
@@ -241,6 +243,32 @@ Two things to know:
   which key and website to name. Scout never writes such code: someone put it in the project.
 - **Scout can't tell two accounts apart.** Saving another account's key under the same name adds
   its samples to those of the first. Use another name for the key: that starts over.
+
+`scout_sample` shows pulled records, 10 unless told otherwise and 200 at most, taken in turn from
+each sample. It stops earlier if the answer would get too long for an AI app, and says how many
+records it left out. It contacts no website. The process that reads the samples gets
+the key only to hide it, in case the API repeated it, and not at all if the source has code of its
+own; such a source shows shapes only. Scout takes no SQL from the AI, because renaming a column
+in SQL gets around masking.
+
+- **Values are shown as shapes** (`aaa 99`), as DET does for any source without a privacy tier.
+  `real_values` names fields to show as they are. The person is asked first, once for each field
+  until Scout restarts or the source is reset, because the marks for personal data are only a guess: they come
+  from a field's name and from what its values look like.
+- **Fields marked as personal are never shown**, nor are saved keys. In a field that was agreed to,
+  text that looks like an email address, phone number, card number or IP address stays hidden.
+- **With two or more samples it says what differs**, from every record of those it shows: fields missing from some
+  samples, sometimes empty, or of another type. It reads the raw answers for this, not the tables,
+  which have one type for each field: there, a price that became text is text in every sample.
+  A changed type, or many fields gone and new at once, is called a possible break. The data team
+  decides whether that needs a new `wire_version`; Scout never changes it.
+- **Samples made with other settings** than the saved ones can't be read, because the records may be
+  in another place.
+
+`scout_reset` deletes a source's raw and bronze data, DuckDB file, run log, drafted schema and dbt
+models, after a yes. In the dbt files that all sources share, only this source's part goes. The
+settings, journal, approvals and receipts stay. The list of samples is emptied first, so if a reset
+is cut off, asking for it again finishes it, and no half-deleted sample is ever shown.
 
 After a no, every tool tells the AI that the person saw the question, and not to press for a yes.
 

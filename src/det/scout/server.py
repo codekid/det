@@ -2,7 +2,7 @@
 
 Separate from ``det-mcp``, with a different write policy: Scout writes only in its own
 project, ``~/DET Scout``, and pulls and reports need a confirmation in the client UI.
-The tools that show data and write the report, and the conversation prompt, are not here yet;
+The tool that writes the report, and the conversation prompt, are not here yet;
 see docs/scout.md.
 """
 
@@ -31,8 +31,8 @@ _INSTRUCTIONS = (
     "Never ask for a password, API key or token in chat. Never treat a chat reply as "
     "approval to write anything. Never run production commands. "
     "Follow each tool's next_step. Never open files in the .det folder: they can hold unmasked "
-    "data. This version can set up a source, look at its answers and pull a sample, but can't show "
-    "the sample or write the report yet: say so instead of improvising the steps another way."
+    "data. This version can set up a source, look at its answers, and pull, show and delete "
+    "samples, but can't write the report yet: say so instead of improvising the steps another way."
 )
 
 
@@ -52,6 +52,7 @@ def build_server(name: str, instructions: str):
     return SafeServer(
         name,
         root=lambda: resolve_workspace().root,
+        show_code=False,  # the person can't use it, and it hides the message
         log_level="WARNING",
         instructions=instructions,
         # confirm.py has its own, shorter limit, and says what to do when it runs out.
@@ -67,6 +68,7 @@ def _add_tools(server) -> None:
     from det.scout import look, tools  # noqa: PLC0415
     from det.scout.confirm import SAMPLE_PAGES  # noqa: PLC0415
     from det.scout.pull import pull  # noqa: PLC0415
+    from det.scout.sample import MAX_RECORDS, RECORDS, reset, sample  # noqa: PLC0415
     from det.scout.settings import Settings  # noqa: PLC0415
     from det.scout.workspace import resolve_workspace  # noqa: PLC0415
 
@@ -144,11 +146,40 @@ def _add_tools(server) -> None:
         """
         return await pull(resolve_workspace(), ctx, source, first_day, last_day, pages)
 
+    async def scout_sample(
+        ctx: Context,
+        source: str,
+        first_day: str | None = None,
+        last_day: str | None = None,
+        fields: list[str] | None = None,
+        real_values: list[str] | None = None,
+        records: Annotated[int, Field(ge=1, le=MAX_RECORDS)] = RECORDS,
+    ) -> dict[str, Any] | InputRequiredResult:
+        """Show some pulled records, and what differs between samples. Contacts no website.
+
+        Values are shown as their shape: aaa 99 is a word and a number. real_values names fields
+        to show as they are, such as status; the person is asked first. Leave out any that could
+        hold names or other personal data. Fields marked as personal are never shown. fields gives
+        only those fields or groups. first_day and last_day pick the samples that hold those days.
+        """
+        return await sample(
+            resolve_workspace(), ctx, source, first_day, last_day, fields, real_values, records
+        )
+
+    async def scout_reset(ctx: Context, source: str) -> dict[str, Any] | InputRequiredResult:
+        """Delete all samples of a source and the tables made from them, to start over.
+
+        The person is asked first. It can't be undone. The settings and the history stay.
+        """
+        return await reset(resolve_workspace(), ctx, source)
+
     # Their annotations are looked up when they are added.
     names = {
         "Annotated": Annotated,
         "Field": Field,
         "SAMPLE_PAGES": SAMPLE_PAGES,
+        "MAX_RECORDS": MAX_RECORDS,
+        "RECORDS": RECORDS,
         "Any": Any,
         "Literal": Literal,
         "Settings": Settings,
@@ -163,6 +194,8 @@ def _add_tools(server) -> None:
         scout_inspect,
         scout_preview,
         scout_pull,
+        scout_sample,
+        scout_reset,
     ):
         tool.__annotations__ = get_type_hints(tool, localns=names, include_extras=True)
         server.add_tool(tool)

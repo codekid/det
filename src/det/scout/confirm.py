@@ -1,6 +1,7 @@
 """Ask the person before a pull, record their yes as an approval, then pull.
 
-Also asks before Scout first contacts a website or sends it a key (``may_contact``).
+Also asks before Scout first contacts a website or sends it a key (``may_contact``), shows the AI
+real values (``may_show``), or deletes samples (``confirm_reset``).
 
 The question goes to the client's own form, or to a page in the browser if it has none. Never
 to the chat, where the model could answer it.
@@ -15,7 +16,8 @@ import getpass
 import secrets as tokens
 import socket
 import time
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -52,7 +54,7 @@ from det.scout.session import Session
 
 # Plans shown in a form and not answered yet, by one-time ticket. Taking a plan out when its
 # answer arrives means one yes can't start two pulls, even if the client repeats the call.
-_shown: dict[str, tuple[_Ask, Session, PullPlan, float]] = {}
+_shown: dict[str, tuple[_Ask, Session, Any, float]] = {}
 _MAX_SHOWN = 20
 _ANSWER_SECONDS = 10 * 60
 _LOOKUP_SECONDS = 3
@@ -74,21 +76,35 @@ class _ContactAnswer(BaseModel):
     answer: Literal["No, cancel", "Yes, contact it"] = Field(title="Contact this website?")
 
 
+class _ShowAnswer(BaseModel):
+    answer: Literal["No, cancel", "Yes, show them"] = Field(title="Show real values?")
+
+
+class _ResetAnswer(BaseModel):
+    answer: Literal["No, cancel", "Yes, delete it"] = Field(title="Delete this data?")
+
+
 @dataclass(frozen=True)
 class _Ask:
     """A kind of question. The form has a yes that says what it agrees to."""
 
     name: str
-    form: type[_Answer] | type[_KeyAnswer] | type[_ContactAnswer]
+    form: type[_Answer | _KeyAnswer | _ContactAnswer | _ShowAnswer | _ResetAnswer]
     yes: str
 
 
 _PULL = _Ask("pull", _Answer, "Yes, pull this data")
 _SEND_KEY = _Ask("key", _KeyAnswer, "Yes, send it")
 _CONTACT = _Ask("website", _ContactAnswer, "Yes, contact it")
+_SHOW = _Ask("values", _ShowAnswer, "Yes, show them")
+_RESET = _Ask("reset", _ResetAnswer, "Yes, delete it")
 # Which websites Scout may contact, in which project, and with which key (None: without one).
 # Only in memory: the AI could edit a file.
 _allowed: set[tuple[Path, str | None, str]] = set()
+# Fields the AI may see real values of, as (project, source, setup, field). With another setup
+# the same name can hold something else. In memory for the same reason.
+_may_see: set[tuple[Path, str, str | None, str]] = set()
+_resets: Counter[tuple[Path, str]] = Counter()  # by project and source
 
 
 async def confirm_and_pull(
@@ -188,6 +204,103 @@ async def may_contact(session: Session, ctx: Context, plan: PullPlan) -> bool | 
     return True
 
 
+def agreed_fields(session: Session, setup: str | None, fields: Collection[str]) -> list[str]:
+    """Those of *fields* that the person has agreed to show, in samples made with *setup*."""
+    about = (session.workspace.root, session.source_id, setup)
+    return [name for name in fields if (*about, name) in _may_see]
+
+
+def forget_agreed(session: Session) -> None:
+    """After a reset the person is asked about every field again."""
+    about = (session.workspace.root, session.source_id)
+    _resets[about] += 1
+    _may_see.difference_update([one for one in _may_see if one[:2] == about])
+    # A late yes to a question from before the reset must not count either.
+    for ticket, (ask, shown_for, *_) in list(_shown.items()):
+        if (ask, shown_for) == (_SHOW, session):
+            del _shown[ticket]
+
+
+async def may_show(
+    session: Session, ctx: Context, setup: str | None, fields: Sequence[str]
+) -> bool | InputRequiredResult:
+    """Whether the AI may see real values of *fields*. Asks about those not agreed to yet.
+
+    The caller has checked that they are fields of this source and not marked as personal. A tool
+    must return an ``InputRequiredResult`` as it is (see ``confirm_and_pull``).
+    """
+    answered = _take(session, ctx, ctx.request_state, _SHOW) if ctx.request_state else None
+    if answered:
+        shown, agreed = answered
+        if not agreed:
+            return False
+        _let_see(session, *shown)
+    old = agreed_fields(session, setup, fields)
+    new = tuple(name for name in fields if name not in old)
+    if not new:
+        return True
+    question = "\n".join(
+        (
+            f"Let the AI see real values of {', '.join(new)}?",
+            f"From {session.source_id}. They leave this computer: the AI's provider gets them too.",
+            "Say no if they could hold names or other personal data. A yes lasts until Scout "
+            "restarts or the source is reset.",
+        )
+    )
+    if _form_needs_second_call(ctx):
+        return _question(session, (setup, new), question, _SHOW)
+    about = (session.workspace.root, session.source_id)
+    before = _resets[about]
+    if not await _ask(ctx, question, _SHOW):
+        return False
+    if _resets[about] != before:  # while the question was open
+        raise ScoutRunError(
+            "The source was reset while waiting for an answer, so no real values were shown.",
+            code="scout_plan_changed",
+        )
+    _let_see(session, setup, new)
+    return True
+
+
+def _let_see(session: Session, setup: str | None, fields: Sequence[str]) -> None:
+    about = (session.workspace.root, session.source_id, setup)
+    _may_see.update((*about, name) for name in fields)
+
+
+async def confirm_reset(
+    session: Session, ctx: Context, runs: tuple[str, ...]
+) -> tuple[str, ...] | InputRequiredResult | None:
+    """The samples the person agreed to delete, or None after a no.
+
+    They can differ from *runs* when the client calls again with the answer.
+    """
+    if ctx.request_state is not None:
+        answered = _take(session, ctx, ctx.request_state, _RESET)
+        if answered is None:
+            raise _too_late("deleted", "reset")
+        shown, agreed = answered
+        return shown if agreed else None
+    what = f"{len(runs)} sample{'' if len(runs) == 1 else 's'}" if runs else "what is left"
+    question = "\n".join(
+        (
+            f"Delete {what} of {session.source_id} from this computer?",
+            "This can't be undone. The tables and fields made from the data go too.",
+            "The settings and the history stay.",
+        )
+    )
+    if _form_needs_second_call(ctx):
+        return _question(session, runs, question, _RESET)
+    return runs if await _ask(ctx, question, _RESET) else None
+
+
+def _too_late(done: str, what: str) -> ScoutRunError:
+    return ScoutRunError(
+        "That question was already answered, or is more than 10 minutes old, so nothing was "
+        f"{done}. Ask for the {what} again.",
+        code="scout_confirm_expired",
+    )
+
+
 def _allow(session: Session, plan: PullPlan) -> None:
     assert plan.host is not None  # noqa: S101 - may_contact never asks without one
     for credential in (plan.credential, None):
@@ -208,7 +321,7 @@ def describe_contact(session: Session, plan: PullPlan, warning: str = "") -> str
         (
             first,
             f"{warning}{why} It won't save any data.",
-            f"Say yes only if {when}. Scout asks again after a restart.",
+            f"Say yes only if {when}. A yes lasts until Scout restarts.",
         )
     )
 
@@ -309,7 +422,7 @@ def has_forms(ctx: Context) -> bool:
     return elicitation is not None and (elicitation.form is not None or elicitation.url is None)
 
 
-def _question(session: Session, plan: PullPlan, question: str, ask: _Ask) -> InputRequiredResult:
+def _question(session: Session, plan: Any, question: str, ask: _Ask) -> InputRequiredResult:
     while len(_shown) >= _MAX_SHOWN:  # questions nobody answered
         del _shown[next(iter(_shown))]
     ticket = tokens.token_urlsafe(16)
@@ -326,16 +439,12 @@ def _answered(session: Session, ctx: Context, ticket: str) -> tuple[PullPlan, bo
     """The plan the person was shown, and whether they agreed to it."""
     answered = _take(session, ctx, ticket, _PULL)
     if answered is None:
-        raise ScoutRunError(
-            "That question was already answered, or is more than 10 minutes old, so nothing was "
-            "pulled. Ask for the pull again.",
-            code="scout_confirm_expired",
-        )
+        raise _too_late("pulled", "pull")
     return answered
 
 
-def _take(session: Session, ctx: Context, ticket: str, ask: _Ask) -> tuple[PullPlan, bool] | None:
-    """The plan shown with *ticket* and the answer. None if that question can't be answered."""
+def _take(session: Session, ctx: Context, ticket: str, ask: _Ask) -> tuple[Any, bool] | None:
+    """What was shown with *ticket*, and the answer. None if that question can't be answered."""
     asked, shown_for, plan, deadline = _shown.pop(ticket, (None, None, None, 0))
     if plan is None or (asked, shown_for) != (ask, session) or time.monotonic() > deadline:
         return None

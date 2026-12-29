@@ -16,9 +16,12 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+import yaml
+
+from det.errors import DetConfigError
 from det.logging import get_logger
 from det.runtime.config import load_pipeline_config, resolve_path
-from det.runtime.ids import dbt_model_slug
+from det.runtime.ids import dbt_model_slug, fs_dataset_parts, sql_names_for_config
 from det.runtime.pipelines import resolve_pipeline_ref
 from det.scout.journal import Journal
 from det.scout.sandbox import refuse_links
@@ -28,6 +31,7 @@ from det.scout.workspace import Workspace
 logger = get_logger(__name__)
 
 _CUT_OFF = "A pull was cut off because Scout stopped. What was there before it is back."
+STARTED_OVER = "Started over"  # how the journal entry of a reset begins
 _RUN = "__extract_run_datetime="
 
 
@@ -71,6 +75,10 @@ def run_receipts(session: Session) -> set[str]:
 
 def _raw_runs(session: Session) -> dict[str, Path]:
     return {run_name(path.name): path for path in (session.lake / "raw").rglob(f"{_RUN}*")}
+
+
+def raw_folder(session: Session, sample: Sample) -> Path:
+    return _raw_runs(session)[sample.run]
 
 
 def unfinished(session: Session) -> bool:
@@ -234,6 +242,158 @@ def _set_aside(session: Session) -> None:
     tmp.rename(before)  # complete, so it can be put back from here on
     for name in there["moved"]:
         _moved(session)[name].rename(before / name)
+
+
+def clear(session: Session) -> None:
+    """Delete everything a pull made for this source, and nothing of another one.
+
+    Settings, journal, approvals and receipts stay. The caller holds the run lock, and calls
+    ``cleared`` at the end. If this is cut off before that, the samples are gone from the list,
+    and another reset deletes what is left.
+    """
+    root, models = session.workspace.root, session.workspace.root / "dbt/models/silver"
+    # Whatever can fail because of an edited file comes before the first change.
+    config = load_pipeline_config(resolve_pipeline_ref(session.source_id, project_root=root).path)
+    schema = resolve_path(root, config.schema_path).resolve()
+    shared = {
+        models / "_silver__models.yml": _without_models(session, models / "_silver__models.yml"),
+        models / "sources.yml": _without_table(
+            models / "sources.yml", *sql_names_for_config(config)
+        ),
+    }
+    _resetting(session).touch()
+    path = _list(session)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("[]", encoding="utf-8")
+    tmp.replace(path)
+    for made in (session.lake / "raw", *_moved(session).values(), session.run_log):
+        _remove(made)
+    provider, name = fs_dataset_parts(session.source_id)
+    # Someone may have pointed the pipeline at a file that other sources use.
+    if schema.is_relative_to(root.resolve() / "schemas" / provider / name):
+        _remove(schema)
+    _remove(root / f".det/onboard/{session.source_id}.scaffold-pending")
+    for sql in (*models.glob("stg_*.sql"), *models.glob("silver_*.sql")):
+        if _made_for(session, sql.stem.split("_", 1)[1]):
+            sql.unlink()
+    for path, text in shared.items():
+        _rewrite(path, text)
+
+
+def cleared(session: Session) -> None:
+    """The reset is done and in the journal."""
+    _resetting(session).unlink(missing_ok=True)
+
+
+def _resetting(session: Session) -> Path:
+    """There during a reset, or if one was cut off."""
+    return session.dir / "resetting"
+
+
+def left_over(session: Session) -> bool:
+    return _resetting(session).exists()
+
+
+def _made_for(session: Session, model: str) -> bool:
+    """Whether a model, named without its layer, is this source's.
+
+    ``acme__widgets__parts`` is a list inside ``acme.widgets``, unless ``acme.widgets__parts`` is
+    a source of its own.
+    """
+    folders = (session.workspace.root / ".det" / "scout").glob("*.*")
+    slugs = [dbt_model_slug(folder.name) for folder in folders if folder.is_dir()]
+    owners = [slug for slug in slugs if model == slug or model.startswith(f"{slug}__")]
+    return max(owners, key=len, default=None) == dbt_model_slug(session.source_id)
+
+
+def _read_yaml(path: Path) -> tuple[str, dict[str, Any]]:
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    try:
+        doc = yaml.safe_load(text) or {}
+        for section in ("models", "sources"):
+            for one in doc.get(section) or []:
+                one.get("name")
+                for table in one.get("tables") or []:
+                    table.get("name")
+    except (yaml.YAMLError, AttributeError, TypeError):  # its text could quote anything
+        raise DetConfigError(
+            f"{path.name} in dbt/models/silver was edited and can't be read, so nothing was "
+            "deleted. Correct it, then ask for the reset again.",
+            code="scout_models_file",
+        ) from None
+    return text, doc
+
+
+def _dump(doc: dict[str, Any], section: str, left: list[Any]) -> str:
+    """*doc* with *left* in *section*, as DET writes it. Empty if it says nothing any more."""
+    doc = {k: v for k, v in (doc | {section: left}).items() if k != section or left}
+    if not doc.keys() - {"version"}:
+        return ""
+    return yaml.safe_dump(doc, sort_keys=False, default_flow_style=False, allow_unicode=True)
+
+
+def _without_models(session: Session, path: Path) -> str:
+    """The text of *path* without this source's models. Empty if nothing else is left."""
+    text, doc = _read_yaml(path)
+    models = doc.get("models") or []
+    left = [m for m in models if not _made_for(session, str(m.get("name")).removeprefix("silver_"))]
+    return text if len(left) == len(models) else _dump(doc, "models", left)
+
+
+def _without_table(path: Path, source: str, table: str) -> str:
+    """The text of ``sources.yml`` without one table. Empty if nothing else is left."""
+    text, doc = _read_yaml(path)
+    sources = doc.get("sources") or []
+    left, cut = [], None
+    for at, one in enumerate(sources):
+        tables = one.get("tables") or []
+        others = [t for t in tables if t.get("name") != table]
+        if one.get("name") != source or len(others) == len(tables):
+            left.append(one)
+            continue
+        cut = (at, None if not others else [t.get("name") for t in tables].index(table))
+        if others:
+            left.append(one | {"tables": others})
+    if cut is None:
+        return text
+    dumped = _dump(doc, "sources", left)
+    # Writing it again changes quotes and drops comments, so only the lines are taken out if
+    # that gives the same.
+    shorter = _cut_lines(text, *cut)
+    try:
+        same = bool(dumped) and yaml.safe_load(shorter) == yaml.safe_load(dumped)
+    except yaml.YAMLError:  # its lines hold parts of others too
+        same = False
+    return shorter if same else dumped
+
+
+def _cut_lines(text: str, source: int, table: int | None) -> str:
+    """*text* without the lines of one source, or of one of its tables."""
+
+    def items(node: yaml.Node, key: str) -> yaml.Node:
+        return next(value for name, value in node.value if name.value == key)
+
+    listed = items(yaml.compose(text, Loader=yaml.SafeLoader), "sources")
+    if table is not None:
+        listed, source = items(listed.value[source], "tables"), table
+    lines, own = text.splitlines(keepends=True), listed.value[source]
+    end = own.end_mark.line
+    while end > own.start_mark.line and lines[end - 1].lstrip()[:1] in ("", "#"):
+        end -= 1  # what stands before the next one is about that
+    return "".join(lines[: own.start_mark.line] + lines[end:])
+
+
+def _rewrite(path: Path, text: str) -> None:
+    if not text:
+        path.unlink(missing_ok=True)
+    elif text != path.read_text(encoding="utf-8"):
+        _replace_text(path, text)
+
+
+def _replace_text(path: Path, text: str) -> None:
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
 
 
 def _put_back(session: Session, *, cut_off: bool = False) -> None:

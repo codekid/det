@@ -71,6 +71,63 @@ def test_suggest_pii_by_name_and_value_without_echoing_values():
     assert suggested_paths(schema) == ["card", "contact", "customer.zip_code", "seen_from"]
 
 
+def _suggested(record: dict) -> set[str]:
+    def node(value: object) -> dict:
+        if isinstance(value, dict):
+            return {"type": "object", "properties": {k: node(v) for k, v in value.items()}}
+        return {"type": "string"}
+
+    return {tag["path"] for tag in suggest_pii(node(record), [record])}
+
+
+def test_names_that_tell_of_a_person():
+    user = {
+        "firstName": "a", "maidenName": "a", "username": "a", "password": "a", "height": 1,
+        "eyeColor": "a", "hair": {"color": "a"}, "bloodGroup": "a", "ein": "a", "role": "a",
+        "bank": {"iban": "a", "currency": "a"}, "crypto": {"coin": "a", "wallet": "a"},
+    }  # fmt: skip
+    kept = {"role", "bank", "crypto"}
+    assert _suggested(user) == (user.keys() - kept) | {"bank.iban", "crypto.wallet"}
+    commit = {"author": {"name": "a", "date": "a"}, "committer_name": "a", "login": "a"}
+    assert _suggested(commit) == {"author.name", "committer_name", "login"}
+
+
+def test_camel_case_names_and_secrets():
+    names = ["postCode", "surName", "nickName", "passWord", "apiKey", "access_token", "secret"]
+    names += ["client_secret", "private_key", "sessionToken"]
+    assert _suggested(dict.fromkeys(names, "a")) == set(names)
+    assert not _suggested({"token_count": 1, "key": "a", "secretary_desk": "a"})
+
+
+def test_a_tag_inside_a_group_is_kept_on_redraft():
+    def schema(tag: dict) -> dict:
+        inner = {"type": "object", "properties": {"holder": {"type": "string"} | tag}}
+        return {"type": "object", "properties": {"bank_account": inner}}
+
+    old, new = schema({"x-det-pii": {"category": "direct", "data_subject": True}}), schema({})
+    suggest_pii(new, [], existing=old)
+    assert new == old
+
+
+def test_a_kept_tag_does_not_expose_the_rest_of_its_group():
+    def schema(tag: dict) -> dict:
+        fields = {"subject_id": {"type": "string"} | tag, "details": {"type": "string"}}
+        medical = {"type": "object", "properties": fields}
+        return {"type": "object", "properties": {"medical": medical}}
+
+    new = schema({})
+    suggest_pii(new, [], existing=schema({"x-det-pii": "direct"}))
+    assert pii_paths(new) == {
+        ("medical", "subject_id"): "direct",
+        ("medical", "details"): "special",
+    }
+
+
+def test_names_that_tell_of_a_thing():
+    parcel = {"name": "a", "height": 1, "weight": 1, "eye_color": "a", "last_login": "a"}
+    assert not _suggested(parcel | {"repo": {"name": "a"}, "shipping": "a", "opinion": "a"})
+
+
 def test_suggest_pii_carries_existing_tags_on_redraft():
     old = _schema()
     old["properties"]["notes"]["x-det-pii"] = {"category": "special"}
