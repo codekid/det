@@ -49,9 +49,8 @@ def parse_marks(text: str) -> Marks:
         raise _unreadable() from exc
     if data is None:
         return {}
-    if not isinstance(data, dict) or KEY not in data:
-        raise _unreadable()
-    saved = {} if data[KEY] is None else data[KEY]
+    # Scout writes "marks: {}" for no choices, so with nothing after it something got lost.
+    saved = data.get(KEY) if isinstance(data, dict) else None
     if not isinstance(saved, dict) or not all(
         isinstance(name, str) and isinstance(value, bool) for name, value in saved.items()
     ):

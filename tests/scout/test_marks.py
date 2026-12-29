@@ -202,10 +202,10 @@ def test_a_damaged_file_stops_everything(pulled: Scout) -> None:
     (pulled.root / marks_file(SOURCE)).write_bytes(b"marks: {note: true} # \xff")
     assert "can't be read" in pulled.ok("scout_status")["marks"]["problem"]
     bad = ("marks: [a]", "- a", "marks: {1: true}", "marks: {", "marks: false", "marks: []")
-    for text in (*bad, "marks: 0", "false", "mark: {note: true}"):
+    for text in (*bad, "marks:", "marks: null", "marks: 0", "false", "mark: {note: true}"):
         with pytest.raises(DetConfigError):
             parse_marks(text)
-    assert parse_marks("") == parse_marks("marks:") == {}
+    assert parse_marks("") == parse_marks("marks: {}") == {}
 
 
 def test_a_damaged_file_doesnt_hide_that_a_setting_was_saved(scout: Scout) -> None:
