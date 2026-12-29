@@ -72,7 +72,6 @@ from det.scaffold.dbt_yaml import (  # noqa: F401
     _insert_source_block,
     _merge_silver_models_yml,
     _merge_sources_table,
-    _sources_has_source,
     _sources_has_table,
     _table_entry_yaml,
     _yaml_block,

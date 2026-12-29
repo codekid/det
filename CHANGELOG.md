@@ -85,6 +85,11 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
 
 ### Fixed
 
+- `det scaffold-dbt` / `det onboard`: two providers can have a table of the same name, such as
+  `github.issues` and `gitlab.issues`. Before, `--force` for one could replace the other's entry in
+  `sources.yml`, so its models read the wrong files, and without `--force` the second table could be
+  left out. To repair such a file, scaffold both pipelines again with `--force`, which also
+  overwrites hand-edited SQL (#210).
 - dbt on DuckDB: whole numbers above 2,147,483,647 became empty in stg and silver, without an
   error. `det_as_integer` and `det_json_path_integer` now cast to `bigint`; BigQuery already used
   64 bits. If you keep your own copy of the macros, update `det_bronze_cast.sql` and
