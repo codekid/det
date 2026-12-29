@@ -114,6 +114,7 @@ det = [
     "scaffold/templates/*.j2",
     "scaffold/templates/ops/**/*",
     "scout/project/**/*",
+    "scout/prompts/*.md",
 ]
 
 [tool.pytest.ini_options]
