@@ -29,7 +29,8 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   pull leaves them alone. `scout_sample` shows pulled records as shapes, with real values only of
   fields the person agrees to, and says what differs between samples. `scout_reset` deletes a
   source's samples and what was made from them. The MCP prompt `scout` guides an AI app through
-  the conversation, one question at a time. It can't write a report yet.
+  the conversation, one question at a time. It can't write a report yet, but the format of its
+  machine-readable part is published: `docs/source-spec.schema.json`.
 
 - `det extract` / `det run` / `det onboard` `--record DIR` / `--replay DIR`: save
   masked `RestApiSource` responses (credential scrubbed, PII-tagged and

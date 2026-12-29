@@ -1,8 +1,8 @@
 """The process behind ``det.scout.run``: one job, reported as JSON lines on stdout.
 
-The job is a ``plan``, ``pull``, ``inspect``, ``preview`` or ``sample``. All but a plan
-first ask for the source's credential, and get one JSON line back on stdin. A sample only uses
-it to hide it, and doesn't ask if the source has code of its own.
+The job is a ``plan``, ``pull``, ``inspect``, ``preview``, ``sample`` or ``fields``. All but a plan
+first ask for the source's credential, and get one JSON line back on stdin. The last two only use
+it to hide it, and don't ask if the source has code of its own.
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ from det.runtime.registry import get_source, register_source
 from det.runtime.settings import DetSettings
 from det.scaffold.dbt import dbt_model_slug
 from det.scaffold.onboard import run_onboard
+from det.scout._fields import describe
 from det.scout._look import inspect, preview
 from det.scout._sample import sample
 from det.scout.explain import dbt_log_size, explain
@@ -270,15 +271,19 @@ def main() -> None:
         if job["task"] == "plan":
             send(plan=plan | {"config_digest": digest})
             return
-        if job["task"] == "sample":
+        if job["task"] in ("sample", "fields"):
             # Other settings could look for the records in another place.
             if job["settings_only"]:  # no code here that could take the key
                 send(credential=plan["credentials"])
                 for value in json.loads(answers.get()).values():
                     hide_value(value)  # an API may repeat the key it was sent, also as a name
             same = [one for one in job["samples"] if one["setup"] == plan["setup"]]
-            what = {key: job[key] for key in ("show", "only", "limit")}
-            found = sample(config, root, samples=same, **what) if same else {}
+            found: dict[str, Any] = {}
+            if same and job["task"] == "fields":
+                found = describe(config, root, folders=[one["folder"] for one in same])
+            elif same:
+                what = {key: job[key] for key in ("show", "only", "limit")}
+                found = sample(config, root, samples=same, **what)
             send(
                 result=found
                 | {

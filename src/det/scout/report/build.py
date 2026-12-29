@@ -1,0 +1,192 @@
+"""Fill in a ``SourceSpec`` from what Scout has saved about a source."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+import anyio.to_thread
+from pydantic import ValidationError
+
+from det.scout.journal import Journal
+from det.scout.report.spec import (
+    SPEC_VERSION,
+    Auth,
+    Cursor,
+    Dates,
+    LinkHeader,
+    Mask,
+    NextUrl,
+    Offset,
+    PageNumber,
+    Paging,
+    Records,
+    Request,
+    Sample,
+    SinglePage,
+    Source,
+    SourceSpec,
+    SpecField,
+    Unknown,
+    Value,
+)
+from det.scout.run import read_fields, recover_interrupted
+from det.scout.samples import left_over
+from det.scout.samples import saved as saved_samples
+from det.scout.settings import missing_path_values
+from det.scout.tools import find_setup, only_settings
+from det.scout.workspace import Workspace
+
+
+async def source_spec(workspace: Workspace, source: str) -> SourceSpec:
+    """The spec of *source* as it is set up now. Contacts no website and writes nothing."""
+    session, settings, _, _ = await anyio.to_thread.run_sync(find_setup, workspace, source, {})
+    await anyio.to_thread.run_sync(recover_interrupted, session)
+    plain = await anyio.to_thread.run_sync(only_settings, session)
+    entries = await anyio.to_thread.run_sync(Journal(session).entries)
+    purpose = next((e.summary for e in reversed(entries) if e.kind == "purpose"), None)
+    kept = await anyio.to_thread.run_sync(saved_samples, session)
+    found: dict[str, Any] = {}
+    if kept and not await anyio.to_thread.run_sync(left_over, session):
+        found = await read_fields(session, kept, settings_only=plain)
+    return fill_in(source, purpose, settings, found, own_code=not plain)
+
+
+def fill_in(
+    source: str,
+    purpose: str | None,
+    settings: Mapping[str, Any],
+    found: Mapping[str, Any],
+    *,
+    own_code: bool = False,
+) -> SourceSpec:
+    """*settings* are in plain names. *found* describes the samples, and has no
+    ``sample`` if there are none, or only some made with other settings.
+
+    A source with *own_code* may ask the API for something else than its settings say.
+    """
+    unknown: list[Unknown] = []
+    auth = None
+    if own_code or "key_name" not in settings:
+        unknown.append("auth")
+    else:
+        auth = Auth(type="bearer" if settings["key_name"] else "none")
+    requests: list[Request] = []
+    if own_code or not settings.get("website") or not settings.get("path"):
+        unknown.append("requests")
+    else:
+        request, left_out = _request(settings)
+        requests.append(request)
+        unknown.extend(left_out)
+        if missing_path_values(settings):
+            unknown.append("path_values")
+        if requests[0].paging is None:
+            unknown.append("paging")
+    records = None
+    # Never chosen is not the same as the top level, unless a pull has shown that it works.
+    if own_code or not ("sample" in found or "records_at" in settings):
+        unknown.append("records")
+    else:
+        records = Records(at=settings.get("records_at"))
+    sample = Sample(**found["sample"]) if "sample" in found else None
+    if sample is None:
+        unknown.append("sample")
+    fields = [SpecField(**one) for one in found.get("fields", [])]
+    if not fields:
+        unknown.append("fields")
+    return SourceSpec(
+        spec_version=SPEC_VERSION,
+        unknown=unknown,
+        source=Source(name=source, purpose=purpose),
+        auth=auth,
+        requests=requests,
+        records=records,
+        sample=sample,
+        fields=fields,
+        masking=[Mask(**one, rule=None, confirmed=False) for one in found.get("masking", [])],
+        transforms=[],
+        acceptance=None,
+    )
+
+
+def _request(settings: Mapping[str, Any]) -> tuple[Request, list[Unknown]]:
+    """The request, and which parts of it the format can't express.
+
+    Someone may have written those in the file by hand. ``scout_set`` doesn't take them.
+    """
+    unknown: list[Unknown] = []
+    query = {name: _sent(value) for name, value in (settings.get("query") or {}).items()}
+    if any(value is None for value in query.values()):
+        unknown.append("query")
+    dates = settings.get("date_filter")
+    if dates and not dates.get("start"):
+        unknown.append("dates")
+        dates = None
+    request = Request(
+        method="GET",
+        url=str(settings["website"]).rstrip("/") + str(settings["path"]),
+        path_values=_texts(settings.get("path_values")),
+        query={str(name): value for name, value in query.items() if value is not None},
+        headers=_texts(settings.get("headers")),
+        dates=Dates(
+            start_param=str(dates["start"]),
+            end_param=dates.get("end"),
+            format="date" if dates.get("format") == "date" else "date-time",
+        )
+        if dates
+        else None,
+        paging=_known_paging(settings.get("paging")),
+    )
+    return request, unknown
+
+
+def _texts(values: Mapping[str, Any] | None) -> dict[str, str]:
+    return {str(name): str(value) for name, value in (values or {}).items()}
+
+
+def _sent(value: Any) -> Value | list[Value] | None:
+    """A query value as the API gets it. None if that can't be told."""
+    if isinstance(value, list):
+        items = [_sent(item) for item in value]
+        plain = [item for item in items if item is not None and not isinstance(item, list)]
+        return plain if len(plain) == len(items) else None
+    if value is None or isinstance(value, Mapping):
+        return None
+    # Such as a date, which YAML reads from 2026-01-31.
+    return str(value) if isinstance(value, bool) or not isinstance(value, int | float) else value
+
+
+def _known_paging(saved: Any) -> Paging | None:
+    """None if DET works it out by itself, or someone wrote it by hand and left something out."""
+    try:
+        return _paging(saved)
+    except (KeyError, ValidationError):
+        return None
+
+
+def _paging(saved: Any) -> Paging | None:
+    how = saved.get("how") if isinstance(saved, Mapping) else None
+    if how == "single_page":
+        return SinglePage(type="single_page")
+    if how == "header_link":
+        return LinkHeader(type="link_header")
+    if how == "json_link":
+        return NextUrl(type="next_url", next_at=saved["next_at"])
+    if how == "cursor":
+        return Cursor(type="cursor", next_at=saved["next_at"], param=saved["param"])
+    if how == "offset":
+        return Offset(
+            type="offset",
+            offset_param=saved["param"],
+            size_param=saved["size_param"],
+            page_size=saved["page_size"],
+            total_at=saved.get("total_at"),
+        )
+    if how == "page_number":
+        return PageNumber(
+            type="page_number",
+            param=saved["param"],
+            first_page=saved["first_page"],
+            total_at=saved.get("total_at"),
+        )
+    return None
