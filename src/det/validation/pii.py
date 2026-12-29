@@ -10,6 +10,8 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
+from det.runtime.naming import to_snake_case
+
 PII_KEY = "x-det-pii"
 
 FieldPath = tuple[str, ...]
@@ -36,22 +38,47 @@ _NAME_HINTS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         (
             "special",
             "religion|ethnicity|race|health|diagnosis|medical|sexual_orientation|"
-            "trade_union|biometric|genetic",
+            "trade_union|biometric|genetic|blood_group|blood_type",
         ),
         ("criminal", "criminal|conviction|offence|offense"),
+        ("credential", "password|passwd|passcode|pin|pin_code|cvv|cvc|security_code"),
+        (
+            "financial",
+            "iban|bank_account|account_number|account_no|routing_number|sort_code|card_number|"
+            "card_expire|card_expiry|wallet|ein|itin|tax_number|vat_number",
+        ),
         (
             "direct",
             "e_?mail|phone|mobile|ssn|social_security|passport|national_id|tax_id|"
-            "first_name|last_name|full_name|surname|given_name|dob|date_of_birth|birth_date|"
+            "first_name|last_name|full_name|surname|given_name|middle_name|"
+            "maiden_name|family_name|dob|date_of_birth|birth_date|"
             "birthdate|drivers?_licen[cs]e",
         ),
-        ("online_id", "ip|ip_address|device_id|cookie|user_agent|mac_address|imei"),
+        (
+            "online_id",
+            "username|user_name|nickname|screen_name|login_name|ip|ip_address|"
+            "device_id|cookie|user_agent|mac_address|imei",
+        ),
         (
             "location",
             "address|street|zip|zipcode|postal|postcode|lat|latitude|lon|lng|longitude|geo",
         ),
         ("quasi", "gender|sex|birth_year|age"),
     )
+)
+
+# ``name`` and ``login`` say who someone is only next to a word for a person:
+# ``author.name``, ``author_name``. Matched on the last two names, joined.
+_PERSON_NAME = re.compile(
+    r"(?:^|_)(?:author|committer|user|owner|person|people|customer|client|employee|contact|"
+    r"assignee|reviewer|member|patient|student|creator|sender|recipient|manager)s?_"
+    r"(?:display_)?(?:name|login)$"
+)
+# These describe parcels and pictures too, so only next to a field that tells of a person.
+_BODY = re.compile(r"(?:^|_)(?:height|weight|hair|hair_color|eyes?|eye_color)(?:_|$)")
+_ABOUT_A_PERSON = re.compile(
+    r"^(?:first_name|last_name|full_name|surname|dob|date_of_birth|birth_?date|gender|sex|"
+    r"blood_group|blood_type)$"
 )
 
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
@@ -227,6 +254,18 @@ def _values_by_path(records: list[dict[str, Any]]) -> dict[FieldPath, list[Any]]
     return out
 
 
+def _name_hint(path: FieldPath, siblings: set[str]) -> str | None:
+    """Category that a field's name suggests. *siblings* are the tidy names next to it."""
+    leaf = to_snake_case(path[-1])
+    if hit := next((cat for cat, rx in _NAME_HINTS if rx.search(leaf)), None):
+        return hit
+    if leaf == "login" or _PERSON_NAME.search("_".join(map(to_snake_case, path[-2:]))):
+        return "online_id" if leaf.endswith("login") else "direct"
+    if _BODY.search(leaf) and any(map(_ABOUT_A_PERSON.match, siblings)):
+        return "quasi"
+    return None
+
+
 def suggest_pii(
     schema: dict[str, Any],
     records: list[dict[str, Any]],
@@ -245,7 +284,11 @@ def suggest_pii(
     values = _values_by_path(records)
     added: list[dict[str, Any]] = []
     tagged: set[FieldPath] = set()
-    for path, node in list(iter_props(schema)):
+    nodes = list(iter_props(schema))
+    siblings: dict[FieldPath, set[str]] = {}
+    for path, _ in nodes:
+        siblings.setdefault(path[:-1], set()).add(to_snake_case(path[-1]))
+    for path, node in nodes:
         if any(path[:i] in tagged for i in range(1, len(path) + 1)):
             continue
         if path in carried:
@@ -253,8 +296,8 @@ def suggest_pii(
             tagged.add(path)
             added.append({"path": ".".join(path), "category": carried[path], "reason": "existing"})
             continue
-        leaf = path[-1].lower()
-        hit = next(((cat, f"name:{leaf}") for cat, rx in _NAME_HINTS if rx.search(leaf)), None)
+        by_name = _name_hint(path, siblings[path[:-1]])
+        hit = (by_name, f"name:{path[-1].lower()}") if by_name else None
         if hit is None and not node.get("properties"):
             by_value = _value_category(values.get(path, []))
             hit = (by_value[0], f"value:{by_value[1]}") if by_value else None

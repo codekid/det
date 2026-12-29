@@ -275,7 +275,8 @@ def _describe(
 ) -> tuple[list[dict[str, str]], int, int]:
     """Each field's name, type and shape, how many didn't fit, and how many may be personal.
 
-    Personal ones come first if not all fit.
+    A personal group counts as one field, as in the saved schema. Personal ones come first if
+    not all fit.
     """
     types: dict[Path_, list[str]] = {}
     shapes: dict[Path_, str] = {}
@@ -306,10 +307,12 @@ def _describe(
     for record in records:
         look(record, ())
     out: list[dict[str, str]] = []
-    hidden, personal = False, 0
+    hidden, personal = False, set[Path_]()
     for path, kinds in types.items():
-        looks = next((c for p, c in (tags or {}).items() if path[: len(p)] == p), None)
-        personal += looks is not None
+        at = next((p for p in tags or {} if path[: len(p)] == p), None)
+        looks = tags[at] if tags and at else None
+        if at:
+            personal.add(at)
         name = ".".join(_safe_name(part) for part in path)
         if _HIDDEN in name or any(path[:n] in hide for n in range(1, len(path) + 1)):
             hidden = True
@@ -324,7 +327,7 @@ def _describe(
         out.append({"name": _HIDDEN, "type": "names that look like data"})
     if len(out) > limit:
         out.sort(key=lambda field: "personal" not in field)
-    return out[:limit], max(0, len(out) - limit), personal
+    return out[:limit], max(0, len(out) - limit), len(personal)
 
 
 def _type(value: Any) -> str:

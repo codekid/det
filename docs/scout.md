@@ -198,7 +198,7 @@ The AI picks the website, so a mistake could lead anywhere, and could give a key
 Both tools therefore ask the person before Scout first contacts a website (`may_contact`), in the
 same form or browser page as a pull. If the source has a key, one question covers both. A yes to a
 website alone is not a yes to sending a key there. The yes is kept in memory for each project, so
-Scout asks again after a restart. A pull always asks its own question.
+A yes lasts until Scout restarts. A pull always asks its own question.
 
 The question warns if the website's name leads to a private address, or if Scout couldn't look it
 up. That takes a DNS lookup before the answer, and the name could lead elsewhere later. Internal
@@ -253,8 +253,8 @@ in SQL gets around masking.
 
 - **Values are shown as shapes** (`aaa 99`), as DET does for any source without a privacy tier.
   `real_values` names fields to show as they are. The person is asked first, once for each field
-  until Scout restarts, because the marks for personal data are only a guess: they miss fields such
-  as `login`.
+  until Scout restarts, because the marks for personal data are only a guess: they come
+  from a field's name and from what its values look like.
 - **Fields marked as personal are never shown**, nor are saved keys. In a field that was agreed to,
   text that looks like an email address, phone number, card number or IP address stays hidden.
 - **With two or more samples it says what differs**, from every record: fields missing from some

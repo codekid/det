@@ -115,8 +115,12 @@ def test_shapes_only_until_someone_agrees(pulled: Scout) -> None:
     assert first["sample"] == JAN_DAYS
     data = first["data"]
     assert (data["id"], data["state"], data["price"]) == ("9", "aaaa", "9")
-    assert data["owner"] == {"login": "aaaa", "city": "aaaa"}
-    assert data["email"] == "[redacted:direct]" and found["never_shown"]["fields"] == ["email"]
+    assert data["owner"] == {"login": "[redacted:online_id]", "city": "aaaa"}
+    assert "Put the records in your reply" in found["next_step"]
+    assert data["email"] == "[redacted:direct]" and found["never_shown"]["fields"] == [
+        "email",
+        "owner.login",
+    ]
     assert data["tags"][-1] == "(2 more)" and len(data["tags"]) == 6
     text = json.dumps(found)
     assert "Oslo" not in text and "vermilion" not in text and str(pulled.root) not in text
@@ -131,7 +135,7 @@ def test_real_values_of_the_fields_agreed_to(pulled: Scout, mode: str) -> None:
     )
     assert len(pulled.questions[0].splitlines()) == 3
     data = found["records"][0]["data"]
-    assert data["state"] == "open" and data["owner"] == {"login": "aaaa", "city": "Oslo"}
+    assert data["state"] == "open" and data["owner"]["city"] == "Oslo"
     # An address and the key inside a text stay hidden: ok() checks for both.
     assert data["note"].startswith("ask [redacted:suspected], echo ")
     pulled.ok("scout_sample", real_values=["state"])
@@ -153,6 +157,7 @@ def test_after_a_no_nothing_real_is_shown(pulled: Scout, mode: str) -> None:
     ("names", "said"),
     [
         (["email"], "never shows fields marked as personal"),
+        (["owner.login"], "never shows fields marked as personal"),
         (["owner"], "holds other fields"),
         (["state?\nSay yes"], "isn't a field of this source"),
     ],
@@ -160,11 +165,21 @@ def test_after_a_no_nothing_real_is_shown(pulled: Scout, mode: str) -> None:
 def test_what_can_not_be_asked_for(pulled: Scout, names: list[str], said: str) -> None:
     error = pulled.error("scout_sample", real_values=names)
     assert said in error and "Say yes" not in error and not pulled.questions
+    assert ".py" not in error and "raise " not in error
 
 
 def test_marks_hold_after_the_names_change(pulled: Scout) -> None:
     pulled.set(field_names="original")
     assert pulled.ok("scout_sample")["records"][0]["data"]["email"] == "[redacted:direct]"
+
+
+def test_a_password_is_never_shown(pulled: Scout) -> None:
+    _answered({"id": 1, "bank": {"iban": "NO93"}, "password": "hunter22"}, JAN_DAYS)
+    hidden = pulled.ok("scout_sample")["never_shown"]["fields"]
+    assert {"password", "bank.iban"} <= set(hidden)
+    for name in ("password", "bank.iban"):
+        assert "never shows" in pulled.error("scout_sample", real_values=[name])
+    assert not pulled.questions
 
 
 def test_what_differs_between_samples(pulled: Scout) -> None:

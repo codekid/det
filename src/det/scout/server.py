@@ -52,6 +52,7 @@ def build_server(name: str, instructions: str):
     return SafeServer(
         name,
         root=lambda: resolve_workspace().root,
+        show_code=False,  # the person can't use it, and it hides the message
         log_level="WARNING",
         instructions=instructions,
         # confirm.py has its own, shorter limit, and says what to do when it runs out.

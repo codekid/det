@@ -116,7 +116,10 @@ def _answer(kept: list[Sample], found: dict[str, Any], asked: list[str]) -> dict
         steps.append("To see more records, name only some fields.")
     if other := found["other_settings"]:
         message += f" {count(other, 'sample')} made with other settings can't be read."
-    steps.append("Tell the person in plain words what the records hold.")
+    steps.append(
+        "Put the records in your reply, as a table of the fields that matter most: the app may "
+        "not show this answer to the person. Tell them in plain words what the records hold."
+    )
     if not asked:
         steps.append(
             "If they want real values, ask which fields, leave out any that could hold names or "

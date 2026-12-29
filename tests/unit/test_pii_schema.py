@@ -71,6 +71,32 @@ def test_suggest_pii_by_name_and_value_without_echoing_values():
     assert suggested_paths(schema) == ["card", "contact", "customer.zip_code", "seen_from"]
 
 
+def _suggested(record: dict) -> set[str]:
+    def node(value: object) -> dict:
+        if isinstance(value, dict):
+            return {"type": "object", "properties": {k: node(v) for k, v in value.items()}}
+        return {"type": "string"}
+
+    return {tag["path"] for tag in suggest_pii(node(record), [record])}
+
+
+def test_names_that_tell_of_a_person():
+    user = {
+        "firstName": "a", "maidenName": "a", "username": "a", "password": "a", "height": 1,
+        "eyeColor": "a", "hair": {"color": "a"}, "bloodGroup": "a", "ein": "a", "role": "a",
+        "bank": {"iban": "a", "currency": "a"}, "crypto": {"coin": "a", "wallet": "a"},
+    }  # fmt: skip
+    kept = {"role", "bank", "crypto"}
+    assert _suggested(user) == (user.keys() - kept) | {"bank.iban", "crypto.wallet"}
+    commit = {"author": {"name": "a", "date": "a"}, "committer_name": "a", "login": "a"}
+    assert _suggested(commit) == {"author.name", "committer_name", "login"}
+
+
+def test_names_that_tell_of_a_thing():
+    parcel = {"name": "a", "height": 1, "weight": 1, "eye_color": "a", "last_login": "a"}
+    assert not _suggested(parcel | {"repo": {"name": "a"}, "shipping": "a", "opinion": "a"})
+
+
 def test_suggest_pii_carries_existing_tags_on_redraft():
     old = _schema()
     old["properties"]["notes"]["x-det-pii"] = {"category": "special"}

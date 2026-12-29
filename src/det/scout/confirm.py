@@ -230,8 +230,8 @@ async def may_show(
         (
             f"Let the AI see real values of {', '.join(new)}?",
             f"From {session.source_id}. They leave this computer: the AI's provider gets them too.",
-            "Say no if they could hold names or other personal data. Scout asks again after a "
-            "restart.",
+            "Say no if they could hold names or other personal data. A yes lasts until Scout "
+            "restarts.",
         )
     )
     if _form_needs_second_call(ctx):
@@ -301,7 +301,7 @@ def describe_contact(session: Session, plan: PullPlan, warning: str = "") -> str
         (
             first,
             f"{warning}{why} It won't save any data.",
-            f"Say yes only if {when}. Scout asks again after a restart.",
+            f"Say yes only if {when}. A yes lasts until Scout restarts.",
         )
     )
 
