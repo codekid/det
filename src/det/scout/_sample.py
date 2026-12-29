@@ -53,7 +53,9 @@ def sample(
     only: Collection[str],
     limit: int,
 ) -> dict[str, Any]:
-    """Records of the *samples* marked ``wanted``, and what differs between all of them.
+    """Records of the *samples* marked ``wanted``, and what differs between those.
+
+    The others only help to tell which fields there are and which are personal.
 
     *show* names the fields to give real values of, and *only* the fields or groups to give.
     """
@@ -76,6 +78,7 @@ def sample(
     writer = _Writer(marked, hidden, {tuple(name.split(".")) for name in show})
     wanted = [(one["days"], records) for one, records in read if one["wanted"]]
     rows, left_out = _rows(writer, wanted, [tuple(name.split(".")) for name in only], limit)
+    compared = [look for (one, _), look in zip(read, seen, strict=True) if one["wanted"]]
     fields = {path: types for path, types in kinds.items() if not _within(path, hidden)}
     return {
         "records": rows,
@@ -90,7 +93,7 @@ def sample(
             else "value"
             for path, types in fields.items()
         },
-        "differences": _differences(seen, hidden) if len(seen) > 1 else None,
+        "differences": _differences(compared, hidden) if len(compared) > 1 else None,
     }
 
 

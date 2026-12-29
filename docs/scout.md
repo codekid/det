@@ -257,7 +257,7 @@ in SQL gets around masking.
   from a field's name and from what its values look like.
 - **Fields marked as personal are never shown**, nor are saved keys. In a field that was agreed to,
   text that looks like an email address, phone number, card number or IP address stays hidden.
-- **With two or more samples it says what differs**, from every record: fields missing from some
+- **With two or more samples it says what differs**, from every record of those it shows: fields missing from some
   samples, sometimes empty, or of another type. It reads the raw answers for this, not the tables,
   which have one type for each field: there, a price that became text is text in every sample.
   A changed type, or many fields gone and new at once, is called a possible break. The data team

@@ -6,7 +6,7 @@ The samples are read in a separate process (``run.read_samples``), which contact
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import anyio.to_thread
@@ -20,13 +20,14 @@ from det.scout.look import Result, chosen_days, count
 from det.scout.run import read_samples, recover_interrupted, start_over
 from det.scout.samples import Sample, left_over
 from det.scout.samples import saved as saved_samples
+from det.scout.session import Session
 from det.scout.tools import existing, only_settings
 from det.scout.workspace import Workspace
 
 RECORDS = 10
 MAX_RECORDS = 200
 _MAX_ASKED = 10  # fields in one question, so that a person reads them all
-_NOTHING = "Nothing has been pulled for {source} yet."
+_STARTED_OVER = "Started over"
 
 
 async def sample(
@@ -43,10 +44,7 @@ async def sample(
     await anyio.to_thread.run_sync(recover_interrupted, session)
     kept = sorted(await anyio.to_thread.run_sync(saved_samples, session), key=lambda s: s.start)
     if not kept:
-        return {
-            "message": _NOTHING.format(source=source),
-            "next_step": "Call scout_status to see what is left to do before scout_pull.",
-        }
+        return await anyio.to_thread.run_sync(_no_samples, session)
     chosen = _chosen(kept, first_day, last_day)
     if not any(wanted for _, wanted in chosen):
         return {
@@ -97,10 +95,33 @@ async def sample(
                     "no real values were shown", ", or which fields they'd rather keep private"
                 )
             found = await read(asked)
-    return _answer(kept, found, asked)
+    shown = [one for one, wanted in chosen if wanted]
+    return _answer(shown, len(kept) - len(shown), found, asked)
 
 
-def _answer(kept: list[Sample], found: dict[str, Any], asked: list[str]) -> dict[str, Any]:
+def _no_samples(session: Session) -> dict[str, Any]:
+    if left_over(session):
+        return {
+            "message": f"There are no samples of {session.source_id}: deleting them was cut off.",
+            "next_step": "Offer to finish it with scout_reset.",
+        }
+    deleted = [e for e in Journal(session).entries() if e.summary.startswith(_STARTED_OVER)]
+    if deleted:
+        day = datetime.fromisoformat(deleted[-1].at).astimezone().date()  # the person's own day
+        return {
+            "message": f"There are no samples of {session.source_id}: they were deleted on {day}.",
+            "next_step": "Offer to get a new one with scout_pull.",
+        }
+    return {
+        "message": f"Nothing has been pulled for {session.source_id} yet.",
+        "next_step": "Call scout_status to see what is left to do before scout_pull.",
+    }
+
+
+def _answer(
+    shown: list[Sample], others: int, found: dict[str, Any], asked: list[str]
+) -> dict[str, Any]:
+    """*others*: how many samples there are besides those *shown*."""
     rows = found["records"]
     personal = [name for name, kind in found["fields"].items() if kind == "personal"]
     message = f"{len(rows)} of {count(found['of'], 'record')}. "
@@ -125,6 +146,9 @@ def _answer(kept: list[Sample], found: dict[str, Any], asked: list[str]) -> dict
             "If they want real values, ask which fields, leave out any that could hold names or "
             "other personal data, and pass the rest as real_values."
         )
+    if others:
+        message += f" {count(others, 'other sample')} left out."
+        steps.append("To compare all samples, leave out first_day and last_day.")
     different = found["differences"]
     if different and different["may_break"]:
         steps.append(
@@ -133,12 +157,12 @@ def _answer(kept: list[Sample], found: dict[str, Any], asked: list[str]) -> dict
         )
     elif different and not different["found"]:
         message += " The samples have the same fields and types."
-    elif len(kept) == 1 and kept[0].dated:
+    elif len(shown) == 1 and not others and shown[0].dated:
         steps.append("To see whether the data differs over time, pull other days too.")
     answer: dict[str, Any] = {
         "message": message,
         "next_step": " ".join(steps),
-        "samples": [_days(one) for one in kept],
+        "samples": [_days(one) for one in shown],
         "records": rows,
     }
     if personal:
@@ -205,10 +229,8 @@ async def reset(workspace: Workspace, ctx: Context, source: str) -> Result:
     await anyio.to_thread.run_sync(recover_interrupted, session)
     kept = await anyio.to_thread.run_sync(saved_samples, session)
     if not kept and not left_over(session):
-        return {
-            "message": f"{_NOTHING.format(source=source)} There is nothing to delete.",
-            "next_step": "Call scout_status to see where this source stands.",
-        }
+        nothing = await anyio.to_thread.run_sync(_no_samples, session)
+        return nothing | {"message": f"{nothing['message']} There is nothing to delete."}
     runs = await confirm_reset(session, ctx, tuple(one.run for one in kept))
     if isinstance(runs, InputRequiredResult):
         return runs
@@ -217,7 +239,7 @@ async def reset(workspace: Workspace, ctx: Context, source: str) -> Result:
     await anyio.to_thread.run_sync(start_over, session, runs)
     what = count(len(runs), "sample") if runs else "what was left"
     entry = Journal(session).append(
-        "sandbox", f"Started over: deleted {what} and the tables made from the data.", by="user"
+        "sandbox", f"{_STARTED_OVER}: deleted {what} and the tables made from the data.", by="user"
     )
     return {
         "message": f"{entry.summary} The settings and the history are still there.",

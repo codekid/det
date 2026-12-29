@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import shutil
 from collections.abc import Iterator
+from datetime import date
 from pathlib import Path
 
 import duckdb
@@ -200,6 +201,9 @@ def test_what_differs_between_samples(pulled: Scout) -> None:
 def test_choose_days_fields_and_how_many(pulled: Scout) -> None:
     found = pulled.ok("scout_sample", **JUNE, fields=["id", "owner"])
     assert found["records"] == [{"sample": JUNE_DAYS, "data": {"id": "99", "owner": None}}]
+    assert found["samples"] == [JUNE_DAYS] and "differences" not in found
+    assert "1 other sample left out" in found["message"] and "same fields" not in found["message"]
+    assert "To compare all samples" in found["next_step"] and "pull other days" not in str(found)
     # In turn from each sample.
     found = pulled.ok("scout_sample", records=2)
     assert [row["sample"] for row in found["records"]] == [JAN_DAYS, JUNE_DAYS]
@@ -304,6 +308,10 @@ def test_start_over_deletes_only_this_source(pulled: Scout, mode: str) -> None:
     status = pulled.ok("scout_status")
     assert status["samples"] == [] and status["last_pull"] is None
     assert "scout_pull to get a sample" in status["next_step"]
+    for tool in ("scout_sample", "scout_reset"):
+        found = pulled.ok(tool)
+        assert f"they were deleted on {date.today()}" in found["message"]
+        assert "scout_pull" in found["next_step"]
 
 
 def test_a_reset_that_was_cut_off_can_be_finished(
@@ -319,6 +327,8 @@ def test_a_reset_that_was_cut_off_can_be_finished(
         with pytest.raises(KeyboardInterrupt):
             run.start_over(_session(), [one.run for one in samples.saved(_session())])
     assert samples.saved(_session()) == [] and _session().duckdb_path.exists()
+    found = pulled.ok("scout_sample")
+    assert "was cut off" in found["message"] and "scout_reset" in found["next_step"]
     assert "deleted what was left" in pulled.ok("scout_reset")["message"]
     assert not _session().duckdb_path.exists()
 
