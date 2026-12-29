@@ -58,7 +58,8 @@ src/det/scout/
   secrets_page.py  # one-time localhost page -> keychain/file backend
   errors.py        # error code -> plain explanation + fix
   templates/       # known APIs (YAML + recorded responses)
-  report/          # spec.py, render.py, redact.py
+  report/          # spec.py, build.py, render.py, redact.py
+  _fields.py       # describes the fields in the samples, for the report
   prompts/scout.md # conversation guide
 ```
 
@@ -412,7 +413,29 @@ rendered from the journal, config, and receipts.
 
 `source-spec.yaml` (`spec_version: 1`) blocks: `source`, `auth`, `requests[]`,
 `records`, `fields[]`, `transforms[]`, `masking[]`, `acceptance`. The JSON Schema is
-published in `docs/` for other stacks' tooling.
+published in `docs/` for other stacks' tooling, as [source-spec.schema.json](source-spec.schema.json).
+
+`report/spec.py` defines the format and `report/build.py` fills it in, from the saved settings, the
+journal and the samples. `transforms` and `acceptance` are empty for now, and no tool writes the
+file yet. What to know about it:
+
+- **Names are the API's own** (`userId`), read from the raw answers. The drafted schema has only
+  tidied ones, which the spec suggests as column names.
+- **What wasn't found out is listed in `unknown`**, and its entry is `null` or incomplete. For
+  example, `paging` is unknown while DET works it out by itself.
+- **`always_present` goes by the sample**, and `sample` says how many records that was.
+- **It holds no value from a record and no key**, only how to sign in. Fields whose name may be data are
+  left out and counted. The purpose, query and headers are given as they were saved.
+- **Marks for personal data are guesses** (`confirmed: false`) until a person can confirm them (#211).
+- **DET's own settings are left out**, such as `max_pages`. They belong in the appendix.
+- **A source with code of its own** has unknown requests, because its code may ask for something else.
+
+**Versions.** `spec_version` stays the same when an optional entry is added, or a description gets
+clearer. It goes up when an entry is removed, renamed, becomes required or changes its meaning, or
+when an entry that has a fixed set of values gets another one. Readers should ignore entries they
+don't know and refuse a version they don't know. The published schema therefore allows unknown
+entries, while Scout itself refuses to write one. Until the first release with a report, version 1
+can still change.
 
 **Final masking pass:** `report/redact.py` reruns DET PII masking (`pii.redact`,
 `mask_policy`) over every file. A test fails if any unmasked raw sandbox value

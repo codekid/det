@@ -1,0 +1,669 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Acceptance": {
+      "properties": {
+        "file": {
+          "description": "The file in this folder that holds the checks",
+          "title": "File",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "title": "Acceptance",
+      "type": "object"
+    },
+    "Auth": {
+      "properties": {
+        "type": {
+          "description": "none: the API is public. bearer: send the key in the header Authorization: Bearer <key>. The key itself is never in this file",
+          "enum": [
+            "none",
+            "bearer"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "Auth",
+      "type": "object"
+    },
+    "Cursor": {
+      "properties": {
+        "type": {
+          "const": "cursor",
+          "description": "The answer holds a marker for the next page",
+          "title": "Type",
+          "type": "string"
+        },
+        "next_at": {
+          "description": "Where the marker is in the answer, such as meta.next",
+          "title": "Next At",
+          "type": "string"
+        },
+        "param": {
+          "description": "The query parameter that sends it back",
+          "title": "Param",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "next_at",
+        "param"
+      ],
+      "title": "Cursor",
+      "type": "object"
+    },
+    "Dates": {
+      "properties": {
+        "start_param": {
+          "description": "The query parameter for the first day",
+          "title": "Start Param",
+          "type": "string"
+        },
+        "end_param": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The query parameter for the day after the last one. null: there is none, so the API may give everything since the first day",
+          "title": "End Param"
+        },
+        "format": {
+          "description": "date: 2026-01-31. date-time: 2026-01-31T00:00:00+00:00",
+          "enum": [
+            "date",
+            "date-time"
+          ],
+          "title": "Format",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start_param",
+        "end_param",
+        "format"
+      ],
+      "title": "Dates",
+      "type": "object"
+    },
+    "LinkHeader": {
+      "properties": {
+        "type": {
+          "const": "link_header",
+          "description": "The response header Link holds the address of the next page, as rel=next",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "LinkHeader",
+      "type": "object"
+    },
+    "Mask": {
+      "properties": {
+        "path": {
+          "description": "A field, or a group with everything in it",
+          "title": "Path",
+          "type": "string"
+        },
+        "category": {
+          "description": "The kind of personal data, such as direct (a name or contact detail), online_id, financial or credential",
+          "title": "Category",
+          "type": "string"
+        },
+        "rule": {
+          "anyOf": [
+            {
+              "enum": [
+                "drop",
+                "hash",
+                "mask"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "null: not decided yet",
+          "title": "Rule"
+        },
+        "confirmed": {
+          "description": "false: a guess from the field's name and what its values look like",
+          "title": "Confirmed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "category",
+        "rule",
+        "confirmed"
+      ],
+      "title": "Mask",
+      "type": "object"
+    },
+    "NextUrl": {
+      "properties": {
+        "type": {
+          "const": "next_url",
+          "description": "The answer holds the address of the next page",
+          "title": "Type",
+          "type": "string"
+        },
+        "next_at": {
+          "description": "Where that address is in the answer, such as links.next",
+          "title": "Next At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "next_at"
+      ],
+      "title": "NextUrl",
+      "type": "object"
+    },
+    "Offset": {
+      "properties": {
+        "type": {
+          "const": "offset",
+          "description": "Skip the records that earlier pages gave",
+          "title": "Type",
+          "type": "string"
+        },
+        "offset_param": {
+          "description": "The query parameter for how many to skip, from 0",
+          "title": "Offset Param",
+          "type": "string"
+        },
+        "size_param": {
+          "description": "The query parameter for the page size",
+          "title": "Size Param",
+          "type": "string"
+        },
+        "page_size": {
+          "description": "Records per page",
+          "title": "Page Size",
+          "type": "integer"
+        },
+        "total_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the answer gives the number of records. null: stop at an empty page",
+          "title": "Total At"
+        }
+      },
+      "required": [
+        "type",
+        "offset_param",
+        "size_param",
+        "page_size",
+        "total_at"
+      ],
+      "title": "Offset",
+      "type": "object"
+    },
+    "PageNumber": {
+      "properties": {
+        "type": {
+          "const": "page_number",
+          "description": "Ask for pages by their number",
+          "title": "Type",
+          "type": "string"
+        },
+        "param": {
+          "description": "The query parameter for the page number",
+          "title": "Param",
+          "type": "string"
+        },
+        "first_page": {
+          "description": "The number of the first page",
+          "title": "First Page",
+          "type": "integer"
+        },
+        "total_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the answer gives the number of pages. null: stop at an empty page",
+          "title": "Total At"
+        }
+      },
+      "required": [
+        "type",
+        "param",
+        "first_page",
+        "total_at"
+      ],
+      "title": "PageNumber",
+      "type": "object"
+    },
+    "Records": {
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the list of records is in the answer, such as data.items. null: the answer is the list",
+          "title": "At"
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "title": "Records",
+      "type": "object"
+    },
+    "Request": {
+      "properties": {
+        "method": {
+          "const": "GET",
+          "title": "Method",
+          "type": "string"
+        },
+        "url": {
+          "description": "The address. A name in braces is filled in from path_values",
+          "title": "Url",
+          "type": "string"
+        },
+        "path_values": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Path Values",
+          "type": "object"
+        },
+        "query": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "type": "array"
+              }
+            ]
+          },
+          "description": "Sent with every request. A list: send the parameter once for each value",
+          "title": "Query",
+          "type": "object"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Sent with every request",
+          "title": "Headers",
+          "type": "object"
+        },
+        "dates": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Dates"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How to ask for some days only. null: not possible, unless unknown names it"
+        },
+        "paging": {
+          "anyOf": [
+            {
+              "discriminator": {
+                "mapping": {
+                  "cursor": "#/$defs/Cursor",
+                  "link_header": "#/$defs/LinkHeader",
+                  "next_url": "#/$defs/NextUrl",
+                  "offset": "#/$defs/Offset",
+                  "page_number": "#/$defs/PageNumber",
+                  "single_page": "#/$defs/SinglePage"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/SinglePage"
+                },
+                {
+                  "$ref": "#/$defs/LinkHeader"
+                },
+                {
+                  "$ref": "#/$defs/NextUrl"
+                },
+                {
+                  "$ref": "#/$defs/Cursor"
+                },
+                {
+                  "$ref": "#/$defs/Offset"
+                },
+                {
+                  "$ref": "#/$defs/PageNumber"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How to get the next page. null: see unknown",
+          "title": "Paging"
+        }
+      },
+      "required": [
+        "method",
+        "url",
+        "path_values",
+        "query",
+        "headers",
+        "dates",
+        "paging"
+      ],
+      "title": "Request",
+      "type": "object"
+    },
+    "Sample": {
+      "properties": {
+        "records": {
+          "description": "How many records the fields were worked out from",
+          "minimum": 1,
+          "title": "Records",
+          "type": "integer"
+        },
+        "names_left_out": {
+          "description": "How many fields are missing from the list because their name has unusual characters, or may be data itself, such as an email address",
+          "minimum": 0,
+          "title": "Names Left Out",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "records",
+        "names_left_out"
+      ],
+      "title": "Sample",
+      "type": "object"
+    },
+    "SinglePage": {
+      "properties": {
+        "type": {
+          "const": "single_page",
+          "description": "One request gets everything",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "SinglePage",
+      "type": "object"
+    },
+    "Source": {
+      "properties": {
+        "name": {
+          "description": "The tool and the data, such as github.releases",
+          "title": "Name",
+          "type": "string"
+        },
+        "purpose": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the data is for, in the words of the person who asked. May name its owner and how fresh it must be",
+          "title": "Purpose"
+        }
+      },
+      "required": [
+        "name",
+        "purpose"
+      ],
+      "title": "Source",
+      "type": "object"
+    },
+    "SpecField": {
+      "properties": {
+        "path": {
+          "description": "Where it is in a record, under the API's own names. A dot goes into a group, and [] into each item of a list: lines[].price",
+          "title": "Path",
+          "type": "string"
+        },
+        "column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A suggested column name. null: it is inside a list, or two fields would get the same name",
+          "title": "Column"
+        },
+        "types": {
+          "description": "JSON types it had in the sample. More than one: it varied. None: always empty",
+          "items": {
+            "enum": [
+              "string",
+              "integer",
+              "number",
+              "boolean",
+              "object",
+              "array"
+            ],
+            "type": "string"
+          },
+          "title": "Types",
+          "type": "array"
+        },
+        "always_present": {
+          "description": "Whether every sampled record had it (for a field in a list, every item), and never as null or blank text. A sample can't show that this is always so",
+          "title": "Always Present",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "column",
+        "types",
+        "always_present"
+      ],
+      "title": "SpecField",
+      "type": "object"
+    },
+    "Transform": {
+      "properties": {
+        "file": {
+          "description": "An SQL file in this folder",
+          "title": "File",
+          "type": "string"
+        },
+        "makes": {
+          "description": "The table it makes",
+          "title": "Makes",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "makes"
+      ],
+      "title": "Transform",
+      "type": "object"
+    }
+  },
+  "description": "How to get data from one source, as found out by trying it with a small sample.",
+  "properties": {
+    "spec_version": {
+      "const": 1,
+      "description": "Changes only when older readers would go wrong",
+      "title": "Spec Version",
+      "type": "integer"
+    },
+    "unknown": {
+      "description": "What wasn't found out. Its entry below is null or incomplete",
+      "items": {
+        "enum": [
+          "auth",
+          "requests",
+          "path_values",
+          "query",
+          "dates",
+          "paging",
+          "records",
+          "sample",
+          "fields"
+        ],
+        "type": "string"
+      },
+      "title": "Unknown",
+      "type": "array"
+    },
+    "source": {
+      "$ref": "#/$defs/Source"
+    },
+    "auth": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Auth"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "How to sign in. null: see unknown"
+    },
+    "requests": {
+      "items": {
+        "$ref": "#/$defs/Request"
+      },
+      "title": "Requests",
+      "type": "array"
+    },
+    "records": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Records"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "null: see unknown"
+    },
+    "sample": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Sample"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What fields and masking go by. null: none yet"
+    },
+    "fields": {
+      "description": "What the sample held. Rare fields may be missing",
+      "items": {
+        "$ref": "#/$defs/SpecField"
+      },
+      "title": "Fields",
+      "type": "array"
+    },
+    "masking": {
+      "description": "Fields that may hold personal data. Some may be missing, so check them all",
+      "items": {
+        "$ref": "#/$defs/Mask"
+      },
+      "title": "Masking",
+      "type": "array"
+    },
+    "transforms": {
+      "items": {
+        "$ref": "#/$defs/Transform"
+      },
+      "title": "Transforms",
+      "type": "array"
+    },
+    "acceptance": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Acceptance"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "How to check a pipeline. null: none yet"
+    }
+  },
+  "required": [
+    "spec_version",
+    "unknown",
+    "source",
+    "auth",
+    "requests",
+    "records",
+    "sample",
+    "fields",
+    "masking",
+    "transforms",
+    "acceptance"
+  ],
+  "title": "SourceSpec",
+  "type": "object"
+}

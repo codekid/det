@@ -1,0 +1,113 @@
+"""What ``_worker`` does for the report: describe the fields in the saved samples.
+
+Read from the raw answers, because the drafted schema holds tidied names, and the data team needs
+those the API sends. No value goes back to the server.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+from typing import Any
+
+from det.runtime.config.pipeline import PipelineConfig
+from det.runtime.naming import to_snake_case
+from det.scaffold.onboard import records_from_run
+from det.scout._look import Path_, _safe_name
+from det.scout._sample import _mark, _marked
+
+_ITEM = "[]"  # a step into a list. No field that is kept can have this name
+_COLUMN = re.compile(r"[a-z_][a-z0-9_]*")
+
+
+def describe(config: PipelineConfig, root: Path, *, folders: Sequence[str]) -> dict[str, Any]:
+    """The fields of every record in *folders*, and which of them may be personal."""
+    records = [r for folder in folders for r in records_from_run(config, root, Path(folder))]
+    types: dict[Path_, set[str]] = {}
+    places: Counter[Path_] = Counter()  # records, groups or items at a path, also empty ones
+    filled: Counter[Path_] = Counter()
+    left_out: set[Path_] = set()
+
+    def look(value: Any, path: Path_) -> None:
+        places[path] += 1
+        kinds = types.setdefault(path, set())
+        if value is None or value == "":
+            return
+        filled[path] += 1
+        kinds.add(_json_type(value))
+        for name, inner in _inside(value):
+            if name != _ITEM and _safe_name(name) != name:
+                left_out.add((*path, name))
+            else:
+                look(inner, (*path, name))
+
+    for record in records:
+        look(record, ())
+
+    def always(path: Path_) -> bool:
+        if not path:
+            return True
+        # An item is only expected where the list has one, and a field in every group or item.
+        expected = places[path] if path[-1] == _ITEM else places[path[:-1]]
+        return filled[path] == expected and always(path[:-1])
+
+    groups = {path[:-1] for path in types if path}
+    shown = [path for path in types if path and not (types[path] == {"object"} and path in groups)]
+    columns = {path: _column(path) for path in shown}
+    taken = Counter(columns.values())
+    marked = _marked(config, root, {_names(path) for path in types if _names(path)}, records)
+    masks: dict[Path_, str] = {}
+    for path in types:
+        # The outermost marked one covers what is inside it.
+        for whole in (path[:n] for n in range(1, len(path) + 1)):
+            if category := _mark(_names(whole), marked):
+                masks[whole] = category
+                break
+    return {
+        "sample": {"records": len(records), "names_left_out": len(left_out)},
+        "fields": [
+            {
+                "path": _join(path),
+                "column": columns[path] if taken[columns[path]] == 1 else None,
+                "types": sorted(types[path] - ({"integer"} if "number" in types[path] else set())),
+                "always_present": always(path),
+            }
+            for path in shown
+        ],
+        "masking": [{"path": _join(path), "category": kind} for path, kind in masks.items()],
+    }
+
+
+def _inside(value: Any) -> Iterator[tuple[str, Any]]:
+    if isinstance(value, dict):
+        yield from ((str(name), inner) for name, inner in value.items())
+    elif isinstance(value, list):
+        yield from ((_ITEM, item) for item in value)
+
+
+def _names(path: Path_) -> Path_:
+    """Marks don't know lists: their items share the list's path."""
+    return tuple(part for part in path if part != _ITEM)
+
+
+def _join(path: Path_) -> str:
+    return ".".join(path).replace(f".{_ITEM}", _ITEM)
+
+
+def _column(path: Path_) -> str | None:
+    name = "__".join(to_snake_case(part) for part in path if part != _ITEM)
+    return name if _ITEM not in path and _COLUMN.fullmatch(name) else None
+
+
+def _json_type(value: Any) -> str:
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, float):
+        return "number"
+    if isinstance(value, dict):
+        return "object"
+    return "array" if isinstance(value, list) else "string"

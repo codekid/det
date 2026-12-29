@@ -382,6 +382,28 @@ async def read_samples(
     *samples* are all of them, oldest first, each with whether to give records of it. Several
     reads, and pulls of other sources, can go on at the same time.
     """
+    job = {"task": "sample", "show": list(show), "only": list(only), "limit": limit}
+    about = [{"days": days(one), "wanted": wanted} for one, wanted in samples]
+    return await _read(session, job, [one for one, _ in samples], about, settings_only)
+
+
+async def read_fields(
+    session: Session, samples: Sequence[Sample], *, settings_only: bool
+) -> dict[str, Any]:
+    """The fields in the saved samples (``_fields``), without values. Asks no website.
+
+    Empty but for ``other_settings`` if the samples were made with other settings.
+    """
+    return await _read(session, {"task": "fields"}, samples, [{} for _ in samples], settings_only)
+
+
+async def _read(
+    session: Session,
+    job: dict[str, Any],
+    samples: Sequence[Sample],
+    about: Sequence[dict[str, Any]],
+    settings_only: bool,
+) -> dict[str, Any]:
     refuse_links(session)
     if unfinished(session):
         raise ScoutRunError(
@@ -389,23 +411,19 @@ async def read_samples(
         )
     env = await anyio.to_thread.run_sync(run_env, session)
     try:
-        folders = [str(raw_folder(session, one)) for one, _ in samples]
+        folders = [str(raw_folder(session, one)) for one in samples]
     except KeyError as exc:
         raise ScoutRunError(
             "The files of a sample are gone. Start over with scout_reset, then pull again.",
             code="scout_sample_gone",
         ) from exc
-    job = {
+    job = job | {
         "pipeline": session.source_id,
-        "task": "sample",
         "settings_only": settings_only,
         "samples": [
-            {"folder": folder, "setup": one.setup, "days": days(one), "wanted": wanted}
-            for folder, (one, wanted) in zip(folders, samples, strict=True)
+            {"folder": folder, "setup": one.setup, **more}
+            for folder, one, more in zip(folders, samples, about, strict=True)
         ],
-        "show": list(show),
-        "only": list(only),
-        "limit": limit,
     }
     found: dict[str, Any] | None = None
     with anyio.move_on_after(_LOOK_SECONDS) as time_limit:
