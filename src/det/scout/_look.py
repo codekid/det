@@ -105,7 +105,9 @@ def _records(
         "total_at": _total(body, len(records), place) if is_list else None,
     }
     if found["total_at"]:
-        found["total"] = dig(body, found["total_at"])
+        total = dig(body, found["total_at"])
+        if scrub_secrets(str(total)) == str(total):  # a key can be a number
+            found["total"] = total
     # The place is made of names from the answer, which can hold data like any other.
     if isinstance(paging, dict) and not _safe_place(
         paging.get("next_url_path") or paging.get("cursor_path")

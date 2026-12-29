@@ -18,7 +18,7 @@ from det.scout.confirm import agreed_fields, confirm_reset, declined, forget_agr
 from det.scout.journal import Journal
 from det.scout.look import Result, chosen_days, count
 from det.scout.run import read_samples, recover_interrupted, start_over
-from det.scout.samples import Sample, left_over
+from det.scout.samples import STARTED_OVER, Sample, left_over
 from det.scout.samples import saved as saved_samples
 from det.scout.session import Session
 from det.scout.tools import existing, only_settings
@@ -27,7 +27,6 @@ from det.scout.workspace import Workspace
 RECORDS = 10
 MAX_RECORDS = 200
 _MAX_ASKED = 10  # fields in one question, so that a person reads them all
-_STARTED_OVER = "Started over"
 _MAX_NAMES = 40
 _OTHER_SETTINGS = {
     "message": "The samples were made with other settings than the ones saved now, so Scout can't "
@@ -109,7 +108,7 @@ def _no_samples(session: Session) -> dict[str, Any]:
             "message": f"There are no samples of {session.source_id}: deleting them was cut off.",
             "next_step": "Offer to finish it with scout_reset.",
         }
-    deleted = [e for e in Journal(session).entries() if e.summary.startswith(_STARTED_OVER)]
+    deleted = [e for e in Journal(session).entries() if e.summary.startswith(STARTED_OVER)]
     if deleted:
         day = _local_day(deleted[-1].at)
         return {
@@ -266,11 +265,7 @@ async def reset(workspace: Workspace, ctx: Context, source: str) -> Result:
     if runs is None:
         return declined("nothing was deleted")
     forget_agreed(session)
-    await anyio.to_thread.run_sync(start_over, session, runs)
-    what = count(len(runs), "sample") if runs else "what was left"
-    entry = Journal(session).append(
-        "sandbox", f"{_STARTED_OVER}: deleted {what} and the tables made from the data.", by="user"
-    )
+    entry = await anyio.to_thread.run_sync(start_over, session, runs)
     return {
         "message": f"{entry.summary} The settings and the history are still there.",
         "next_step": "Ask what the person wants to change. scout_set changes a setting, and "

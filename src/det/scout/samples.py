@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -32,6 +31,7 @@ from det.scout.workspace import Workspace
 logger = get_logger(__name__)
 
 _CUT_OFF = "A pull was cut off because Scout stopped. What was there before it is back."
+STARTED_OVER = "Started over"  # how the journal entry of a reset begins
 _RUN = "__extract_run_datetime="
 
 
@@ -247,8 +247,9 @@ def _set_aside(session: Session) -> None:
 def clear(session: Session) -> None:
     """Delete everything a pull made for this source, and nothing of another one.
 
-    Settings, journal, approvals and receipts stay. The caller holds the run lock. If this is cut
-    off, the samples are gone from the list, and another reset deletes what is left.
+    Settings, journal, approvals and receipts stay. The caller holds the run lock, and calls
+    ``cleared`` at the end. If this is cut off before that, the samples are gone from the list,
+    and another reset deletes what is left.
     """
     root, models = session.workspace.root, session.workspace.root / "dbt/models/silver"
     # Whatever can fail because of an edited file comes before the first change.
@@ -277,11 +278,15 @@ def clear(session: Session) -> None:
             sql.unlink()
     for path, text in shared.items():
         _rewrite(path, text)
-    _resetting(session).unlink()
+
+
+def cleared(session: Session) -> None:
+    """The reset is done and in the journal."""
+    _resetting(session).unlink(missing_ok=True)
 
 
 def _resetting(session: Session) -> Path:
-    """There while ``clear`` is at work, or if it was cut off."""
+    """There during a reset, or if one was cut off."""
     return session.dir / "resetting"
 
 
@@ -301,54 +306,77 @@ def _made_for(session: Session, model: str) -> bool:
     return max(owners, key=len, default=None) == dbt_model_slug(session.source_id)
 
 
-def _without_models(session: Session, path: Path) -> str:
-    """The text of *path* without this source's models. Empty if no others are left."""
-    if not path.is_file():
-        return ""
-    text = path.read_text(encoding="utf-8")
+def _read_yaml(path: Path) -> tuple[str, dict[str, Any]]:
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
     try:
         doc = yaml.safe_load(text) or {}
-        models = doc.get("models") or []
-        left = [
-            m for m in models if not _made_for(session, str(m.get("name")).removeprefix("silver_"))
-        ]
+        for section in ("models", "sources"):
+            for one in doc.get(section) or []:
+                one.get("name")
+                for table in one.get("tables") or []:
+                    table.get("name")
     except (yaml.YAMLError, AttributeError, TypeError):  # its text could quote anything
         raise DetConfigError(
             f"{path.name} in dbt/models/silver was edited and can't be read, so nothing was "
             "deleted. Correct it, then ask for the reset again.",
             code="scout_models_file",
         ) from None
-    if not left:
+    return text, doc
+
+
+def _dump(doc: dict[str, Any], section: str, left: list[Any]) -> str:
+    """*doc* with *left* in *section*, as DET writes it. Empty if it says nothing any more."""
+    doc = {k: v for k, v in (doc | {section: left}).items() if k != section or left}
+    if not doc.keys() - {"version"}:
         return ""
-    if len(left) == len(models):
-        return text
-    return yaml.safe_dump(  # as DET writes it
-        doc | {"models": left}, sort_keys=False, default_flow_style=False, allow_unicode=True
-    )
+    return yaml.safe_dump(doc, sort_keys=False, default_flow_style=False, allow_unicode=True)
+
+
+def _without_models(session: Session, path: Path) -> str:
+    """The text of *path* without this source's models. Empty if nothing else is left."""
+    text, doc = _read_yaml(path)
+    models = doc.get("models") or []
+    left = [m for m in models if not _made_for(session, str(m.get("name")).removeprefix("silver_"))]
+    return text if len(left) == len(models) else _dump(doc, "models", left)
 
 
 def _without_table(path: Path, source: str, table: str) -> str:
-    """The text of ``sources.yml`` without one table. Empty if no others are left.
+    """The text of ``sources.yml`` without one table. Empty if nothing else is left."""
+    text, doc = _read_yaml(path)
+    sources = doc.get("sources") or []
+    left, cut = [], None
+    for at, one in enumerate(sources):
+        tables = one.get("tables") or []
+        others = [t for t in tables if t.get("name") != table]
+        if one.get("name") != source or len(others) == len(tables):
+            left.append(one)
+            continue
+        cut = (at, None if not others else [t.get("name") for t in tables].index(table))
+        if others:
+            left.append(one | {"tables": others})
+    if cut is None:
+        return text
+    dumped = _dump(doc, "sources", left)
+    # Writing it again changes quotes and drops comments, so only the lines are taken out if
+    # that gives the same.
+    shorter = _cut_lines(text, *cut)
+    return shorter if dumped and yaml.safe_load(shorter) == yaml.safe_load(dumped) else dumped
 
-    Not read as YAML, because writing it again would change its quotes.
-    """
-    if not path.is_file():
-        return ""
-    text = path.read_text(encoding="utf-8")
-    # Two sources can have a table of the same name, so look inside the right one only.
-    outer = re.search(rf"(?m)^  - name: {re.escape(source)}\n(?:(?!  - name:).*\n?)*", text)
-    if outer is None:
-        return text
-    inner = re.search(
-        rf"(?m)^      - name: {re.escape(table)}\n(?:(?! {{0,6}}- name:).*\n?)*", outer[0]
-    )
-    if inner is None:
-        return text
-    block = outer[0][: inner.start()] + outer[0][inner.end() :]
-    if not re.search(r"(?m)^      - name:", block):  # that was its only table
-        block = ""
-    text = text[: outer.start()] + block + text[outer.end() :]
-    return text if re.search(r"(?m)^  - name:", text) else ""
+
+def _cut_lines(text: str, source: int, table: int | None) -> str:
+    """*text* without the lines of one source, or of one of its tables."""
+
+    def items(node: yaml.Node, key: str) -> yaml.Node:
+        return next(value for name, value in node.value if name.value == key)
+
+    listed = items(yaml.compose(text, Loader=yaml.SafeLoader), "sources")
+    if table is not None:
+        listed, source = items(listed.value[source], "tables"), table
+    lines, own = text.splitlines(keepends=True), listed.value[source]
+    end = own.end_mark.line
+    while end > own.start_mark.line and lines[end - 1].lstrip()[:1] in ("", "#"):
+        end -= 1  # what stands before the next one is about that
+    return "".join(lines[: own.start_mark.line] + lines[end:])
 
 
 def _rewrite(path: Path, text: str) -> None:

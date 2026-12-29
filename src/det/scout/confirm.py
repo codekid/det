@@ -212,6 +212,10 @@ def forget_agreed(session: Session) -> None:
     """After a reset the person is asked about every field again."""
     about = (session.workspace.root, session.source_id)
     _may_see.difference_update([one for one in _may_see if one[:2] == about])
+    # A late yes to a question from before the reset must not count either.
+    for ticket, (ask, shown_for, *_) in list(_shown.items()):
+        if (ask, shown_for) == (_SHOW, session):
+            del _shown[ticket]
 
 
 async def may_show(

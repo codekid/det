@@ -299,19 +299,23 @@ def suggest_pii(
     for path, _ in nodes:
         siblings.setdefault(path[:-1], set()).add(to_snake_case(path[-1]))
     # A tag for the whole group would replace the tags inside it, which someone may have confirmed.
+    # What its name suggests goes to the other fields in it instead.
     holds_carried = {p[:n] for p, _ in nodes if p in carried for n in range(1, len(p))}
+    from_group: dict[FieldPath, tuple[str, str]] = {}
     for path, node in nodes:
         if any(path[:i] in tagged for i in range(1, len(path) + 1)):
             continue
+        by_name = _name_hint(path, siblings[path[:-1]])
+        hit = (by_name, f"name:{path[-1].lower()}") if by_name else from_group.get(path[:-1])
         if path in holds_carried:
+            if hit:
+                from_group[path] = hit
             continue
         if path in carried:
             node[PII_KEY] = carried_nodes[path]
             tagged.add(path)
             added.append({"path": ".".join(path), "category": carried[path], "reason": "existing"})
             continue
-        by_name = _name_hint(path, siblings[path[:-1]])
-        hit = (by_name, f"name:{path[-1].lower()}") if by_name else None
         if hit is None and not node.get("properties"):
             by_value = _value_category(values.get(path, []))
             hit = (by_value[0], f"value:{by_value[1]}") if by_value else None

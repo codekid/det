@@ -31,7 +31,8 @@ from test_look import (  # noqa: F401
     scout,
 )
 
-from det.scout import _sample, confirm, run, sample, samples
+from det import logging
+from det.scout import _look, _sample, confirm, run, sample, samples
 from det.scout.journal import Journal
 from det.scout.session import Session
 from det.scout.workspace import resolve_workspace
@@ -265,6 +266,7 @@ def test_lists_of_another_type_differ() -> None:
     found = compare([1], ["x"])
     assert found["found"][0]["types"] == {"0": "list of number", "1": "list of text"}
     assert found["may_break"] == [{"from": "1", "why": "tags has another type"}]
+    assert compare([1], [[1]])["found"][0]["types"]["1"] == "list of list of number"
     for same in (([1], []), ([1], [None]), ([[1]], [[2], []]), ([{"a": 1}], [{"a": 2}])):
         assert not compare(*same)["may_break"]
 
@@ -360,6 +362,90 @@ def test_a_reset_forgets_which_values_may_be_shown(pulled: Scout) -> None:
     pulled.answer = DELETE
     pulled.ok("scout_reset")
     assert confirm._may_see == others
+
+
+def test_an_answer_from_before_the_reset_does_not_count(pulled: Scout) -> None:
+    session = _session()
+    other = Session(resolve_workspace(), "zeta.widgets")
+    for ask, about in ((confirm._SHOW, session), (confirm._SHOW, other), (confirm._PULL, session)):
+        confirm._question(about, ("setup", ("state",)), "Show?", ask)
+    before = list(confirm._shown)[-3:]
+    pulled.answer = DELETE
+    pulled.ok("scout_reset")
+    assert [ticket in confirm._shown for ticket in before] == [False, True, True]
+
+
+def test_a_reset_that_is_not_in_the_journal_can_be_finished(
+    pulled: Scout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_: object, **__: object) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Journal, "append", fail)
+        with pytest.raises(OSError, match="disk full"):
+            run.start_over(_session(), [one.run for one in samples.saved(_session())])
+    pulled.answer = DELETE
+    assert "deleted what was left" in pulled.ok("scout_reset")["message"]
+    assert "they were deleted on" in pulled.ok("scout_sample")["message"]
+
+
+MINE = """version: 2
+sources:
+  # ours
+  - name: bronze_acme
+    schema: "bronze"
+    tables:
+      - name: widgets_v1
+        description: gone
+      # about the next one
+      - name: parts_v1
+    loader: "det"
+  # someone else's
+"""
+
+
+@pytest.mark.parametrize(
+    "other",
+    ["  - name: bronze_zeta\n    tables: [{name: widgets_v1}]\n", "  - {name: bronze_zeta}\n"],
+)
+def test_only_one_table_leaves_a_shared_file(tmp_path: Path, other: str) -> None:
+    path = tmp_path / "sources.yml"
+    path.write_text(MINE + other)
+    left = samples._without_table(path, "bronze_acme", "widgets_v1")
+    gone = "      - name: widgets_v1\n        description: gone\n"
+    assert left == (MINE + other).replace(gone, "", 1)
+    path.write_text(left)
+    # Its last table takes the source along, and nothing else.
+    left = samples._without_table(path, "bronze_acme", "parts_v1")
+    assert left == "version: 2\nsources:\n  # ours\n  # someone else's\n" + other
+    assert samples._without_table(path, "bronze_none", "parts_v1") == path.read_text()
+
+
+def test_other_sections_of_a_shared_file_stay(pulled: Scout, tmp_path: Path) -> None:
+    path = tmp_path / "shared.yml"
+    path.write_text(
+        "version: 2\nmodels: [{name: silver_acme__widgets}]\n"
+        "sources: [{name: bronze_acme, tables: [{name: widgets_v1}]}]\nseeds: [{name: s}]\n"
+    )
+    left = samples._without_models(_session(), path)
+    assert "silver_acme" not in left and "widgets_v1" in left and "seeds" in left
+    left = samples._without_table(path, "bronze_acme", "widgets_v1")
+    assert "bronze_acme" not in left and "silver_acme" in left and "seeds" in left
+    path.write_text("version: 2\nsources: [{name: bronze_acme, tables: [{name: widgets_v1}]}]\n")
+    assert samples._without_table(path, "bronze_acme", "widgets_v1") == ""
+
+
+def test_a_key_that_is_a_number_and_an_odd_mark_stay_hidden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(logging, "_REDACT_VALUES", {"4815162342"})
+    writer = _sample._Writer({("who",): "suspected"}, set(), {("n",), ("who",)})
+    data = writer.write({"n": 4815162342, "who": "Janet"}, (), [])
+    assert data == {"n": "[redacted]", "who": "[redacted:suspected]"}
+    assert writer.write({"n": 42}, (), []) == {"n": 42}
+    found = _look._records({"total": 4815162342, "items": [{"id": 1}]}, {}, {}, None)
+    assert "total" not in found
 
 
 def test_a_reset_that_was_cut_off_can_be_finished(

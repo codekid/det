@@ -109,6 +109,20 @@ def test_a_tag_inside_a_group_is_kept_on_redraft():
     assert new == old
 
 
+def test_a_kept_tag_does_not_expose_the_rest_of_its_group():
+    def schema(tag: dict) -> dict:
+        fields = {"subject_id": {"type": "string"} | tag, "details": {"type": "string"}}
+        medical = {"type": "object", "properties": fields}
+        return {"type": "object", "properties": {"medical": medical}}
+
+    new = schema({})
+    suggest_pii(new, [], existing=schema({"x-det-pii": "direct"}))
+    assert pii_paths(new) == {
+        ("medical", "subject_id"): "direct",
+        ("medical", "details"): "special",
+    }
+
+
 def test_names_that_tell_of_a_thing():
     parcel = {"name": "a", "height": 1, "weight": 1, "eye_color": "a", "last_login": "a"}
     assert not _suggested(parcel | {"repo": {"name": "a"}, "shipping": "a", "opinion": "a"})

@@ -142,14 +142,11 @@ def _mark(path: Path_, marked: Mapping[Path_, str]) -> str | None:
 def _kinds(value: Any) -> set[str]:
     """Its type. For a list also what it holds, which can change between samples too."""
     if not isinstance(value, list):
-        return {"empty" if value == "" else _type(value)}
+        return {_type(value)}
     kinds: set[str] = set()
     for item in value:
-        if isinstance(item, list):
-            kinds |= _kinds(item)
-        elif item is not None:
-            kinds.add(f"list of {_type(item)}")
-    return kinds - {"empty"} or {"empty"}
+        kinds |= _kinds(item) - {"empty"}
+    return {f"list of {kind}" for kind in kinds} or {"empty"}
 
 
 def _look_through(days: str, records: list[dict[str, Any]]) -> _Seen:
@@ -157,7 +154,7 @@ def _look_through(days: str, records: list[dict[str, Any]]) -> _Seen:
 
     def look(value: Any, path: Path_) -> None:
         if path:
-            seen.types.setdefault(path, set()).update(_kinds(value))
+            seen.types.setdefault(path, set()).update({"empty"} if value == "" else _kinds(value))
         if isinstance(value, dict):
             if value:
                 seen.filled.add(path)
@@ -198,7 +195,8 @@ class _Writer:
 
     def write(self, value: Any, path: Path_, only: Sequence[Path_]) -> Any:
         if path and (category := _mark(path, self.marked)):
-            return mask(value, category)
+            # Whole, whatever the category: ``mask`` shows some values of a few of them.
+            return None if value is None else f"[redacted:{category}]"
         if isinstance(value, dict):
             return self._group(value, path, only)
         if isinstance(value, list):
@@ -210,6 +208,8 @@ class _Writer:
         if path not in self.show:
             return shape(value).removeprefix("[shape:").removesuffix("]")
         if not isinstance(value, str):
+            if scrub_secrets(str(value)) != str(value):  # a key can be a number
+                return "[redacted]"
             return mask(value, "suspected")
         # Before it is shortened, so that half an address or key isn't left.
         text = mask(value, "suspected") if suspect(value) else scrub_secrets(redact_patterns(value))

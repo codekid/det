@@ -33,10 +33,13 @@ from det.errors import DetError
 from det.logging import get_logger, scrub_secrets
 from det.runtime.meta import resolve_interval
 from det.scaffold.onboard import ONBOARD_STEPS, PiiMode
+from det.scout.journal import Entry, Journal
 from det.scout.plan import PullPlan
 from det.scout.samples import (
+    STARTED_OVER,
     Sample,
     clear,
+    cleared,
     interrupted,
     raw_folder,
     rebuild,
@@ -441,8 +444,9 @@ def _scrubbed(value: Any) -> Any:
     return value
 
 
-def start_over(session: Session, runs: Sequence[str]) -> None:
+def start_over(session: Session, runs: Sequence[str]) -> Entry:
     """Delete what was pulled for this source. *runs* are the samples the person was told about."""
+    what = f"{len(runs)} sample{'' if len(runs) == 1 else 's'}" if runs else "what was left"
     refuse_links(session)
     with _one_run_at_a_time(session):
         recover(session.workspace)
@@ -453,6 +457,13 @@ def start_over(session: Session, runs: Sequence[str]) -> None:
                 code="scout_plan_changed",
             )
         clear(session)
+        entry = Journal(session).append(
+            "sandbox",
+            f"{STARTED_OVER}: deleted {what} and the tables made from the data.",
+            by="user",
+        )
+        cleared(session)  # last, so that a reset that isn't in the journal can be finished
+        return entry
 
 
 async def _give_credential(
