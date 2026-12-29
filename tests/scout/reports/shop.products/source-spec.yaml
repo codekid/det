@@ -1,0 +1,31 @@
+spec_version: 1
+unknown: []
+source: {name: shop.products, purpose: Stock levels for the weekly buying meeting. The shop team owns
+    it.}
+auth: {type: none}
+requests:
+- method: GET
+  url: https://api.shop.example/products
+  path_values: {}
+  query: {select: 'id,title,stock'}
+  headers: {}
+  dates: null
+  paging: {type: offset, offset_param: skip, size_param: limit, page_size: 30, total_at: total}
+records: {at: products}
+sample: {records: 60, names_left_out: 0}
+fields:
+- path: id
+  column: id
+  types: [integer]
+  always_present: true
+- path: title
+  column: title
+  types: [string]
+  always_present: true
+- path: stock
+  column: stock
+  types: [integer]
+  always_present: false
+masking: []
+transforms: []
+acceptance: null

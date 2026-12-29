@@ -26,6 +26,7 @@ from det.runtime.secrets import (
 from det.scaffold.init_source import init_source
 from det.scout.journal import By, Entry, Journal, undoable
 from det.scout.marks import load_marks, to_saved
+from det.scout.report.render import changed_since
 from det.scout.samples import Sample, left_over, unfinished
 from det.scout.samples import saved as saved_samples
 from det.scout.sandbox import refuse_links
@@ -286,8 +287,20 @@ def _report(session: Session) -> dict[str, Any]:
     if pulls and news[-1] is pulls[-1] and done == len(steps):
         next_step = (
             "A sample was pulled (last_pull). scout_sample shows records and what differs between "
-            "samples, scout_pull gets another one, and scout_reset deletes them. Scout can't write "
-            "the report yet."
+            "samples, scout_pull gets another one, and scout_reset deletes them. "
+            "scout_report writes the report for the data team."
+        )
+    reports = [e for e in entries if e.kind == "report"]
+    outdated = bool(reports) and changed_since(entries, reports[-1])
+    if outdated and samples and done == len(steps):
+        next_step = (
+            "Something changed since the last report. Offer to bring it up to date with "
+            "scout_report, after a new scout_pull if the change affects the data."
+        )
+    elif reports and not outdated:
+        next_step = (
+            f"The report is in the folder {session.report_dir}. If the data team has questions, "
+            "change what is needed and write it again with scout_report."
         )
     if cut_off := left_over(session):
         next_step = f"{_UNFINISHED_RESET} Offer to finish it with scout_reset."
@@ -301,6 +314,7 @@ def _report(session: Session) -> dict[str, Any]:
         "marks": _marks(session),
         "can_undo": {"step": last.seq, "what": last.summary} if last else None,
         "last_pull": _line(pulls[-1]) if pulls else None,
+        "last_report": _line(reports[-1]) if reports else None,
         "samples": [_sample(sample) for sample in samples],
         "unfinished_pull": _UNFINISHED if unfinished(session) else None,
         "unfinished_reset": _UNFINISHED_RESET if cut_off else None,

@@ -2,8 +2,8 @@
 
 **Status:** in progress. `det-scout` can set up a source (`scout_start`, `scout_set`,
 `scout_undo`, `scout_status`), look at an API's answer (`scout_inspect`, `scout_preview`), pull a
-sample (`scout_pull`), show it (`scout_sample`) and start over (`scout_reset`), but can't write a
-report yet. Work is tracked in the
+sample (`scout_pull`), show it (`scout_sample`), start over (`scout_reset`) and write a first
+report (`scout_report`). Work is tracked in the
 [DET Scout epic (#172)](https://github.com/codekid/det/issues/172) and the
 "DET Scout" GitHub Project.
 
@@ -59,7 +59,7 @@ src/det/scout/
   secrets_page.py  # one-time localhost page -> keychain/file backend
   errors.py        # error code -> plain explanation + fix
   templates/       # known APIs (YAML + recorded responses)
-  report/          # spec.py, build.py, render.py, redact.py
+  report/          # spec.py, build.py, render.py, write.py; later redact.py
   _fields.py       # describes the fields in the samples, for the report
   prompts/scout.md # conversation guide
 ```
@@ -155,11 +155,11 @@ files could still open it, or the sandbox itself, so Scout's instructions must t
 The AI's guide through these steps is `src/det/scout/prompts/scout.md`. `det-scout` offers it as
 the MCP prompt `scout`, which the person picks in their app. It ships in the package, so it works
 outside a DET checkout. The server's short instructions hold the main rules for a chat that starts
-without it. The guide says what this version can't do yet: enter a key on a page (step 2), leave out
-a field unless the API can (step 4), and write the report (step 7).
+without it. The guide says what this version can't do yet: enter a key on a page (step 2), or leave out
+a field unless the API can (step 4).
 Update it when a tool is added; a test checks that it names every tool, and no others.
 
-If a step cannot be fixed (unsupported API, auth never works), Scout still writes a
+Later (#153): if a step cannot be fixed (unsupported API, auth never works), Scout still writes a
 **partial report** marked "Discovery incomplete" with everything learned.
 
 ## Tools
@@ -178,7 +178,7 @@ Every tool returns plain-language `message` and `next_step` plus structured data
 | `scout_pull(source, first_day?, last_day?, pages?)` | Sandbox + journal | Elicitation | onboard chain |
 | `scout_status(source?)` | — | — | saved settings, journal, `secret_status` |
 | `scout_sample(source, first_day?, last_day?, fields?, real_values?, records?)` | — | Before real values of a field are shown | raw answers, DET's masking |
-| `scout_report()` | Report folder | Elicitation | `report/` |
+| `scout_report(source, open_questions?)` | Report folder + journal | Elicitation | `report/` |
 | `scout_mark(source, reason, personal?, not_personal?)` | Scout's own config + journal | Before a field stops being hidden | DET's personal-data tags |
 | `scout_undo(source, step)` | Config + journal | Only if it would take a personal-data mark away | journal |
 | `scout_reset(source)` | Deletes the source's samples and what was made from them + journal | Elicitation | new |
@@ -295,7 +295,8 @@ models, after a yes. In the dbt files that all sources share, only this source's
 settings, journal, approvals and receipts stay. The list of samples is emptied first, so if a reset
 is cut off, asking for it again finishes it, and no half-deleted sample is ever shown.
 
-After a no, every tool tells the AI that the person saw the question, and not to press for a yes.
+After a no, every tool tells the AI not to press for a yes. An app that closes the question by itself
+looks the same to Scout.
 
 `scout_status` doesn't use `onboarding_status`, which loads the source's plugin. The AI can edit
 that code, so it only runs in the separate process that plans or pulls. The status shows the
@@ -384,7 +385,7 @@ undo restores the original text exactly; otherwise it reverts only these values.
 
 Kinds: `purpose`, `template`, `connect`, `sandbox`, `inspect`, `request`, `pagination`,
 `record_path`, `naming`, `flatten`, `field_keep`, `field_drop`, `pii`, `type`,
-`transform`, `pull`, `test`, `error`, `fix`, `revision`.
+`transform`, `pull`, `test`, `error`, `fix`, `revision`, `report`.
 
 Pull entries must name their approval id and run receipts (`write_receipt`, as paths in
 the sandbox lake), or give a reason why there are none, so counts and timings come from records, not the model.
@@ -432,9 +433,29 @@ rendered from the journal, config, and receipts.
 `records`, `fields[]`, `transforms[]`, `masking[]`, `acceptance`. The JSON Schema is
 published in `docs/` for other stacks' tooling, as [source-spec.schema.json](source-spec.schema.json).
 
+`scout_report` writes `README.md` and `source-spec.yaml`. The other files, and the appendix, come
+later. It needs a finished setup and a sample made with the current settings, and contacts no
+website. `report/render.py` writes the page, `report/write.py` asks and saves.
+
+- **The person is asked first**, and the yes is saved as an approval (`scout-report`) that names the
+  exact files. If anything changed since the question, such as a mark, nothing is written.
+- **A file someone edited is only replaced after the question says so.** If nothing changed,
+  nothing is asked or written.
+- **The page holds no value from a record.** Free text (the purpose, reasons, open questions) goes
+  through patterns: saved keys, email addresses, phone and card numbers become `[hidden]`. They
+  can't find a name, or every phone number, so the person is asked to read the page first. In the
+  request only keys and email addresses are hidden, because a long number can be an id it needs.
+  The check of every file is #152.
+- **The open questions are kept** for the next report, unless new ones are given. Scout then says
+  which are gone.
+- **Steps that were undone are left out**, and Scout adds what it knows is open to the questions.
+- **How to protect personal data is left to the data team**, as an open question.
+
+`tests/scout/reports/` holds the reports of three made-up sources, so a change to the wording shows
+in review.
+
 `report/spec.py` defines the format and `report/build.py` fills it in, from the saved settings, the
-journal and the samples. `transforms` and `acceptance` are empty for now, and no tool writes the
-file yet. What to know about it:
+journal and the samples. `transforms` and `acceptance` are empty for now. What to know about it:
 
 - **Names are the API's own** (`userId`), read from the raw answers. The drafted schema has only
   tidied ones, which the spec suggests as column names.
@@ -455,8 +476,8 @@ don't know and refuse a version they don't know. The published schema therefore 
 entries, while Scout itself refuses to write one. Until the first release with a report, version 1
 can still change.
 
-**Final masking pass:** `report/redact.py` reruns DET PII masking (`pii.redact`,
-`mask_policy`) over every file. A test fails if any unmasked raw sandbox value
+**Final masking pass (later, #152):** `report/redact.py` will rerun DET PII masking (`pii.redact`,
+`mask_policy`) over every file, with a test that fails if any unmasked raw sandbox value
 appears in the report folder.
 
 ## Sandbox

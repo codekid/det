@@ -1,7 +1,8 @@
 """Ask the person before a pull, record their yes as an approval, then pull.
 
 Also asks before Scout first contacts a website or sends it a key (``may_contact``), shows the AI
-real values (``may_show``), or deletes samples (``confirm_reset``).
+real values (``may_show``), deletes samples (``confirm_reset``) or writes the report
+(``confirm_report``).
 
 The question goes to the client's own form, or to a page in the browser if it has none. Never
 to the chat, where the model could answer it.
@@ -21,7 +22,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 import anyio
@@ -51,6 +52,9 @@ from det.scout.plan import PullPlan, config_digest, host_url, is_private, is_pri
 from det.scout.run import OnStep, ScoutRunError, plan_pull, run_pull
 from det.scout.sandbox import PULL_COMMAND, pull_argv
 from det.scout.session import Session
+
+if TYPE_CHECKING:
+    from det.scout.report.write import Draft
 
 # Plans shown in a form and not answered yet, by one-time ticket. Taking a plan out when its
 # answer arrives means one yes can't start two pulls, even if the client repeats the call.
@@ -88,12 +92,24 @@ class _UnmarkAnswer(BaseModel):
     answer: Literal["No, cancel", "Yes, not personal"] = Field(title="Not personal data?")
 
 
+class _ReportAnswer(BaseModel):
+    answer: Literal["No, cancel", "Yes, write it"] = Field(title="Write this report?")
+
+
 @dataclass(frozen=True)
 class _Ask:
     """A kind of question. The form has a yes that says what it agrees to."""
 
     name: str
-    form: type[_Answer | _KeyAnswer | _ContactAnswer | _ShowAnswer | _ResetAnswer | _UnmarkAnswer]
+    form: type[
+        _Answer
+        | _KeyAnswer
+        | _ContactAnswer
+        | _ShowAnswer
+        | _ResetAnswer
+        | _UnmarkAnswer
+        | _ReportAnswer
+    ]
     yes: str
 
 
@@ -103,6 +119,7 @@ _CONTACT = _Ask("website", _ContactAnswer, "Yes, contact it")
 _SHOW = _Ask("values", _ShowAnswer, "Yes, show them")
 _RESET = _Ask("reset", _ResetAnswer, "Yes, delete it")
 _UNMARK = _Ask("marks", _UnmarkAnswer, "Yes, not personal")
+_REPORT = _Ask("report", _ReportAnswer, "Yes, write it")
 # Which websites Scout may contact, in which project, and with which key (None: without one).
 # Only in memory: the AI could edit a file.
 _allowed: set[tuple[Path, str | None, str]] = set()
@@ -329,9 +346,35 @@ async def confirm_reset(
     return runs if await _ask(ctx, question, _RESET) else None
 
 
-def _too_late(done: str, what: str) -> ScoutRunError:
+async def confirm_report(
+    session: Session, ctx: Context, draft: Draft
+) -> bool | InputRequiredResult:
+    """Whether to write *draft*, which must be the one the person was shown."""
+    if ctx.request_state is not None:
+        answered = _take(session, ctx, ctx.request_state, _REPORT)
+        if answered is None or (answered[1] and answered[0] != draft):
+            raise _too_late("written", "report", "The source or the report changed meanwhile, or ")
+        return answered[1]
+    replaces = "It replaces the one from before. " if draft.there else ""
+    if draft.edited:
+        replaces = f"Changes someone made to {' and '.join(draft.edited)} will be lost. "
+    question = "\n".join(
+        (
+            f"Write the report about {session.source_id} for your data team?",
+            f"{replaces}It says how to get the data and names {draft.fields} fields. It holds no "
+            "records and no keys.",
+            f"Saved to: {session.report_dir}. Nothing is sent.",
+        )
+    )
+    if _form_needs_second_call(ctx):
+        return _question(session, draft, question, _REPORT)
+    return await _ask(ctx, question, _REPORT)
+
+
+def _too_late(done: str, what: str, or_else: str = "") -> ScoutRunError:
+    that = f"{or_else}that" if or_else else "That"
     return ScoutRunError(
-        "That question was already answered, or is more than 10 minutes old, so nothing was "
+        f"{that} question was already answered, or is more than 10 minutes old, so nothing was "
         f"{done}. Ask for the {what} again.",
         code="scout_confirm_expired",
     )
@@ -391,7 +434,7 @@ def refuse_private_number(plan: PullPlan) -> None:
 def declined(so: str, wrong: str = "") -> dict[str, str]:
     """What a tool says after a no. An AI may take it for a glitch, or press for a yes."""
     return {
-        "message": f"The person saw Scout's question and said no, or closed it, so {so}.",
+        "message": f"The person said no to Scout's question, or it was closed, so {so}.",
         "next_step": f"Don't try again, and don't suggest saying yes. Ask what is wrong{wrong}, "
         "and wait for the answer.",
     }

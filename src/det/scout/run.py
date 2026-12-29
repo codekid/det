@@ -449,16 +449,16 @@ async def _read(
     credentials = found.pop("credentials")
     if not settings_only:  # hidden here instead, because that process ran the source's own code
         await anyio.to_thread.run_sync(_credential, session, credentials, env)
-    return _scrubbed(found)
+    return scrubbed(found)
 
 
-def _scrubbed(value: Any) -> Any:
+def scrubbed(value: Any) -> Any:
     if isinstance(value, str):
         return scrub_secrets(value)
     if isinstance(value, list):
-        return [_scrubbed(item) for item in value]
+        return [scrubbed(item) for item in value]
     if isinstance(value, dict):
-        return {scrub_secrets(key): _scrubbed(item) for key, item in value.items()}
+        return {scrub_secrets(key): scrubbed(item) for key, item in value.items()}
     return value
 
 

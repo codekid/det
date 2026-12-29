@@ -1,0 +1,41 @@
+spec_version: 1
+unknown: []
+source: {name: quakes.events, purpose: Comparing days}
+auth: {type: none}
+requests:
+- method: GET
+  url: https://quakes.example/{version}/query
+  path_values: {version: v1}
+  query:
+    format: geojson
+    type: [quake, blast]
+  headers: {}
+  dates: {start_param: starttime, end_param: endtime, format: date}
+  paging: {type: single_page}
+records: {at: features}
+sample: {records: 20, names_left_out: 2}
+fields:
+- path: id
+  column: id
+  types: [string]
+  always_present: true
+- path: properties.mag
+  column: properties__mag
+  types: [integer, number]
+  always_present: true
+- path: properties.felt
+  column: properties__felt
+  types: []
+  always_present: true
+- path: geometry.coordinates
+  column: geometry__coordinates
+  types: [array]
+  always_present: true
+- path: geometry.coordinates[]
+  column: null
+  types: [number]
+  always_present: true
+masking:
+- {path: geometry, category: location, rule: null, confirmed: false}
+transforms: []
+acceptance: null

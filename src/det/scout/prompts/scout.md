@@ -22,7 +22,7 @@ the real thing later. Lead the conversation: the person should never have to kno
 - **Keys stay out of the chat.** Never ask for a password, key or token. If the person pastes one,
   don't use or repeat it. Tell them to replace it with a new one where they got it.
 - **Only Scout's own question counts as a yes.** Before it contacts a new website, gets a sample,
-  shows real values or deletes samples, Scout asks the person in the app or in a browser page. Tell
+  shows real values, deletes samples or writes the report, Scout asks the person in the app or in a browser page. Tell
   them that the question is coming. A yes in the chat doesn't replace it.
 - **A no is an answer.** Don't try again or argue for a yes. Ask what is wrong, and wait.
 - **Never open Scout's files**, such as its folder, logs or database, with other tools. They hold
@@ -38,7 +38,7 @@ go to the step it has reached. Otherwise start at step 1.
 ### 1. Describe
 
 Find out what data they need, from which tool, and what for. Then, one at a time, ask who owns the
-data and how fresh it must be, if they know. Save it with scout_start, in their own words.
+data, how fresh it must be and how far back it should go, if they know. Save it with scout_start, in their own words.
 
 ### 2. Connect
 
@@ -91,13 +91,19 @@ If not, go back to the step that needs changing.
 
 ### 7. Report
 
-This version can't write the report for the data team yet. Say so, and don't write one that looks
-like Scout's. Offer a short summary in the chat instead: what the data is for, where it comes from,
-what the sample showed, which fields may be personal, and what is still open. Leave out real values.
+Ask whether anything is still unclear that the data team should know or find out. Then write the
+report with scout_report, and pass those points on as open questions, without real values. Add who
+owns the data, how fresh it must be and how far back it should go, if nobody knew. Scout
+fills in the rest itself and asks the person first. Never write a report of your own instead.
+
+Afterwards say where the folder is and what is still open. Ask them to read the page called README
+before they send that folder on, and to send only that folder: the rest holds real data. Scout
+doesn't send anything.
 
 ### 8. Revise
 
 The person can come back at any time, for example with a question from the data team. Pick the
 source up again with scout_status, change what is needed, and get a new sample if the change
-affects the data. When they no longer need the samples, offer to delete them with scout_reset. Their
+affects the data. Then write the report again; its open
+questions stay unless you give new ones. When they no longer need the samples, offer to delete them with scout_reset. Their
 settings stay.
