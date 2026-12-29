@@ -34,7 +34,9 @@ _STEPS = {
     "scaffold-dbt": "Prepared the tables",
     "dbt build": "Built and tested the tables",
 }
-_NEXT = "Then offer to show some records with scout_sample. Scout can't write the report yet."
+_NEXT = (
+    "Then offer to show some records with scout_sample, and to write the report with scout_report."
+)
 
 
 async def pull(

@@ -1,0 +1,231 @@
+"""``scout_report``: write the report for the data team, once the person agrees."""
+
+from __future__ import annotations
+
+import getpass
+import hashlib
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import anyio.to_thread
+from mcp.server.mcpserver import Context
+from mcp.types import InputRequiredResult
+
+from det.errors import DetConfigError
+from det.runtime.approval import claim_approval, consume_approval, create_approval
+from det.scout.confirm import confirm_report, declined
+from det.scout.journal import Journal
+from det.scout.look import Result
+from det.scout.report.build import source_spec
+from det.scout.report.render import (
+    HIDDEN,
+    README,
+    SPEC,
+    clean,
+    hide_addresses,
+    open_questions,
+    render,
+)
+from det.scout.report.spec import SourceSpec, to_yaml
+from det.scout.run import ScoutRunError, scrubbed
+from det.scout.samples import saved as saved_samples
+from det.scout.sandbox import refuse_links
+from det.scout.session import Session
+from det.scout.tools import find_setup
+from det.scout.workspace import Workspace
+
+REPORT_COMMAND = "scout-report"
+_MAX_QUESTIONS = 20
+_MAX_LENGTH = 500
+
+
+@dataclass(frozen=True)
+class Draft:
+    """What the person is asked about. A yes only counts while this stays the same."""
+
+    content: str  # a digest of all but the date, so that a new day changes nothing
+    files: tuple[tuple[str, str], ...] = field(compare=False)
+    fields: int
+    asked: tuple[str, ...]  # the open questions of the person or the AI
+    dropped: tuple[str, ...]  # those of the last report that aren't in this one
+    questions: tuple[str, ...]  # with those Scout added
+    hidden: bool  # whether something was taken out of the text
+    before: bool  # whether there is a report already
+    edited: tuple[str, ...]  # its files that someone changed since
+
+
+async def report(
+    workspace: Workspace, ctx: Context, source: str, questions: Sequence[str] | None
+) -> Result:
+    """*questions*: None keeps those of the last report."""
+    session, _, _, left = await anyio.to_thread.run_sync(find_setup, workspace, source, {})
+    if left:
+        return {"message": f"{source} isn't set up yet, so there is no report.", "next_step": left}
+    given = questions or ()
+    if len(given) > _MAX_QUESTIONS or any(len(q) > _MAX_LENGTH for q in given):
+        raise DetConfigError(
+            f"Give at most {_MAX_QUESTIONS} open questions of up to {_MAX_LENGTH} characters.",
+            code="scout_report_questions",
+        )
+    draft = await _draft(session, questions)
+    if draft is None:
+        return {
+            "message": f"There is no sample of {source} made with its current settings, so there "
+            "is nothing to report on yet.",
+            "next_step": "Offer to get one with scout_pull.",
+        }
+    if await anyio.to_thread.run_sync(_up_to_date, session, draft):
+        return _written(session, draft, "The report is up to date already.")
+    agreed = await confirm_report(session, ctx, draft)
+    if isinstance(agreed, InputRequiredResult):
+        return agreed
+    if not agreed:
+        return declined("no report was written")
+    # Someone may have marked a field meanwhile, or changed a setting.
+    if ctx.request_state is None and await _draft(session, questions) != draft:
+        raise ScoutRunError(
+            "Something about the source changed while waiting for an answer, so no report was "
+            "written. Ask again.",
+            code="scout_plan_changed",
+        )
+    await anyio.to_thread.run_sync(_write, session, draft)
+    return _written(session, draft, f"{'Updated' if draft.before else 'Wrote'} the report.")
+
+
+async def _draft(session: Session, questions: Sequence[str] | None) -> Draft | None:
+    """The report as it would be now. None without a sample to go by."""
+    spec = await source_spec(session.workspace, session.source_id)
+    if spec.sample is None:
+        return None
+    entries = await anyio.to_thread.run_sync(Journal(session).entries)
+    samples = sorted(
+        await anyio.to_thread.run_sync(saved_samples, session), key=lambda one: one.start
+    )
+    # Settings can't hold a key, but one may have been put in the file by hand.
+    spec = hide_addresses(SourceSpec(**scrubbed(spec.model_dump())))
+    last = await anyio.to_thread.run_sync(_last, session)
+    earlier = last["questions"]
+    asked = tuple(q for q in map(clean, questions) if q) if questions is not None else earlier
+    purpose = spec.source.purpose
+    source = spec.source.model_copy(update={"purpose": clean(purpose) if purpose else None})
+    spec_text = to_yaml(spec.model_copy(update={"source": source}))
+    undated = render(spec, entries, samples, asked, date.min)
+    before, edited = await anyio.to_thread.run_sync(_before, session, last["files"])
+    return Draft(
+        content=_digest(json.dumps([undated, spec_text, asked]).encode()),
+        files=((README, render(spec, entries, samples, asked, date.today())), (SPEC, spec_text)),
+        fields=len(spec.fields),
+        asked=asked,
+        dropped=tuple(q for q in earlier if q not in asked),
+        questions=tuple(open_questions(spec, asked)),
+        hidden=HIDDEN in undated.replace("\\", ""),
+        before=before,
+        edited=edited,
+    )
+
+
+def _list(session: Session) -> Path:
+    return session.dir / "report.json"
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _last(session: Session) -> dict[str, Any]:
+    """What Scout noted about the report it wrote last."""
+    try:
+        noted = json.loads(_list(session).read_text(encoding="utf-8"))
+        return {
+            "files": dict(noted["files"]),
+            "content": str(noted["content"]),
+            "questions": tuple(clean(str(q)) for q in noted["questions"]),
+        }
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        return {"files": {}, "content": "", "questions": ()}
+
+
+def _before(session: Session, wrote: dict[str, str]) -> tuple[bool, tuple[str, ...]]:
+    """Whether there is a report, and which of its files Scout didn't write as they are."""
+    there = [name for name in (README, SPEC) if (session.report_dir / name).exists()]
+    edited = [n for n in there if _digest((session.report_dir / n).read_bytes()) != wrote.get(n)]
+    return bool(there), tuple(edited)
+
+
+def _up_to_date(session: Session, draft: Draft) -> bool:
+    there = all((session.report_dir / name).is_file() for name, _ in draft.files)
+    return there and not draft.edited and _last(session)["content"] == draft.content
+
+
+def _write(session: Session, draft: Draft) -> None:
+    refuse_links(session)
+    root, settings, folder = session.workspace.root, session.settings(), session.report_dir
+    digests = {name: _digest(text.encode()) for name, text in draft.files}
+    argv = ["report", session.source_id, "--to", str(folder)]
+    for name, digest in digests.items():
+        argv += ["--file", f"{name}={digest}"]
+    approval = create_approval(
+        root,
+        command=REPORT_COMMAND,
+        argv=argv,
+        approved_by=f"{getpass.getuser()}@scout",
+        settings=settings,
+        source="scout",
+    )["id"]
+    claim_approval(root, REPORT_COMMAND, argv, approval, require=True, settings=settings)
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, text in draft.files:
+        _replace(folder / name, text)
+    noted = {"files": digests, "content": draft.content, "questions": draft.asked}
+    _replace(_list(session), json.dumps(noted))
+    consume_approval(root, approval, settings=settings)
+    Journal(session).append(
+        "report",
+        f"{'Updated' if draft.before else 'Wrote'} the report.",
+        by="user",
+        approval=approval,
+    )
+
+
+def _replace(path: Path, text: str) -> None:
+    """Replaced, not written into: it could be a hard link to someone else's file."""
+    tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        tmp.write_bytes(text.encode())
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _written(session: Session, draft: Draft, what: str) -> dict[str, Any]:
+    folder = session.report_dir
+    message = f"{what} It lists {draft.fields} field{'' if draft.fields == 1 else 's'} and holds "
+    message += f"no records. It is in the folder {folder}."
+    steps = [
+        "Tell the person where the report is, that README.md in it is the page to read, and what "
+        "is still open. Ask them to read it before they send that folder to their data team. Only "
+        f"that folder: the rest of {session.workspace.root} holds real data."
+    ]
+    if draft.dropped:
+        steps.append(
+            "These open questions of the last report are no longer in it: "
+            f"{' / '.join(draft.dropped)} Tell the person. If one is still open, give all again."
+        )
+    if draft.hidden:
+        message += (
+            " Something that looks like a key, an email address or a number of a person was "
+            "replaced by [hidden]."
+        )
+        steps.append("Ask them to check the places that say [hidden].")
+    return {
+        "message": message,
+        "next_step": " ".join(steps),
+        "folder": str(folder),
+        "files": [name for name, _ in draft.files],
+        "open_questions": list(draft.questions),
+    }

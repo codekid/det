@@ -1,0 +1,442 @@
+"""``README.md`` of a report: what a data team needs to build a pipeline, in any tool.
+
+Everything comes from the spec, the journal and the list of samples. Only the purpose, the reasons
+and some questions are written by the person or the AI, so ``clean`` looks through those.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from datetime import date, timedelta
+from typing import Any
+
+from det.logging import scrub_secrets
+from det.runtime.masking import redact_patterns
+from det.scout.journal import Entry
+from det.scout.report.spec import (
+    Cursor,
+    Dates,
+    LinkHeader,
+    Mask,
+    NextUrl,
+    Offset,
+    PageNumber,
+    Paging,
+    Request,
+    SinglePage,
+    SourceSpec,
+    SpecField,
+    Unknown,
+    Value,
+)
+from det.scout.samples import Sample
+
+README, SPEC = "README.md", "source-spec.yaml"
+_REDACTED = re.compile(r"\[redacted[^\]]*\]")
+_MARKDOWN = re.compile(r"([\\`*_\[\]<>|#~])")
+_TYPES = {
+    "string": "text",
+    "integer": "whole number",
+    "number": "number",
+    "boolean": "true or false",
+    "object": "group",
+    "array": "list",
+}
+_KINDS = {
+    "direct": "name or contact detail",
+    "online_id": "online account or device",
+    "financial": "bank, card or tax number",
+    "credential": "password or key",
+    "special": "health or other sensitive data",
+    "criminal": "criminal record",
+    "location": "place or address",
+    "quasi": "personal trait",
+    "personal": "personal data",
+}
+_UNKNOWN: dict[Unknown, str] = {
+    "auth": "How do you sign in to this API?",
+    "requests": "Which address does the data come from? The source has code of its own, so its "
+    "settings don't tell.",
+    "path_values": "Which values belong in the address?",
+    "query": "Some query parameters couldn't be written down here. Which are they?",
+    "dates": "How do you ask this API for some days only?",
+    "paging": "How do you get the next page? The sample was made without a chosen way.",
+    "records": "Where is the list of records in the answer?",
+    "fields": "Which fields does a record have?",
+}
+# What Scout did, told without its own words for the steps of a pull.
+_STOPPED = re.compile(r"^A pull stopped \([^)]*\): ")
+_CUT_OFF = re.compile(r"^A pull was cut off \([^)]*\)\.")
+
+
+_ADDRESS = re.compile(r"[\w.+-]+(?:@|%40)[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}")
+_DATE = re.compile(r"(\d{4}-\d\d-\d\d(?:[T ][\d:.+Z-]+)?|\b\d{1,2}[./-]\d{1,2}[./-]\d{4}\b)")
+_DIGITS = re.compile(r"(?<![\w.,/-])[+(]*\d(?:[ ().-]{0,2}\d){6,14}(?!\w)")
+_AMOUNT = re.compile(r"\d{1,7}|\d{1,3}(?:[.,]\d{3})+|(?:19|20)\d\d(?: (?:19|20)\d\d)+")
+HIDDEN = "[hidden]"
+
+
+def clean(text: str) -> str:
+    """What a person or the AI wrote, on one line and without keys, addresses or phone numbers.
+
+    DET's own pattern only knows phone numbers of ten digits or more. Here a number too many may go:
+    the text is for people, and they are told.
+    """
+
+    def number(match: re.Match[str]) -> str:
+        return match[0] if _AMOUNT.fullmatch(match[0]) else HIDDEN
+
+    parts = _DATE.split(_without_known(text))  # every second part is a date
+    parts[::2] = [_DIGITS.sub(number, part) for part in parts[::2]]
+    return "".join(parts)
+
+
+def _without_known(text: str) -> str:
+    """For text that Scout made from settings, where a long number can be an id."""
+    text = " ".join(text.split())
+    if (scrubbed := scrub_secrets(text)) != text:
+        text = scrubbed.replace("***", HIDDEN)
+    return _REDACTED.sub(HIDDEN, redact_patterns(text))
+
+
+def hide_addresses(spec: SourceSpec) -> SourceSpec:
+    """Without the email addresses in its request. Numbers stay: they can be ids it needs."""
+
+    def hide(value: Any) -> Any:
+        if isinstance(value, str):
+            return _ADDRESS.sub(HIDDEN, value)
+        if isinstance(value, list):
+            return [hide(one) for one in value]
+        return {k: hide(v) for k, v in value.items()} if isinstance(value, dict) else value
+
+    names = ("url", "path_values", "query", "headers")
+    requests = [
+        one.model_copy(update={name: hide(getattr(one, name)) for name in names})
+        for one in spec.requests
+    ]
+    return spec.model_copy(update={"requests": requests})
+
+
+def render(
+    spec: SourceSpec,
+    entries: Sequence[Entry],
+    samples: Sequence[Sample],
+    questions: Sequence[str],
+    today: date,
+) -> str:
+    """*questions* are those the person or the AI still has. Scout adds its own."""
+    assert spec.sample is not None  # noqa: S101 - the tool wants one first
+    parts = [
+        [
+            f"# {_text(spec.source.name)}",
+            f"Written by DET Scout on {today.isoformat()}, from a small sample of the data. "
+            f"[{SPEC}]({SPEC}) has the same facts for programs to read.",
+        ],
+        _summary(spec),
+        _access(spec),
+        _extraction(spec, samples),
+        _steps(entries),
+        _fields(spec),
+        _personal(spec),
+        _checked(spec, samples),
+        _open(spec, samples, questions),
+        [
+            "## 9. Files",
+            f"- `{README}`: this page",
+            f"- `{SPEC}`: the request, the fields and the personal data, for programs",
+        ],
+    ]
+    return "\n".join(_spaced([line for part in parts for line in part])) + "\n"
+
+
+def _spaced(lines: list[str]) -> list[str]:
+    """A blank line between blocks, but none inside a list or a table."""
+    out: list[str] = []
+    for line in lines:
+        same = out and line[:1] == out[-1][:1] and line[:1] in ("|", "-", "1")
+        if out and not (same and not line.startswith("#")):
+            out.append("")
+        out.append(line)
+    return out
+
+
+def _summary(spec: SourceSpec) -> list[str]:
+    purpose = spec.source.purpose
+    return [
+        "## 1. Summary",
+        f"**What it is for:** {_text(purpose) if purpose else 'not written down'}",
+        f"**What there is:** {_count(len(spec.fields), 'field')} found in "
+        f"{_count(spec.sample.records if spec.sample else 0, 'sampled record')}. "
+        "The sample can't show how much data there is in total.",
+    ]
+
+
+def _access(spec: SourceSpec) -> list[str]:
+    lines = ["## 2. Source and access"]
+    if spec.requests:
+        lines.append(f"**Address:** {_code(spec.requests[0].url)}")
+    if spec.auth is None:
+        lines.append("**Signing in:** not found out, see [open questions](#8-open-questions).")
+    elif spec.auth.type == "none":
+        lines.append("**Signing in:** not needed.")
+    else:
+        lines.append(
+            "**Signing in:** send a key in the header `Authorization: Bearer <key>`. The key is "
+            "not in this report. Get one of your own for the pipeline."
+        )
+    lines.append(
+        "Scout doesn't look for rate limits or terms of use. Check the API's documentation."
+    )
+    return lines
+
+
+def _extraction(spec: SourceSpec, samples: Sequence[Sample]) -> list[str]:
+    lines = ["## 3. How to get the data"]
+    if not spec.requests:
+        lines.append("Not found out: this source has code of its own.")
+    for request in spec.requests:
+        lines += _request(request, spec.unknown)
+    if spec.records is not None:
+        at = spec.records.at
+        lines.append(
+            f"**Records:** the list at {_code(at)} in the answer."
+            if at
+            else "**Records:** the answer itself is the list."
+        )
+    lines += ["**What was sampled:**", "| Days | Records | Pages |", "| --- | --- | --- |"]
+    lines += [f"| {_days(one)} | {one.rows} | {one.pages or 'unknown'} |" for one in samples]
+    return lines
+
+
+def _request(request: Request, unknown: Sequence[Unknown]) -> list[str]:
+    lines = [f"**Request:** {_code(f'{request.method} {request.url}')}"]
+    for title, values in (
+        ("Values in the address", request.path_values),
+        ("Query", request.query),
+        ("Headers", request.headers),
+    ):
+        if values:
+            lines.append(f"**{title}:**")
+            lines += [f"- {_code(name)}: {_value(value)}" for name, value in values.items()]
+    if request.dates:
+        lines.append(f"**Some days only:** {_dates(request.dates)}")
+    elif "dates" not in unknown:
+        lines.append("**Some days only:** not set up, so every request asks for everything.")
+    if request.paging:
+        lines.append(f"**Next page:** {_paging(request.paging)}")
+    else:
+        lines.append("**Next page:** not found out, see [open questions](#8-open-questions).")
+    return lines
+
+
+def _dates(dates: Dates) -> str:
+    form = "2026-01-31" if dates.format == "date" else "2026-01-31T00:00:00+00:00"
+    start = f"{_code(dates.start_param)} is the first day, written like {_code(form)}."
+    if dates.end_param:
+        return f"{start} {_code(dates.end_param)} is the day after the last one."
+    return f"{start} There is no last day, so later data can come too."
+
+
+def _paging(paging: Paging) -> str:
+    match paging:
+        case SinglePage():
+            return "there is none. One request gets everything."
+        case LinkHeader():
+            return "its address is in the response header `Link`, as `rel=next`."
+        case NextUrl():
+            return f"its address is in the answer, at {_code(paging.next_at)}."
+        case Cursor():
+            return (
+                f"send the marker at {_code(paging.next_at)} back as {_code(paging.param)}. "
+                "Stop when there is none."
+            )
+        case Offset():
+            return (
+                f"{_code(paging.offset_param)} is how many records to skip, from 0. "
+                f"{_code(paging.size_param)} is the page size: {paging.page_size} was used. "
+                f"{_stop(paging.total_at, 'records')}"
+            )
+        case PageNumber():
+            return (
+                f"{_code(paging.param)} is the page number, from {paging.first_page}. "
+                f"{_stop(paging.total_at, 'pages')}"
+            )
+
+
+def _stop(total_at: str | None, what: str) -> str:
+    if total_at:
+        return f"The number of {what} is in the answer, at {_code(total_at)}."
+    return "Stop at an empty page."
+
+
+def in_place(entries: Sequence[Entry]) -> list[Entry]:
+    """The steps that still count.
+
+    None that was undone, that saved again what was there already, or that wrote the report.
+    """
+    gone = {e.undoes for e in entries} | {e.replaces for e in entries}
+    return [
+        e
+        for e in entries
+        if e.undoes is None
+        and e.seq not in gone
+        and (e.changes or e.kind in ("pull", "error", "sandbox"))
+    ]
+
+
+def _steps(entries: Sequence[Entry]) -> list[str]:
+    lines = [
+        "## 4. Steps taken",
+        "Setting names are Scout's own. Steps that were undone are left out.",
+    ]
+    for entry in in_place(entries):
+        what = _CUT_OFF.sub("Getting a sample was cut off.", entry.summary)
+        what = _escape(_without_known(_STOPPED.sub("Getting a sample stopped. ", what)))
+        # The reason of a pull is about DET's receipts.
+        why = f" Why: {_text(entry.reason)}" if entry.reason and entry.kind != "pull" else ""
+        who = " (worked out by the AI)" if entry.changes and entry.by == "scout" else ""
+        lines.append(f"1. {what.rstrip('.')}{who}.{why}")
+    return lines
+
+
+def _fields(spec: SourceSpec) -> list[str]:
+    lines = [
+        "## 5. Fields",
+        "Names are the API's own. A dot goes into a group, and `[]` into each item of a list. "
+        "“Always there” only goes by the sample.",
+        "| Field | Suggested column | Type | Always there | Personal |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for field in spec.fields:
+        lines.append(
+            f"| {_cell(field.path)} | {_cell(field.column) if field.column else '–'} "
+            f"| {_type(field)} | {'yes' if field.always_present else 'no'} "
+            f"| {_personal_word(field.path, spec.masking)} |"
+        )
+    if left_out := spec.sample.names_left_out if spec.sample else 0:
+        lines.append(
+            f"{_count(left_out, 'more field')} left out, because the name has unusual "
+            "characters or may be data itself."
+        )
+    return lines
+
+
+def _type(field: SpecField) -> str:
+    return " or ".join(_TYPES[one] for one in field.types) or "always empty"
+
+
+def _personal_word(path: str, masks: Sequence[Mask]) -> str:
+    around = [m for m in masks if path == m.path or path.startswith((f"{m.path}.", f"{m.path}[]"))]
+    if not around:
+        return ""
+    return "yes" if max(around, key=lambda m: len(m.path)).confirmed else "maybe"
+
+
+def _personal(spec: SourceSpec) -> list[str]:
+    lines = ["## 6. Personal data"]
+    if not spec.masking:
+        lines.append("No field was marked as personal. That is only a guess, so check them all.")
+        return lines
+    lines += [
+        "“Yes” was said by the person who asked for the data. “Maybe” is a guess from names and "
+        "values. A guess can miss some, so check every field. A group covers all that is in it.",
+        "| Field | Kind | Personal | How to protect it |",
+        "| --- | --- | --- | --- |",
+    ]
+    for mask in spec.masking:
+        kind = _KINDS.get(mask.category, "personal data")
+        lines.append(
+            f"| {_cell(mask.path)} | {kind} | {'yes' if mask.confirmed else 'maybe'} "
+            f"| {mask.rule or 'not decided'} |"
+        )
+    return lines
+
+
+def _checked(spec: SourceSpec, samples: Sequence[Sample]) -> list[str]:
+    records = spec.sample.records if spec.sample else 0
+    lines = [
+        "## 7. What was checked",
+        f"- The request worked, and gave {_count(records, 'record')} in "
+        f"{_count(len(samples), 'sample')}.",
+        "- The records were saved in tables on the computer of the person who asked, and the "
+        "tables passed their basic tests.",
+    ]
+    if any(one.pages > 1 for one in samples):
+        lines.append("- Going to the next page worked.")
+    elif not any(one.pages for one in samples):
+        lines.append("- Scout can't tell how many pages came.")
+    elif not any(isinstance(request.paging, SinglePage) for request in spec.requests):
+        lines.append("- Going to the next page was **not** seen to work: only one page came.")
+    lines.append(
+        "- **Not checked:** the total number of records, fields that are rare, and how the data "
+        "changes over time."
+    )
+    return lines
+
+
+def _open(spec: SourceSpec, samples: Sequence[Sample], questions: Sequence[str]) -> list[str]:
+    found = [f"- {_text(question)}" for question in open_questions(spec, questions)]
+    return ["## 8. Open questions", *(found or ["Nobody noted any."])]
+
+
+def open_questions(spec: SourceSpec, questions: Sequence[str]) -> list[str]:
+    """Those given, then what Scout knows is open."""
+    found = [q for q in map(clean, questions) if q]
+    found += [_UNKNOWN[name] for name in spec.unknown if name in _UNKNOWN]
+    if any(HIDDEN in one.model_dump_json() for one in spec.requests):
+        found.append(
+            "An email address in the request was hidden. Which one should the pipeline send?"
+        )
+    if spec.auth is not None and spec.auth.type == "bearer":
+        found.append("Who can give the data team a key of its own, and what may that key read?")
+    if guesses := sum(not mask.confirmed for mask in spec.masking):
+        found.append(
+            f"{_count(guesses, 'field or group', 'fields or groups')} may be personal data, but "
+            "nobody has confirmed it. Which are?"
+        )
+    if any(mask.rule is None for mask in spec.masking):
+        found.append(
+            "How should personal data be protected: left out, replaced by a code that still "
+            "matches, or masked?"
+        )
+    return list(dict.fromkeys(found))
+
+
+def _days(sample: Sample) -> str:
+    if not sample.dated:
+        return "not limited to days"
+    first, last = sample.start[:10], date.fromisoformat(sample.end[:10]) - timedelta(days=1)
+    return first if first == last.isoformat() else f"{first} to {last.isoformat()}"
+
+
+def _value(value: Value | list[Value]) -> str:
+    if isinstance(value, list):
+        return f"{', '.join(_code(one) for one in value)} (send it once for each)"
+    return _code(value)
+
+
+def _text(text: str) -> str:
+    """Free text."""
+    return _escape(clean(text))
+
+
+def _escape(text: str) -> str:
+    """So that nothing in it works as Markdown or HTML."""
+    return _MARKDOWN.sub(r"\\\1", text)
+
+
+def _code(value: object) -> str:
+    text = " ".join(str(value).split())
+    if not text:
+        return "(empty)"
+    return f"`` {text} ``" if "`" in text else f"`{text}`"
+
+
+def _cell(value: object) -> str:
+    """In a table, where a bar would end the cell even inside code."""
+    return _code(value).replace("|", "\\|")
+
+
+def _count(number: int, one: str, many: str | None = None) -> str:
+    return f"{number} {one if number == 1 else many or f'{one}s'}"

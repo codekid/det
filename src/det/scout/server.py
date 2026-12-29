@@ -36,8 +36,8 @@ _INSTRUCTIONS = (
     "Never ask for a password, API key or token in chat. Never treat a chat reply as "
     "approval to write anything. Never run production commands. "
     "Follow each tool's next_step. Never open files in the .det folder: they can hold unmasked "
-    "data. This version can set up a source, look at its answers, and pull, show and delete "
-    "samples, but can't write the report yet: say so instead of improvising the steps another way."
+    "data. This version can set up a source, look at its answers, pull, show and delete "
+    "samples, and write the report: don't improvise these steps another way."
 )
 
 
@@ -84,6 +84,7 @@ def _add_tools(server) -> None:
     from det.scout.confirm import SAMPLE_PAGES  # noqa: PLC0415
     from det.scout.mark_tool import mark, undo  # noqa: PLC0415
     from det.scout.pull import pull  # noqa: PLC0415
+    from det.scout.report.write import report  # noqa: PLC0415
     from det.scout.sample import MAX_RECORDS, RECORDS, reset, sample  # noqa: PLC0415
     from det.scout.settings import Settings  # noqa: PLC0415
     from det.scout.workspace import resolve_workspace  # noqa: PLC0415
@@ -93,7 +94,7 @@ def _add_tools(server) -> None:
 
         source: two short lowercase names joined by a dot, the tool and then the data, such as
         github.releases. purpose: what the person needs and why, in their own words, with the
-        owner and how fresh it must be if they said so.
+        owner, how fresh it must be and how far back it should go, if they said so.
         """
         return tools.start(resolve_workspace(), source, purpose)
 
@@ -210,6 +211,19 @@ def _add_tools(server) -> None:
         """
         return await reset(resolve_workspace(), ctx, source)
 
+    async def scout_report(
+        ctx: Context, source: str, open_questions: list[str] | None = None
+    ) -> dict[str, Any] | InputRequiredResult:
+        """Write the report for the data team, or bring it up to date. Contacts no website.
+
+        The person is asked first. Scout fills in the facts itself: the request, the steps taken,
+        the fields and what is personal. open_questions: what the person or you still want the data
+        team to know or find out, in plain words, without real values, names or keys. Give all of
+        them, or leave this out to keep those of the last report. Scout adds what it knows is
+        open. Needs a sample made with the current settings.
+        """
+        return await report(resolve_workspace(), ctx, source, open_questions)
+
     # Their annotations are looked up when they are added.
     names = {
         "Annotated": Annotated,
@@ -234,6 +248,7 @@ def _add_tools(server) -> None:
         scout_pull,
         scout_sample,
         scout_reset,
+        scout_report,
     ):
         tool.__annotations__ = get_type_hints(tool, localns=names, include_extras=True)
         server.add_tool(tool)

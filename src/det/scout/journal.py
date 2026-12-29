@@ -46,6 +46,7 @@ Kind = Literal[
     "error",
     "fix",
     "revision",
+    "report",
 ]
 KINDS: tuple[str, ...] = get_args(Kind)
 By = Literal["user", "scout"]

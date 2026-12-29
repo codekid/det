@@ -1,0 +1,33 @@
+spec_version: 1
+unknown: [paging]
+source: {name: crm.contacts, purpose: 'Who to invite | ask *Jo* <b>or</b> jo@example.com, +47 912 34 567'}
+auth: {type: bearer}
+requests:
+- method: GET
+  url: https://api.crm.example/contacts
+  path_values: {}
+  query: {}
+  headers: {X-Version: '2'}
+  dates: {start_param: since, end_param: null, format: date-time}
+  paging: null
+records: {at: null}
+sample: {records: 1, names_left_out: 1}
+fields:
+- path: userId
+  column: user_id
+  types: [integer]
+  always_present: true
+- path: person.name
+  column: person__name
+  types: [string]
+  always_present: true
+- path: person.phones[].number
+  column: null
+  types: [string]
+  always_present: true
+masking:
+- {path: userId, category: personal, rule: null, confirmed: true}
+- {path: person, category: direct, rule: null, confirmed: false}
+- {path: person.name, category: direct, rule: null, confirmed: true}
+transforms: []
+acceptance: null

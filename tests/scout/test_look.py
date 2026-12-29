@@ -357,7 +357,7 @@ def test_a_public_website_is_asked_about_once(scout: Scout, api: Api, mode: str)
     for answer in (NO, ElicitResult(action="decline")):
         scout.answer = answer
         assert scout.ok("scout_inspect")["message"] == (
-            f"The person saw Scout's question and said no, or closed it, so {api.site} wasn't "
+            f"The person said no to Scout's question, or it was closed, so {api.site} wasn't "
             "contacted."
         )
     assert not api.asked

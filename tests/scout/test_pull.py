@@ -101,7 +101,7 @@ def test_a_no_pulls_nothing_and_does_not_press_for_a_yes(
     pages.answer, pages.mode = answer, mode
     before = pages.files()
     found = pages.ok("scout_pull")
-    assert "saw Scout's question and said no" in found["message"]
+    assert "said no to Scout's question, or it was closed" in found["message"]
     assert "Don't try again" in found["next_step"]
     assert not api.asked and pages.files() == before
 

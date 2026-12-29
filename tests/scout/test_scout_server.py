@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ENV = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
 GUIDE = ROOT / "src/det/scout/prompts/scout.md"
 TOOLS = ["scout_start", "scout_set", "scout_mark", "scout_undo", "scout_status", "scout_inspect"]
-TOOLS += ["scout_preview", "scout_pull", "scout_sample", "scout_reset"]
+TOOLS += ["scout_preview", "scout_pull", "scout_sample", "scout_reset", "scout_report"]
 
 
 def _run_without(module: str, server: str) -> subprocess.CompletedProcess[str]:
