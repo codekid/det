@@ -156,7 +156,8 @@ class Mask(_Part):
     path: str = Field(description="A field, or a group with everything in it")
     category: str = Field(
         description="The kind of personal data, such as direct (a name or contact detail), "
-        "online_id, financial or credential. personal: the person who asked said so"
+        "online_id, financial, credential or free_text (writing, which can mention anyone). "
+        "personal: the person who asked said so"
     )
     rule: Literal["drop", "hash", "mask"] | None = Field(description="null: not decided yet")
     confirmed: bool = Field(

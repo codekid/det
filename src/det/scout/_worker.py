@@ -390,6 +390,7 @@ def main() -> None:
                 on_step=on_step,
                 earlier=job.get("earlier"),
                 marks=marks,
+                free_text=True,
             )
     except Exception as exc:  # noqa: BLE001 - every failure goes back to the server
         logger.exception("scout run failed")

@@ -90,22 +90,22 @@ def test_removing_a_mark_asks(pulled: Scout, mode: str) -> None:
 
 def test_a_no_keeps_the_new_marks(pulled: Scout) -> None:
     pulled.answer = NO
-    found = _mark(pulled, personal=["note"], not_personal=["email"])
-    assert found["message"].startswith("note: personal,")
+    found = _mark(pulled, personal=["info"], not_personal=["email"])
+    assert found["message"].startswith("info: personal,")
     assert "said no" in found["message"]
-    assert load_marks(pulled.root, SOURCE) == {("note",): True}
+    assert load_marks(pulled.root, SOURCE) == {("info",): True}
     [entry] = [e for e in Journal(_session()).entries() if e.kind == "pii"]
     assert entry.by == "user" and entry.reason == "they said so"
 
 
 def test_undo_asks_only_if_something_would_be_less_hidden(pulled: Scout) -> None:
-    _mark(pulled, personal=["note"])
+    _mark(pulled, personal=["info"])
     pulled.answer = NO
     assert "nothing was undone" in _undo(pulled)["message"]
-    assert pulled.questions[-1].startswith("Stop hiding note as personal data?")
+    assert pulled.questions[-1].startswith("Stop hiding info as personal data?")
     pulled.answer = UNMARK
-    assert _undo(pulled)["message"].startswith("Undid: Marked note as personal")
-    assert "note" not in _hidden(pulled)
+    assert _undo(pulled)["message"].startswith("Undid: Marked info as personal")
+    assert "info" not in _hidden(pulled)
     _mark(pulled, not_personal=["email"])
     asked = len(pulled.questions)
     _undo(pulled)  # hides more
@@ -119,7 +119,7 @@ def test_a_yes_only_counts_for_the_fields_in_the_question(pulled: Scout) -> None
         input_responses = {"marks": UNMARK}
         request_state = "ticket"
 
-    asked = ((("note",),), (("note",),))
+    asked = ((("info",),), (("info",),))
     confirm._shown["ticket"] = (confirm._UNMARK, session, asked, float("inf"))
     with pytest.raises(confirm.ScoutRunError, match="already answered"):
         anyio.run(confirm.may_unmark, session, Second(), [("email",)], [("email",)], "")
@@ -154,6 +154,50 @@ def test_a_choice_survives_a_pull_and_a_reset(scout: Scout, api: Api) -> None:
     scout.answer = ElicitResult(action="accept", content={"answer": "Yes, delete it"})
     scout.ok("scout_reset")
     assert scout.ok("scout_status")["marks"]["personal"] == ["univ", "user_id"]
+
+
+def test_free_text_is_hidden_until_the_person_says_otherwise(scout: Scout, api: Api) -> None:
+    about = "A red mug that number {} of our potters made by hand"
+    rows = [
+        {"id": n, "about": about.format(n), "reviews": [{"comment": "Ask Ann"}], "size": "big"}
+        for n in range(4)
+    ]
+    api.body = {"items": rows}
+    scout.set(records_at="items")
+    scout.answer = YES
+    assert "2 fields may hold personal data" in scout.ok("scout_preview")["message"]
+    scout.answer = PULL
+    assert "2 fields are marked as personal" in scout.ok("scout_pull")["message"]
+    assert sorted(_hidden(scout)) == ["about", "reviews.comment"]
+    asked = len(scout.questions)
+    assert "marked as personal" in scout.error("scout_sample", real_values=["about"])
+    assert len(scout.questions) == asked
+    scout.answer = UNMARK
+    _mark(scout, not_personal=["about"])
+    assert "Scout took about for free text, which can mention anyone." in scout.questions[-1]
+    scout.answer = PULL
+    scout.ok("scout_pull")  # makes the guesses again
+    scout.answer = SHOW
+    [first, *_] = scout.ok("scout_sample", real_values=["about"])["records"]
+    assert first["data"]["about"] == about.format(0)
+    assert first["data"]["reviews"] == [{"comment": "[redacted:free_text]"}]
+    spec = anyio.run(source_spec, resolve_workspace(), SOURCE)
+    masks = [(m.path, m.category, m.confirmed) for m in spec.masking]
+    assert masks == [("reviews[].comment", "free_text", False)]
+
+
+def test_a_number_of_comments_is_not_called_free_text(scout: Scout, api: Api) -> None:
+    api.body = {"items": [{"id": 1, "comments": 5}]}
+    scout.set(records_at="items")
+    scout.answer = NO
+    _mark(scout, not_personal=["comments"])  # nothing was pulled, so its name is all there is
+    assert "Scout took comments for free text" in scout.questions[-1]
+    scout.answer = PULL
+    scout.ok("scout_pull")
+    scout.answer = NO
+    _mark(scout, not_personal=["comments"])
+    assert "Stop hiding comments" in scout.questions[-1]
+    assert "free text" not in scout.questions[-1]
 
 
 def test_the_spec_says_what_was_confirmed(pulled: Scout) -> None:
@@ -196,7 +240,7 @@ def test_what_cant_be_saved(scout: Scout, choice: dict[str, list[str]], error: s
 
 
 def test_a_damaged_file_stops_everything(pulled: Scout) -> None:
-    _mark(pulled, personal=["note"])
+    _mark(pulled, personal=["info"])
     (pulled.root / marks_file(SOURCE)).write_text("marks: {note: maybe}\n")
     assert "can't be read" in pulled.error("scout_sample")
     (pulled.root / marks_file(SOURCE)).write_bytes(b"marks: {note: true} # \xff")
@@ -209,7 +253,7 @@ def test_a_damaged_file_stops_everything(pulled: Scout) -> None:
 
 
 def test_a_damaged_file_doesnt_hide_that_a_setting_was_saved(scout: Scout) -> None:
-    _mark(scout, personal=["note"])
+    _mark(scout, personal=["info"])
     (scout.root / marks_file(SOURCE)).write_text("marks: {note: maybe}\n")
     scout.set(records_at="items")
     found = scout.ok("scout_status")
@@ -291,11 +335,11 @@ def test_undoing_a_cleared_mark_ends_what_was_agreed_to(pulled: Scout) -> None:
 
 
 def test_a_file_with_windows_line_endings(scout: Scout) -> None:
-    _mark(scout, personal=["note"])
+    _mark(scout, personal=["info"])
     file = scout.root / marks_file(SOURCE)
     file.write_bytes(file.read_bytes().replace(b"\n", b"\r\n"))
     _mark(scout, personal=["city"])
-    assert load_marks(scout.root, SOURCE) == {("note",): True, ("city",): True}
+    assert load_marks(scout.root, SOURCE) == {("info",): True, ("city",): True}
 
 
 def test_a_linked_folder_is_refused(scout: Scout, tmp_path: Path) -> None:
@@ -303,7 +347,7 @@ def test_a_linked_folder_is_refused(scout: Scout, tmp_path: Path) -> None:
     elsewhere.mkdir()
     folder.rmdir()
     folder.symlink_to(elsewhere)
-    assert "link" in scout.error("scout_mark", reason="r", personal=["note"])
+    assert "link" in scout.error("scout_mark", reason="r", personal=["info"])
     assert not list(elsewhere.iterdir())
 
 

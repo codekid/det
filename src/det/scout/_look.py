@@ -178,7 +178,7 @@ def preview(config: PipelineConfig, root: Path, interval: Interval, marks: Marks
         return {"records": 0}
     if problem := _names_problem(config, records):
         return {"records": len(records)} | problem
-    draft = draft_schema(config, records, pii="suggested", marks=marks)
+    draft = draft_schema(config, records, pii="suggested", marks=marks, free_text=True)
     kept = not schema_is_placeholder(config, root)
     schema = load_json_schema(resolve_path(root, config.schema_path)) if kept else draft.schema
     tags = {tuple(tag["path"].split(".")): tag["category"] for tag in draft.pii}

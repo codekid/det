@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -343,3 +344,67 @@ def test_a_persons_choice_corrects_the_tags(
 
 def test_a_choice_that_fits_no_field_is_reported() -> None:
     assert _tags({"unii": True}, {"uni": "direct"}) == ({"uni": "direct"}, ["unii"])
+
+
+_SENTENCE = "The parcel came late and number {} was broken"
+
+
+@pytest.mark.parametrize(
+    ("name", "values", "marked"),
+    [
+        ("comment", ["Great!", "Great!", "Bad"], True),  # short, and it repeats
+        ("reviewBody", ["ok"], True),
+        ("message_text", ["ok"], True),
+        ("comment_1", ["ok"], True),
+        ("content", ["ok"], True),
+        ("button_text", ["ok"], False),
+        ("comment", [" ", " ", "Ask Ann"], True),
+        ("notes", [["Ask Ann"], {"by": "x"}], True),  # a list of texts, or a group
+        ("details", [""] * 300 + [_SENTENCE.format(n) for n in range(300)], True),
+        ("notes", [["a", "b"], ["c"]], True),
+        ("feedback", [None, ""], True),  # nothing to go by but its name
+        ("comments", [5, 7], False),
+        ("comments", [{"by": "x"}], False),
+        ("message_id", ["m1", "m2"], False),
+        ("commented", ["yes"], False),
+        ("details", [_SENTENCE.format(n) for n in range(5)], True),
+        ("details", [_SENTENCE.format(n % 2) for n in range(9)], False),  # one of two choices
+        ("details", ["Blue", "Red", _SENTENCE], False),
+        ("details", ["1 2 3 4 5 6 7 8"], False),
+        ("details", ["https://acme.example/a-long-address/with/many/parts"], False),
+        ("details", ["商品は遅れて届き、箱が壊れていました"], True),
+        ("title", ["Red mug", "Blue mug"], False),
+    ],
+)
+def test_free_text(name: str, values: list[Any], marked: bool) -> None:
+    def tags(**more: Any) -> dict[Any, str]:
+        schema: dict[str, Any] = {"properties": {name: {}}}
+        if any(isinstance(value, dict) for value in values):
+            schema["properties"][name] = {"items": {"properties": {"by": {}}}}
+        suggest_pii(schema, [{"id": n, name: value} for n, value in enumerate(values)], **more)
+        return pii_paths(schema)
+
+    assert tags(free_text=True) == ({(name,): "free_text"} if marked else {})
+    assert not tags()  # DET's own drafts stay as they were
+
+
+def test_free_text_in_records_that_were_pulled_again() -> None:
+    records = [{"id": n, "at": 1, "details": _SENTENCE.format(n)} for n in range(5)]
+    changed = [record | {"at": 2} for record in records]
+    for pulled in ([*records] * 9, [*records, *changed]):
+        schema: dict[str, Any] = {"properties": {"id": {}, "at": {}, "details": {}}}
+        suggest_pii(schema, pulled, free_text=True)
+        assert pii_paths(schema) == {("details",): "free_text"}
+
+
+def test_free_text_that_is_a_group_in_other_records() -> None:
+    schema: dict[str, Any] = {"properties": {"note": {"properties": {"by": {}}}}}
+    suggest_pii(schema, [{"note": "Ask Ann"}, {"note": {"by": "x"}}], free_text=True)
+    assert pii_paths(schema) == {("note",): "free_text"}
+
+
+def test_a_closer_guess_beats_free_text() -> None:
+    schema: dict[str, Any] = {"properties": {"note": {}, "address": {}}}
+    records = [{"note": "jane@example.com", "address": "1 Long Road near the old town hall"}]
+    suggest_pii(schema, records, free_text=True)
+    assert pii_paths(schema) == {("note",): "direct", ("address",): "location"}

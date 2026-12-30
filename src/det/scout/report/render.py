@@ -53,6 +53,7 @@ _KINDS = {
     "criminal": "criminal record",
     "location": "place or address",
     "quasi": "personal trait",
+    "free_text": "free text, which can mention anyone",
     "personal": "personal data",
 }
 _UNKNOWN: dict[Unknown, str] = {

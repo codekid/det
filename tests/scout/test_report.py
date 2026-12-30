@@ -365,12 +365,12 @@ def test_writing_it_again(pulled: Scout) -> None:
     pulled.ok("scout_report")
     assert "up to date already" in pulled.ok("scout_report")["message"]
     assert len(pulled.questions) == 1  # nothing to ask
-    pulled.ok("scout_mark", reason="they said so", personal=["note"])
+    pulled.ok("scout_mark", reason="they said so", personal=["info"])
     assert "changed since the last report" in pulled.ok("scout_status")["next_step"]
     assert "It replaces the one from before." in _asked(pulled)
     found = pulled.ok("scout_start", purpose="Another reason")
     assert "changed since the last report" in found["next_step"]
-    assert "| `note` | `note` | text | yes | yes |" in _files(pulled)[README]
+    assert "| `info` | `info` | text | yes | yes |" in _files(pulled)[README]
     readme = pulled.root / "scout" / SOURCE / README
     readme.write_text("my own notes")
     pulled.answer = NO
@@ -407,7 +407,7 @@ def test_a_new_day_and_the_open_questions(pulled: Scout, monkeypatch: pytest.Mon
 
     monkeypatch.setattr(write, "date", Tomorrow)
     assert "up to date already" in pulled.ok("scout_report")["message"]
-    pulled.ok("scout_mark", reason="they said so", personal=["note"])
+    pulled.ok("scout_mark", reason="they said so", personal=["info"])
     pulled.ok("scout_report")
     readme = _files(pulled)[README]
     assert "- Who owns it?" in readme and "on 2030-01-01" in readme
@@ -477,7 +477,7 @@ def test_a_mark_made_while_asking_is_not_missed(
     pulled: Scout, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
     pulled.mode, pulled.answer = mode, WRITE
-    ask, choice = write.confirm_report, {("note",): True}
+    ask, choice = write.confirm_report, {("info",): True}
 
     async def slow(session: Any, ctx: Any, draft: Any) -> Any:
         found = await ask(session, ctx, draft)
@@ -568,25 +568,25 @@ def test_paging_set_by_hand_to_get_only_a_part(
 def test_no_value_is_in_the_report(pulled: Scout) -> None:
     record = {
         "id": 734512,
-        "text": "Quixotic",
+        "word": "Quixotic",
         "stars": "★★★☆",
         "part": -88.25,
         "place": {"deep": [["Zanzibar", {"more": "Wombat"}]]},
         "code": "K9-XQ7",
         "long": "Lorem ipsum " * 40,
-        "note": f"echo {KEY}",
+        "info": f"echo {KEY}",
         "email": "someone@else.example",
         "Vermilion@example.com": 1,
     }
     _answered(record, JUNE_DAYS)
     _answered(record, JAN_DAYS)
     # What the person agrees to show in the chat still isn't for the report.
-    assert "Quixotic" in json.dumps(pulled.ok("scout_sample", real_values=["text"]))
+    assert "Quixotic" in json.dumps(pulled.ok("scout_sample", real_values=["word"]))
     pulled.answer = WRITE
     pulled.ok("scout_report")
     files = _files(pulled)
     [shown] = json.loads(files["samples/first.json"])
-    assert shown["text"] == "aaaaaaaa" and shown["stars"] == "symbols"
+    assert shown["word"] == "aaaaaaaa" and shown["stars"] == "symbols"
     everything = "".join(files.values())
     values = ["734512", "Quixotic", "★", "88.25", "Zanzibar", "Wombat", "XQ7", "Lorem", KEY]
     assert not [value for value in [*values, "someone", "Vermilion"] if value in everything]

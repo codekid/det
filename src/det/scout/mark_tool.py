@@ -37,7 +37,7 @@ from det.scout.marks import (
 from det.scout.session import Session
 from det.scout.workspace import Workspace
 from det.validation.jsonschema_validator import load_json_schema
-from det.validation.pii import PERSONAL, guess_from_name, pii_paths
+from det.validation.pii import FREE_TEXT, PERSONAL, guess_from_name, iter_props, pii_paths
 
 _MAX_ASKED = 10  # fields in one question, so that a person reads them all
 _MAX_NAMED = 6  # why they are hidden, in one question
@@ -51,6 +51,7 @@ _LOOKS_LIKE = {
     "criminal": "a criminal record",
     "location": "a place or address",
     "quasi": "a personal trait, such as age",
+    "free_text": "free text, which can mention anyone",
 }
 
 
@@ -226,9 +227,12 @@ def _looks_like(
     config = load_pipeline_config(resolve_pipeline_ref(session.source_id, project_root=root).path)
     file = resolve_path(root, config.schema_path)
     drafted: dict[tuple[str, ...], str] = {}
+    pulled: set[tuple[str, ...]] = set()
     if file.is_file():
-        tags = pii_paths(load_json_schema(file)).items()
+        schema = load_json_schema(file)
+        tags = pii_paths(schema).items()
         drafted = {tuple(to_snake_case(part) for part in path): kind for path, kind in tags}
+        pulled = {tuple(to_snake_case(part) for part in path) for path, _ in iter_props(schema)}
     marks = load_marks(root, session.source_id)
 
     def inside(names: Iterable[tuple[str, ...]], path: tuple[str, ...]) -> list[tuple[str, ...]]:
@@ -242,7 +246,9 @@ def _looks_like(
             by_person.append(path)
         by_person += inside((name for name, personal in marks.items() if personal), path)
         above = next((path[:n] for n in range(1, len(path)) if path[:n] in drafted), None)
-        if kind := drafted[above] if above else guess_from_name(path):
+        kind = drafted[above] if above else guess_from_name(path)
+        # Once there are values, the name alone doesn't tell: it can be a number of comments.
+        if kind and not (kind == FREE_TEXT and path in pulled and path not in drafted):
             by_scout[path] = kind
         by_scout |= {name: drafted[name] for name in inside(drafted, path)}
     lines = []

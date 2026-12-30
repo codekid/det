@@ -125,11 +125,12 @@ def draft_schema(
     *,
     pii: PiiMode,
     marks: Mapping[tuple[str, ...], bool] | None = None,
+    free_text: bool = False,
 ) -> SchemaDraft:
     """Infer the bronze schema from source rows (named like bronze) and apply *pii*.
 
     ``none`` drops every tag; ``suggested`` keeps the detector's tags as confirmed.
-    *marks* are a person's corrections to those (``apply_marks``).
+    *marks* are a person's corrections to those (``apply_marks``). *free_text* tags writing too.
     """
     from det.mcp.generate import infer_schema_from_records  # noqa: PLC0415
 
@@ -140,7 +141,7 @@ def draft_schema(
         )
     inferred = infer_schema_from_records(named, title=config.canonical_id.replace(".", "_"))
     schema = inferred.schema
-    tags = suggest_pii(schema, named)
+    tags = suggest_pii(schema, named, free_text=free_text)
     for _path, node in list(iter_props(schema)):
         tag = node.get(PII_KEY)
         if not isinstance(tag, dict):
@@ -217,6 +218,7 @@ def _write_drafted_schema(
     pii: PiiMode,
     earlier: Iterable[LakePath] = (),
     marks: Mapping[tuple[str, ...], bool] | None = None,
+    free_text: bool = False,
 ) -> str:
     try:
         from det.mcp.generate import schema_to_yaml  # noqa: PLC0415
@@ -238,7 +240,7 @@ def _write_drafted_schema(
         )
     with use_settings(settings):
         before = [r for run in earlier for r in records_from_run(config, root, run)]
-    draft = draft_schema(config, [*before, *records], pii=pii, marks=marks)
+    draft = draft_schema(config, [*before, *records], pii=pii, marks=marks, free_text=free_text)
     pending = scaffold_pending_path(config, root)
     pending.parent.mkdir(parents=True, exist_ok=True)
     pending.touch()
@@ -271,6 +273,7 @@ def run_onboard(
     dbt_profiles_dir: Path | None = None,
     earlier: Sequence[tuple[str, str, str]] | None = None,
     marks: Mapping[tuple[str, ...], bool] | None = None,
+    free_text: bool = False,
 ) -> OnboardResult:
     """Run extract → schema → load → scaffold-dbt → dbt build for one pipeline.
 
@@ -283,7 +286,8 @@ def run_onboard(
     *earlier* names raw runs to use too, as (interval start, interval end, extract run). The
     schema and dbt models are then made again from all of them, even if there are some, and each
     run is loaded. The new run must have records of its own.
-    *marks* correct the PII tags of a drafted schema (``draft_schema``).
+    *marks* correct the PII tags of a drafted schema, and *free_text* tags writing in it too
+    (``draft_schema``).
     Callers own approval gating: ``det onboard`` claims and consumes its approval
     around this call. Raises ``OnboardStepError`` at the first failing step, with
     the original exception as ``__cause__``. ``on_step`` errors are logged and
@@ -316,7 +320,7 @@ def run_onboard(
         if drafted:
             old = [runner.raw_dir(config, *run) for run in earlier or ()]
             raw_dir = extracted.raw_dir
-            done(_write_drafted_schema(config, root, settings, raw_dir, pii, old, marks))
+            done(_write_drafted_schema(config, root, settings, raw_dir, pii, old, marks, free_text))
         else:
             done(f"kept {config.schema_path}")
 

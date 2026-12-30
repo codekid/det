@@ -276,6 +276,18 @@ in SQL gets around masking.
 - **Samples made with other settings** than the saved ones can't be read, because the records may be
   in another place.
 
+**Free text is marked too** (`free_text`), but only by Scout, not in drafts DET makes elsewhere. It
+can mention anyone, so its real values are never shown until the person says that it isn't personal.
+A whole field counts if:
+
+- its name ends in a word such as review, comment, message, body, note or feedback, also with "text"
+  after it, and it holds text;
+- or most of its values have six words or more. A few values that keep coming back are choices, such as
+  "Ships in 2 weeks", but a record that was pulled again counts once. Chinese, Japanese and Thai are
+  counted by characters.
+
+It is a guess. A harmless product description gets the mark, and short writing under another name doesn't.
+
 `scout_mark` saves what the person said about personal data, in
 `configs/personal/<provider>/<name>.yaml`: `true` for a field that is, `false` for one that isn't.
 It's kept apart from Scout's guesses, which every pull makes again, so it survives a pull and a
