@@ -359,6 +359,9 @@ _SENTENCE = "The parcel came late and number {} was broken"
         ("content", ["ok"], True),
         ("button_text", ["ok"], False),
         ("comment", [" ", " ", "Ask Ann"], True),
+        ("comment", ["Call Ann", 0], True),  # a 0 for no comment
+        ("comment", ["Call Ann", 0, 0, False], True),
+        ("details", [_SENTENCE.format(1), 0, 0], False),
         ("notes", [["Ask Ann"], {"by": "x"}], True),  # a list of texts, or a group
         ("details", [""] * 300 + [_SENTENCE.format(n) for n in range(300)], True),
         ("notes", [["a", "b"], ["c"]], True),

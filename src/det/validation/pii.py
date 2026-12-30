@@ -312,10 +312,12 @@ def _is_free_text(name: str, texts: list[str], others: int) -> bool:
     Otherwise most have several words, and they aren't a few choices that keep coming back.
     *others* is how many values are something else, such as a number of comments.
     """
-    if others and len(texts) <= others:
+    if others and not texts:
         return False
     if _WRITING.search(to_snake_case(name)):
         return True
+    if len(texts) <= others:
+        return False
     long = sum(1 for text in texts if _words(text) >= _FEW_WORDS)
     return long * 2 > len(texts) and len(set(texts)) * _REPEATS > len(texts)
 
