@@ -151,7 +151,7 @@ def render(
         _access(spec),
         _extraction(spec, samples),
         _steps(entries),
-        _fields(spec),
+        [*_fields(spec), *_examples(spec)],
         _personal(spec),
         _checked(spec, samples),
         _open(spec, samples, questions),
@@ -159,6 +159,7 @@ def render(
             "## 9. Files",
             f"- `{README}`: this page",
             f"- `{SPEC}`: the request, the fields and the personal data, for programs",
+            *(f"- `{one.file}`: what records look like" for one in spec.examples),
             *(
                 f"- `{one.file}`: SQL that turns raw records into a table with the columns above"
                 for one in spec.transforms
@@ -348,6 +349,35 @@ def _fields(spec: SourceSpec) -> list[str]:
             f"{_count(left_out, 'more field')} left out, because the name has unusual "
             "characters or may be data itself."
         )
+    return lines
+
+
+def _examples(spec: SourceSpec) -> list[str]:
+    if not spec.examples:
+        return ["There are no example records here, because they are too long."]
+    lines = [
+        "**What records look like**, with every value replaced: a letter by `a`, a digit by "
+        "`9`, true or false by `bool`, and personal data by `[redacted:…]` with its kind. An "
+        "unusual symbol is `*`, and a text with only symbols is `symbols`. Long lists and "
+        "texts are cut short. Numbers are in quotes only here: the table above has the real "
+        "types.",
+    ]
+    for one in spec.examples:
+        where = {
+            "first": "of the first page",
+            "middle": "of a page in the middle",
+            "last": "of the last page"
+            if one.ended
+            else "of the last page in the sample. There may be more pages",
+            "only": "in the newest sample",
+        }[one.page]
+        lines.append(
+            f"- [{one.file}]({one.file}): {one.shown} of {_count(one.of, 'record')} {where}"
+        )
+    lines.append(
+        "These are only the records. Scout doesn't save the rest of an answer, empty pages or "
+        "errors."
+    )
     return lines
 
 

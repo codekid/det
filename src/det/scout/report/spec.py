@@ -174,6 +174,17 @@ class Acceptance(_Part):
     file: str = Field(description="The file in this folder that holds the checks")
 
 
+class Example(_Part):
+    file: str = Field(description="A JSON file in this folder with a list of records")
+    page: Literal["first", "middle", "last", "only"] = Field(
+        description="Which page they are from. last: the last that was pulled and had records. "
+        "only: all came on one page, or it isn't known how they came"
+    )
+    ended: bool = Field(description="Whether it is known that no page comes after this one")
+    shown: int = Field(ge=1, description="How many records the file has, the first of that page")
+    of: int = Field(ge=1, description="How many records the page had")
+
+
 class SourceSpec(_Part):
     """How to get data from one source, as found out by trying it with a small sample."""
 
@@ -189,6 +200,9 @@ class SourceSpec(_Part):
     fields: list[SpecField] = Field(description="What the sample held. Rare fields may be missing")
     masking: list[Mask] = Field(
         description="Fields that may hold personal data. Some may be missing, so check them all"
+    )
+    examples: list[Example] = Field(
+        description="What records look like, with every value replaced: a letter by a, a digit by 9"
     )
     transforms: list[Transform] = Field(
         description="Queries that turn raw records into a clean table. None: Scout couldn't make "

@@ -15,6 +15,7 @@ from det.scout.report.spec import (
     Auth,
     Cursor,
     Dates,
+    Example,
     LinkHeader,
     Mask,
     NextUrl,
@@ -40,9 +41,20 @@ from det.scout.settings import missing_path_values
 from det.scout.tools import find_setup, only_settings
 from det.scout.workspace import Workspace
 
+# By the page they are from.
+EXAMPLES = {name: f"samples/{name}.json" for name in ("first", "middle", "last")}
+EXAMPLES["only"] = EXAMPLES["first"]
+
 
 async def source_spec(workspace: Workspace, source: str) -> SourceSpec:
     """The spec of *source* as it is set up now. Contacts no website and writes nothing."""
+    return (await spec_and_examples(workspace, source))[0]
+
+
+async def spec_and_examples(
+    workspace: Workspace, source: str
+) -> tuple[SourceSpec, dict[str, list[Any]]]:
+    """``source_spec``, and the records in the files it names as examples."""
     session, settings, _, _ = await anyio.to_thread.run_sync(find_setup, workspace, source, {})
     await anyio.to_thread.run_sync(recover_interrupted, session)
     plain = await anyio.to_thread.run_sync(only_settings, session)
@@ -52,7 +64,8 @@ async def source_spec(workspace: Workspace, source: str) -> SourceSpec:
     found: dict[str, Any] = {}
     if kept and not await anyio.to_thread.run_sync(left_over, session):
         found = await read_fields(session, kept, settings_only=plain)
-    return fill_in(source, purpose, settings, found, own_code=not plain)
+    examples = {EXAMPLES[one["page"]]: one["records"] for one in found.get("pages", [])}
+    return fill_in(source, purpose, settings, found, own_code=not plain), examples
 
 
 def fill_in(
@@ -107,6 +120,16 @@ def fill_in(
         sample=sample,
         fields=fields,
         masking=[Mask(**one, rule=None) for one in found.get("masking", [])],
+        examples=[
+            Example(
+                file=EXAMPLES[one["page"]],
+                page=one["page"],
+                ended=one["ended"],
+                shown=len(one["records"]),
+                of=one["of"],
+            )
+            for one in found.get("pages", [])
+        ],
         transforms=[Transform(file=sql_file(source), makes=table_name(source))]
         if found.get("sql_works")
         else [],

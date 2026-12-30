@@ -54,6 +54,13 @@ Names are the API's own. A dot goes into a group, and `[]` into each item of a l
 | `title` | `title` | text | yes |  |
 | `stock` | `stock` | whole number | no |  |
 
+**What records look like**, with every value replaced: a letter by `a`, a digit by `9`, true or false by `bool`, and personal data by `[redacted:…]` with its kind. An unusual symbol is `*`, and a text with only symbols is `symbols`. Long lists and texts are cut short. Numbers are in quotes only here: the table above has the real types.
+
+- [samples/first.json](samples/first.json): 3 of 30 records of the first page
+- [samples/last.json](samples/last.json): 3 of 30 records of the last page
+
+These are only the records. Scout doesn't save the rest of an answer, empty pages or errors.
+
 ## 6. Personal data
 
 No field was marked as personal. That is only a guess, so check them all.
@@ -74,5 +81,7 @@ No field was marked as personal. That is only a guess, so check them all.
 
 - `README.md`: this page
 - `source-spec.yaml`: the request, the fields and the personal data, for programs
+- `samples/first.json`: what records look like
+- `samples/last.json`: what records look like
 - `transforms/shop_products.sql`: SQL that turns raw records into a table with the columns above
 - `acceptance.yaml`: checks that a finished pipeline should pass

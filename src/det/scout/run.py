@@ -395,11 +395,14 @@ async def read_samples(
 async def read_fields(
     session: Session, samples: Sequence[Sample], *, settings_only: bool
 ) -> dict[str, Any]:
-    """The fields in the saved samples (``_fields``), without values. Asks no website.
+    """The fields in the saved samples (``_fields``), and what their pages look like, without
+    values. Asks no website.
 
     Empty but for ``other_settings`` if the samples were made with other settings.
     """
-    return await _read(session, {"task": "fields"}, samples, [{} for _ in samples], settings_only)
+    # A source's own code may save its answers in another way than one file for each page.
+    about = [{"complete": one.complete, "by_page": settings_only} for one in samples]
+    return await _read(session, {"task": "fields"}, samples, about, settings_only)
 
 
 async def _read(

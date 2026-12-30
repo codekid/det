@@ -54,6 +54,12 @@ Names are the API's own. A dot goes into a group, and `[]` into each item of a l
 
 1 more field left out, because the name has unusual characters or may be data itself.
 
+**What records look like**, with every value replaced: a letter by `a`, a digit by `9`, true or false by `bool`, and personal data by `[redacted:…]` with its kind. An unusual symbol is `*`, and a text with only symbols is `symbols`. Long lists and texts are cut short. Numbers are in quotes only here: the table above has the real types.
+
+- [samples/first.json](samples/first.json): 1 of 1 record in the newest sample
+
+These are only the records. Scout doesn't save the rest of an answer, empty pages or errors.
+
 ## 6. Personal data
 
 “Yes” was said by the person who asked for the data. “Maybe” is a guess from names and values. A guess can miss some, so check every field. A group covers all that is in it.
@@ -84,4 +90,5 @@ Names are the API's own. A dot goes into a group, and `[]` into each item of a l
 
 - `README.md`: this page
 - `source-spec.yaml`: the request, the fields and the personal data, for programs
+- `samples/first.json`: what records look like
 - `acceptance.yaml`: checks that a finished pipeline should pass

@@ -97,6 +97,52 @@
       "title": "Dates",
       "type": "object"
     },
+    "Example": {
+      "properties": {
+        "file": {
+          "description": "A JSON file in this folder with a list of records",
+          "title": "File",
+          "type": "string"
+        },
+        "page": {
+          "description": "Which page they are from. last: the last that was pulled and had records. only: all came on one page, or it isn't known how they came",
+          "enum": [
+            "first",
+            "middle",
+            "last",
+            "only"
+          ],
+          "title": "Page",
+          "type": "string"
+        },
+        "ended": {
+          "description": "Whether it is known that no page comes after this one",
+          "title": "Ended",
+          "type": "boolean"
+        },
+        "shown": {
+          "description": "How many records the file has, the first of that page",
+          "minimum": 1,
+          "title": "Shown",
+          "type": "integer"
+        },
+        "of": {
+          "description": "How many records the page had",
+          "minimum": 1,
+          "title": "Of",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "file",
+        "page",
+        "ended",
+        "shown",
+        "of"
+      ],
+      "title": "Example",
+      "type": "object"
+    },
     "LinkHeader": {
       "properties": {
         "type": {
@@ -638,6 +684,14 @@
       "title": "Masking",
       "type": "array"
     },
+    "examples": {
+      "description": "What records look like, with every value replaced: a letter by a, a digit by 9",
+      "items": {
+        "$ref": "#/$defs/Example"
+      },
+      "title": "Examples",
+      "type": "array"
+    },
     "transforms": {
       "description": "Queries that turn raw records into a clean table. None: Scout couldn't make one that works on the sample",
       "items": {
@@ -668,6 +722,7 @@
     "sample",
     "fields",
     "masking",
+    "examples",
     "transforms",
     "acceptance"
   ],

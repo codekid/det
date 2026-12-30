@@ -332,8 +332,7 @@ def main() -> None:
             same = [one for one in job["samples"] if one["setup"] == plan["setup"]]
             found: dict[str, Any] = {}
             if same and job["task"] == "fields":
-                folders = [one["folder"] for one in same]
-                found = describe(config, root, folders=folders, marks=marks)
+                found = describe(config, root, samples=same, marks=marks)
             elif same:
                 what = {key: job[key] for key in ("show", "only", "limit")}
                 found = sample(config, root, samples=same, marks=marks, **what)

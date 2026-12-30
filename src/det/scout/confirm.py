@@ -361,8 +361,8 @@ async def confirm_report(
     question = "\n".join(
         (
             f"Write the report about {session.source_id} for your data team?",
-            f"{replaces}It says how to get the data and names {draft.fields} fields. It holds no "
-            "records and no keys.",
+            f"{replaces}It says how to get the data and names {draft.fields} fields. It holds "
+            f"{draft.holds}, and no keys.",
             f"Saved to: {session.report_dir}. Nothing is sent.",
         )
     )

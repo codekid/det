@@ -42,6 +42,8 @@ fields:
   unique: false
 masking:
 - {path: geometry, category: location, rule: null, confirmed: false}
+examples:
+- {file: samples/first.json, page: only, ended: false, shown: 1, of: 7}
 transforms:
 - {file: transforms/quakes_events.sql, makes: quakes_events}
 acceptance: {file: acceptance.yaml}

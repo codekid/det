@@ -32,5 +32,7 @@ masking:
 - {path: userId, category: personal, rule: null, confirmed: true}
 - {path: person, category: direct, rule: null, confirmed: false}
 - {path: person.name, category: direct, rule: null, confirmed: true}
+examples:
+- {file: samples/first.json, page: only, ended: false, shown: 1, of: 1}
 transforms: []
 acceptance: {file: acceptance.yaml}

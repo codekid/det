@@ -32,7 +32,7 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   personal data, and asks before one stops being hidden. `scout_report` writes
   a report for the data team, after a yes: a readable page, `source-spec.yaml` (its format
   is published as `docs/source-spec.schema.json`), SQL that turns raw records into a clean table,
-  and checks for a finished pipeline. The MCP prompt `scout` guides an AI app through the
+  checks for a finished pipeline, and a few example records with every value replaced. The MCP prompt `scout` guides an AI app through the
   conversation, one question at a time.
 
 - `det extract` / `det run` / `det onboard` `--record DIR` / `--replay DIR`: save

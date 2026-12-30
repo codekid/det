@@ -250,4 +250,4 @@ def test_names_are_the_apis_own(scout: Scout, api: Api) -> None:
     assert doc["sample"] == {"records": 2, "names_left_out": 2}
     assert "firstName" in [one["path"] for one in doc["masking"]]
     text = json.dumps(doc)
-    assert KEY not in text and "example" not in text and "Ann" not in text
+    assert KEY not in text and "example.com" not in text and "Ann" not in text
