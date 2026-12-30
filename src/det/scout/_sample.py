@@ -226,7 +226,7 @@ class _Writer:
         if value is None or value == "":
             return value
         if path not in self.show:
-            return shape(value).removeprefix("[shape:").removesuffix("]")
+            return self.shape(value)
         if not isinstance(value, str):
             if scrub_secrets(str(value)) != str(value):  # a key can be a number
                 return "[redacted]"
@@ -234,6 +234,9 @@ class _Writer:
         # Before it is shortened, so that half an address or key isn't left.
         text = mask(value, "suspected") if suspect(value) else scrub_secrets(redact_patterns(value))
         return text if len(text) <= _MAX_TEXT else f"{text[:_MAX_TEXT]}… ({len(text)} characters)"
+
+    def shape(self, value: Any) -> str:
+        return shape(value).removeprefix("[shape:").removesuffix("]")
 
     def _group(self, group: dict[str, Any], path: Path_, only: Sequence[Path_]) -> dict[str, Any]:
         out: dict[str, Any] = {}

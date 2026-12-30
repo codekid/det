@@ -11,6 +11,7 @@ import json
 import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 from typing import Any, Literal
 
@@ -102,13 +103,20 @@ def preview_records(
 
 def records_from_run(config: PipelineConfig, root: Path, raw_dir: LakePath) -> list[dict[str, Any]]:
     """Parse every row of one landed raw run (the same rows load will coerce)."""
+    return [record for page in pages_from_run(config, root, raw_dir) for record in page]
+
+
+def pages_from_run(
+    config: PipelineConfig, root: Path, raw_dir: LakePath
+) -> list[list[dict[str, Any]]]:
+    """``records_from_run``, by the raw file they are in. Files without any are left out."""
     load_plugins()
     source = get_source(config.source.type, project_root=root)
     effective = merge_source_config(source.defaults(), config.source.overrides)
     rows = source.records_from_raw(
         config=effective, raw_dir=raw_dir, manifest=dict(read_manifest(raw_dir))
     )
-    return [dict(r.data) for r in rows]
+    return [[dict(r.data) for r in page] for _, page in groupby(rows, key=lambda r: r.filename)]
 
 
 def draft_schema(

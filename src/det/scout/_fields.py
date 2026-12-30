@@ -1,22 +1,23 @@
 """What ``_worker`` does for the report: describe the fields in the saved samples.
 
 Read from the raw answers, because the drafted schema holds tidied names, and the data team needs
-those the API sends. No value goes back to the server.
+those the API sends. No value goes back to the server, only shapes (``_pages``).
 """
 
 from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from det.logging import get_logger
 from det.runtime.config.pipeline import PipelineConfig
 from det.runtime.naming import to_snake_case
-from det.scaffold.onboard import records_from_run
+from det.scaffold.onboard import pages_from_run
 from det.scout._look import Path_, _safe_name
+from det.scout._pages import pages
 from det.scout._sample import _mark, _marked, _tidy
 from det.scout.marks import Marks, said
 from det.scout.report.spec import SpecField
@@ -29,10 +30,14 @@ _COLUMN = re.compile(r"[a-z_][a-z0-9_]*")
 
 
 def describe(
-    config: PipelineConfig, root: Path, *, folders: Sequence[str], marks: Marks
+    config: PipelineConfig, root: Path, *, samples: Sequence[Mapping[str, Any]], marks: Marks
 ) -> dict[str, Any]:
-    """The fields of every record in *folders*, and which of them may be personal."""
-    pulls = [records_from_run(config, root, Path(folder)) for folder in folders]
+    """The fields of every record in *samples*, oldest first, and which of them may be personal.
+
+    Also what the pages of the newest one look like.
+    """
+    by_page = [pages_from_run(config, root, Path(one["folder"])) for one in samples]
+    pulls = [[record for page in pull for record in page] for pull in by_page]
     records = [record for pull in pulls for record in pull]
     types: dict[Path_, set[str]] = {}
     places: Counter[Path_] = Counter()  # records, groups or items at a path, also empty ones
@@ -93,6 +98,11 @@ def describe(
     return {
         "sample": {"records": len(records), "names_left_out": len(left_out)},
         "fields": fields,
+        "pages": pages(
+            by_page[-1] if samples[-1]["by_page"] else pulls[-1:] if pulls[-1] else [],
+            marked,
+            ended=samples[-1]["complete"],
+        ),
         "sql_works": _sql_works(config.canonical_id, fields, pulls),
         "masking": [
             {

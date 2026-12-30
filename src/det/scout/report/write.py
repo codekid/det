@@ -21,7 +21,7 @@ from det.runtime.approval import claim_approval, consume_approval, create_approv
 from det.scout.confirm import confirm_report, declined
 from det.scout.journal import Journal
 from det.scout.look import Result
-from det.scout.report.build import source_spec
+from det.scout.report.build import EXAMPLES, spec_and_examples
 from det.scout.report.render import (
     HIDDEN,
     README,
@@ -52,12 +52,21 @@ class Draft:
     content: str  # a digest of all but the date, so that a new day changes nothing
     files: tuple[tuple[str, str], ...] = field(compare=False)
     fields: int
+    examples: int  # records in it, without their values
     asked: tuple[str, ...]  # the open questions of the person or the AI
     dropped: tuple[str, ...]  # those of the last report that aren't in this one
     questions: tuple[str, ...]  # with those Scout added
     hidden: bool  # whether something was taken out of the text
     there: tuple[tuple[str, str], ...]  # its files now, with a digest of what is in them
     edited: tuple[str, ...]  # its files that someone changed since
+
+    @property
+    def holds(self) -> str:
+        """What there is of the data itself."""
+        if not self.examples:
+            return "no records"
+        records = f"{self.examples} example record{'' if self.examples == 1 else 's'}"
+        return f"{records} with every value replaced"
 
 
 async def report(
@@ -100,7 +109,7 @@ async def report(
 
 async def _draft(session: Session, questions: Sequence[str] | None) -> Draft | None:
     """The report as it would be now. None without a sample to go by."""
-    spec = await source_spec(session.workspace, session.source_id)
+    spec, examples = await spec_and_examples(session.workspace, session.source_id)
     if spec.sample is None:
         return None
     entries = await anyio.to_thread.run_sync(Journal(session).entries)
@@ -115,6 +124,8 @@ async def _draft(session: Session, questions: Sequence[str] | None) -> Draft | N
     spec_text = to_yaml(spec)
     undated = render(spec, entries, samples, asked, date.min)
     more = [(SPEC, spec_text), (ACCEPTANCE, make_checks(spec, samples))]
+    for name, records in scrubbed(examples).items():
+        more.append((name, json.dumps(records, indent=2, ensure_ascii=False) + "\n"))
     if spec.transforms and (sql := make_sql(session.source_id, spec.fields, spec.masking)):
         more.append((sql_file(session.source_id), sql))
     there = await anyio.to_thread.run_sync(_there, session)
@@ -122,6 +133,7 @@ async def _draft(session: Session, questions: Sequence[str] | None) -> Draft | N
         content=_digest(json.dumps([undated, more, asked]).encode()),
         files=((README, render(spec, entries, samples, asked, date.today())), *more),
         fields=len(spec.fields),
+        examples=sum(one.shown for one in spec.examples),
         asked=asked,
         dropped=tuple(q for q in earlier if q not in asked),
         questions=tuple(open_questions(spec, asked)),
@@ -153,7 +165,7 @@ def _last(session: Session) -> dict[str, Any]:
 
 
 def _there(session: Session) -> tuple[tuple[str, str], ...]:
-    names = (README, SPEC, ACCEPTANCE, sql_file(session.source_id))
+    names = (README, SPEC, ACCEPTANCE, sql_file(session.source_id), *sorted(set(EXAMPLES.values())))
     paths = [(name, session.report_dir / name) for name in names]
     return tuple((name, _digest(path.read_bytes())) for name, path in paths if path.exists())
 
@@ -234,12 +246,15 @@ def _replace(texts: Mapping[Path, str | None]) -> None:
 def _written(session: Session, draft: Draft, what: str) -> dict[str, Any]:
     folder = session.report_dir
     message = f"{what} It lists {draft.fields} field{'' if draft.fields == 1 else 's'} and holds "
-    message += f"no records. It is in the folder {folder}."
+    message += f"{draft.holds}. It is in the folder {folder}."
     steps = [
         "Tell the person where the report is, that README.md in it is the page to read, and what "
         "is still open. Ask them to read it before they send that folder to their data team. Only "
         f"that folder: the rest of {session.workspace.root} holds real data."
     ]
+    gone = [name for name, _ in draft.there if name not in dict(draft.files)]
+    if gone:
+        message += f" Deleted {' and '.join(gone)}, which the report no longer has."
     if draft.dropped:
         steps.append(
             "These open questions of the last report are no longer in it: "

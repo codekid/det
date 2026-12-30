@@ -61,6 +61,7 @@ src/det/scout/
   templates/       # known APIs (YAML + recorded responses)
   report/          # spec.py, build.py, transform.py, render.py, write.py; later redact.py
   _fields.py       # describes the fields in the samples, for the report
+  _pages.py        # example records for the report, as shapes
   prompts/scout.md # conversation guide
 ```
 
@@ -405,7 +406,7 @@ scout/<provider>.<source>/
   README.md              # human spec
   source-spec.yaml       # machine-readable spec (JSON Schema, versioned)
   transforms/<name>.sql  # SQL: raw table -> cleaned table
-  samples/               # masked: first, middle, last page, empty, error
+  samples/*.json         # records of the first, a middle and the last page, as shapes
   acceptance.yaml        # record counts, unique key, non-null columns
   CHANGELOG.md           # revisions after team feedback
   appendix/det/          # reference implementation: YAML, plugin, schema, dbt, commands
@@ -433,8 +434,7 @@ rendered from the journal, config, and receipts.
 `records`, `fields[]`, `transforms[]`, `masking[]`, `acceptance`. The JSON Schema is
 published in `docs/` for other stacks' tooling, as [source-spec.schema.json](source-spec.schema.json).
 
-`scout_report` writes `README.md`, `source-spec.yaml`, `acceptance.yaml` and the SQL. The other
-files, and the appendix, come later. It needs a finished setup and a sample made with the current settings, and contacts no
+`scout_report` writes all but `CHANGELOG.md` and the appendix, which come later. It needs a finished setup and a sample made with the current settings, and contacts no
 website. `report/render.py` writes the page, `report/write.py` asks and saves.
 
 - **The person is asked first**, and the yes is saved as an approval (`scout-report`) that names the
@@ -472,6 +472,17 @@ in review.
   own code. If Scout skips records by the page size, they must add up to the API's own total, or all
   pages with records must be full. Samples from before Scout saved this have no count.
 - **There are no spot checks**, because those would put real values in the report.
+
+**The example records** (`_pages.py`) show what the API sends, without its values:
+
+- **Every value becomes a shape** (`aaa 99`), also of fields the person agreed to show in the chat.
+  Personal fields become `[redacted:…]`. Unusual symbols become `*`, because `★★★` or `$$$` can be the
+  value itself, and a value of symbols only becomes `symbols`. A name that may be data is hidden.
+- **Shapes still tell** how long a short text is, and that a value is true or false, empty or null.
+- **They come from the newest sample:** up to 3 records of each page, and 5 items of each list.
+- **"Last" is the last page that was pulled.** The page only calls it the last there is if Scout knows.
+- **There are only records.** Scout doesn't save the rest of an answer, empty pages or errors. A
+  source with its own code gets one file, because Scout can't tell its pages apart.
 
 `report/spec.py` defines the format and `report/build.py` fills it in, from the saved settings, the
 journal and the samples. What to know about it:

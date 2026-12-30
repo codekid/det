@@ -30,6 +30,9 @@ fields:
   always_present: false
   unique: false
 masking: []
+examples:
+- {file: samples/first.json, page: first, ended: false, shown: 3, of: 30}
+- {file: samples/last.json, page: last, ended: true, shown: 3, of: 30}
 transforms:
 - {file: transforms/shop_products.sql, makes: shop_products}
 acceptance: {file: acceptance.yaml}

@@ -22,7 +22,15 @@ import yaml
 pytest.importorskip("mcp")
 from mcp.types import ElicitResult
 from test_look import KEY, NO, SOURCE, Api, Scout, api, certificate, scout  # noqa: F401
-from test_sample import JAN_DAYS, PULL, _answered, _session, pulled, pulled_once  # noqa: F401
+from test_sample import (  # noqa: F401
+    JAN_DAYS,
+    JUNE_DAYS,
+    PULL,
+    _answered,
+    _session,
+    pulled,
+    pulled_once,
+)
 
 from det.runtime.approval import list_approval_records
 from det.runtime.naming import to_snake_case
@@ -40,6 +48,24 @@ from det.scout.settings import Settings, from_config, to_config
 WRITE = ElicitResult(action="accept", content={"answer": "Yes, write it"})
 SQL = sql_file(SOURCE)
 EXAMPLES = Path(__file__).parent / "reports"
+SHOP = [
+    {"id": "9", "title": "aaaa aaaaa", "stock": "99"},
+    {"id": "9", "title": "aaa", "stock": ""},
+    {"id": "99", "title": "aaaaaa 9", "stock": "9"},
+    {"id": "99", "title": "aaaa", "stock": "999"},
+]
+QUAKE = [
+    {
+        "id": "aa9999",
+        "properties": {"mag": "9.9", "felt": None},
+        "geometry": "[redacted:location]",
+    }
+]
+PERSON = {
+    "userId": "[redacted:personal]",
+    "person": "[redacted:direct]",
+    "<hidden>": "a name that looks like data",
+}
 CHANGED = (FileChange("configs/x.yaml", {}, {"a": 1}),)
 
 
@@ -87,6 +113,10 @@ def _paged() -> dict[str, Any]:
             ],
             "masking": [],
             "sql_works": True,
+            "pages": [
+                {"page": "first", "of": 30, "ended": False, "records": SHOP[:3]},
+                {"page": "last", "of": 30, "ended": True, "records": SHOP[1:]},
+            ],
         },
         "records": [{"id": 1, "title": "It's", "stock": 5}, {"id": 2, "title": "b", "stock": ""}],
         "entries": [
@@ -128,6 +158,9 @@ def _dated() -> dict[str, Any]:
             ],
             "masking": [_mask("geometry", "location")],
             "sql_works": True,
+            "pages": [
+                {"page": "only", "of": 7, "ended": False, "records": QUAKE},
+            ],
         },
         "records": [
             {
@@ -173,6 +206,7 @@ def _with_a_key() -> dict[str, Any]:
                 _mask("person", "direct"),
                 _mask("person.name", "direct", True),
             ],
+            "pages": [{"page": "only", "of": 1, "ended": False, "records": [PERSON]}],
         },
         "entries": [_step(1, "pii", "Marked userId as personal", "they said so")],
         "samples": [Sample("r1", "2026-12-18T00:00:00", "2026-12-19T00:00:00", "s", True, 1, 1)],
@@ -199,6 +233,8 @@ def test_the_examples(make: Any) -> None:
         assert works_on(example["source"], spec.fields, [example["records"]])
         sql = make_sql(example["source"], spec.fields, spec.masking)
         files[spec.transforms[0].file] = sql or ""
+    for one, page in zip(spec.examples, example["found"]["pages"], strict=True):
+        files[one.file] = json.dumps(page["records"], indent=2) + "\n"
     folder = EXAMPLES / example["source"]
     if os.environ.get("DET_WRITE_EXAMPLES"):
         folder.mkdir(parents=True, exist_ok=True)
@@ -306,7 +342,10 @@ def test_writing_a_report(pulled: Scout, mode: str) -> None:
     found = pulled.ok("scout_report", open_questions=["Who owns it?"])
     assert found["open_questions"][0] == "Who owns it?" and "hidden" not in found["message"]
     files = _files(pulled)
-    assert set(files) == {README, SPEC, ACCEPTANCE, SQL} == set(found["files"])
+    names = {README, SPEC, ACCEPTANCE, SQL, "samples/first.json"}
+    assert set(files) == names == set(found["files"])
+    assert "It holds 1 example record with every value replaced, and no keys." in question
+    assert "holds 1 example record with every value replaced." in found["message"]
     assert "cast(json_value(record, '$.id') as bigint) as id," in files[SQL]
     assert "as email,  -- maybe personal" in files[SQL]
     checks = yaml.safe_load(files[ACCEPTANCE])
@@ -352,7 +391,7 @@ def test_sql_that_stops_working_is_taken_out(
     monkeypatch.setattr(build, "read_fields", failing)
     pulled.ok("scout_report")
     files = _files(pulled)
-    assert set(files) == {README, SPEC, ACCEPTANCE}
+    assert set(files) == {README, SPEC, ACCEPTANCE, "samples/first.json"}
     assert "couldn't make SQL that works" in files[README] and SQL not in files[README]
     assert "up to date already" in pulled.ok("scout_report")["message"]
 
@@ -524,6 +563,51 @@ def test_paging_set_by_hand_to_get_only_a_part(
     settings["source"]["overrides"]["paginator"] = more | {"total_path": None}
     file.write_text(yaml.safe_dump(settings))
     _counts(scout, [])
+
+
+def test_no_value_is_in_the_report(pulled: Scout) -> None:
+    record = {
+        "id": 734512,
+        "text": "Quixotic",
+        "stars": "★★★☆",
+        "part": -88.25,
+        "place": {"deep": [["Zanzibar", {"more": "Wombat"}]]},
+        "code": "K9-XQ7",
+        "long": "Lorem ipsum " * 40,
+        "note": f"echo {KEY}",
+        "email": "someone@else.example",
+        "Vermilion@example.com": 1,
+    }
+    _answered(record, JUNE_DAYS)
+    _answered(record, JAN_DAYS)
+    # What the person agrees to show in the chat still isn't for the report.
+    assert "Quixotic" in json.dumps(pulled.ok("scout_sample", real_values=["text"]))
+    pulled.answer = WRITE
+    pulled.ok("scout_report")
+    files = _files(pulled)
+    [shown] = json.loads(files["samples/first.json"])
+    assert shown["text"] == "aaaaaaaa" and shown["stars"] == "symbols"
+    everything = "".join(files.values())
+    values = ["734512", "Quixotic", "★", "88.25", "Zanzibar", "Wombat", "XQ7", "Lorem", KEY]
+    assert not [value for value in [*values, "someone", "Vermilion"] if value in everything]
+
+
+def test_pages_that_are_gone_from_the_report(scout: Scout, api: Api) -> None:
+    paging = {"how": "offset", "param": "skip", "size_param": "limit", "page_size": 3}
+    scout.set(records_at="items", paging=paging | {"total_at": "total"})
+    first, middle, last = (f"samples/{name}.json" for name in ("first", "middle", "last"))
+    for there, names in ((8, {first, middle, last}), (5, {first, last})):
+        _pages(api, there, 3, there)
+        scout.answer = PULL
+        scout.ok("scout_pull", pages=5)
+        scout.answer = WRITE
+        message = scout.ok("scout_report")["message"]
+        assert (f"Deleted {middle}, which" in message) == (middle not in names)
+        files = _files(scout)
+        assert {name for name in files if name.startswith("samples/")} == names
+        assert f"[{last}]({last}): 2 of 2 records of the last page\n" in files[README]
+        listed = yaml.safe_load(files[SPEC])["examples"]
+        assert {one["file"] for one in listed} == names and listed[-1]["ended"]
 
 
 def test_no_sql_if_a_field_is_named_like_the_key(pulled: Scout) -> None:
