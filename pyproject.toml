@@ -151,6 +151,7 @@ select = ["E", "F", "I", "UP", "B", "S", "PLC0415"]
 "src/det/mcp/query_sql.py" = ["S608"]
 "src/det/runtime/bronze_runs.py" = ["S608"]
 "src/det/runtime/prune.py" = ["S608"]
+"src/det/scout/report/transform.py" = ["S608"]
 # Pytest asserts / fixture secrets / intentional SQL and subprocess tests.
 "tests/**/*.py" = ["S101", "S105", "S106", "S108", "S603", "S607", "S608", "S701", "B017"]
 "scripts/**/*.py" = ["S101"]

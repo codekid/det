@@ -14,8 +14,9 @@ import shutil
 import signal
 import sys
 import threading
-from collections.abc import Mapping
-from contextlib import nullcontext
+from collections import Counter
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
 from importlib.resources import files
 from pathlib import Path
 from queue import SimpleQueue
@@ -36,6 +37,7 @@ from det.runtime.config import load_pipeline_config, resolve_path
 from det.runtime.config.pipeline import PipelineConfig
 from det.runtime.discovery import project_sources_dir
 from det.runtime.explain import clean
+from det.runtime.manifest import read_manifest
 from det.runtime.pipelines import resolve_pipeline_ref
 from det.runtime.registry import get_source, register_source
 from det.runtime.settings import DetSettings
@@ -167,6 +169,54 @@ def _setup(options: Mapping[str, Any], root: Path, plain: bool) -> str:
         code = {str(p.relative_to(folder)): p.read_text() for p in folder.rglob("*.py")}
     said = json.dumps([asked, code], sort_keys=True, default=str)
     return hashlib.sha256(said.encode()).hexdigest()
+
+
+@contextmanager
+def _noting_totals() -> Iterator[list[str]]:
+    """How many records the API says there are, once per page. The raw pages don't hold it."""
+    from dlt.common import jsonpath  # noqa: PLC0415
+    from dlt.sources.helpers.rest_client.paginators import RangePaginator  # noqa: PLC0415
+
+    noted: list[str] = []
+    update = RangePaginator.update_state
+
+    def update_and_note(self: Any, response: Any, data: list[Any] | None = None) -> None:
+        update(self, response, data)
+        if self.total_path and (found := jsonpath.find_values(self.total_path, response.json())):
+            noted.append(str(found[0]))
+
+    RangePaginator.update_state = update_and_note
+    try:
+        yield noted
+    finally:
+        RangePaginator.update_state = update
+
+
+def _full_pages(config: PipelineConfig, root: Path, raw_dir: Any, totals: Sequence[str]) -> bool:
+    """False if the pages may have gone past some records, or stopped before the last.
+
+    Records are skipped by the page size, so it goes past some if the API gives fewer on a page than
+    it was asked for. Settings made by hand can start later or stop earlier.
+    """
+    paging = config.source.overrides.get("paginator")
+    if not isinstance(paging, dict):
+        return True
+    if any(paging.get(name) is not None for name in ("maximum_offset", "maximum_page")):
+        return False
+    if paging.get("offset") or paging.get("page") not in (None, paging.get("base_page", 0)):
+        return False
+    if paging.get("type") != "offset":
+        return True
+    source = get_source(config.source.type, project_root=root)
+    manifest: dict[str, Any] = dict(read_manifest(raw_dir))
+    rows = source.records_from_raw(
+        config=config.source.overrides, raw_dir=raw_dir, manifest=manifest
+    )
+    held = Counter(row.filename for row in rows)
+    if totals:
+        return str(held.total()) == totals[-1]
+    # Without a total, a short page may be the end or not. An empty one is, and isn't in held.
+    return all(number == paging.get("limit") for number in held.values())
 
 
 def _with_options(config: PipelineConfig, options: Mapping[str, Any]) -> PipelineConfig:
@@ -328,7 +378,7 @@ def main() -> None:
                     raise SystemExit  # the caller only logs an Exception
             send(step=(number, total, name, clean(detail)))
 
-        with stop_at_page_cap() if job.get("sample") else nullcontext():
+        with stop_at_page_cap() if job.get("sample") else nullcontext(), _noting_totals() as totals:
             done = run_onboard(
                 config,  # the one just checked, even if the file changes meanwhile
                 project_root=root,
@@ -352,6 +402,7 @@ def main() -> None:
                 "total_rows": done.total_rows,
                 "run": run_name(done.extract.raw_dir.name),
                 "pages": done.extract.artifacts,  # RestApiSource saves each page as one
+                "full_pages": _full_pages(config, root, done.extract.raw_dir, totals),
                 "tables": [f"{layer}_{dbt_model_slug(config.name)}" for layer in ("stg", "silver")],
                 "personal": len(pii_paths(_schema(job["pipeline"], root) or {})),
                 "schema_drafted": done.schema_drafted,

@@ -69,6 +69,7 @@ Names are the API's own. A dot goes into a group, and `[]` into each item of a l
 - The request worked, and gave 1 record in 1 sample.
 - The records were saved in tables on the computer of the person who asked, and the tables passed their basic tests.
 - Going to the next page was **not** seen to work: only one page came.
+- Scout couldn't make SQL that works on the sample, so there is none here.
 - **Not checked:** the total number of records, fields that are rare, and how the data changes over time.
 
 ## 8. Open questions
@@ -83,3 +84,4 @@ Names are the API's own. A dot goes into a group, and `[]` into each item of a l
 
 - `README.md`: this page
 - `source-spec.yaml`: the request, the fields and the personal data, for programs
+- `acceptance.yaml`: checks that a finished pipeline should pass

@@ -146,6 +146,10 @@ class SpecField(_Part):
         description="Whether every sampled record had it (for a field in a list, every item), and "
         "never as null or blank text. A sample can't show that this is always so"
     )
+    unique: bool = Field(
+        description="Whether it had another value in every record of a pull, so it may be a key. "
+        "false for a list, a group, and anything inside a list"
+    )
 
 
 class Mask(_Part):
@@ -163,7 +167,7 @@ class Mask(_Part):
 
 class Transform(_Part):
     file: str = Field(description="An SQL file in this folder")
-    makes: str = Field(description="The table it makes")
+    makes: str = Field(description="The table that the result of its query is meant for")
 
 
 class Acceptance(_Part):
@@ -186,7 +190,10 @@ class SourceSpec(_Part):
     masking: list[Mask] = Field(
         description="Fields that may hold personal data. Some may be missing, so check them all"
     )
-    transforms: list[Transform]
+    transforms: list[Transform] = Field(
+        description="Queries that turn raw records into a clean table. None: Scout couldn't make "
+        "one that works on the sample"
+    )
     acceptance: Acceptance | None = Field(description="How to check a pipeline. null: none yet")
 
     @model_validator(mode="after")

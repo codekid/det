@@ -12,12 +12,17 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
+from det.logging import get_logger
 from det.runtime.config.pipeline import PipelineConfig
 from det.runtime.naming import to_snake_case
 from det.scaffold.onboard import records_from_run
 from det.scout._look import Path_, _safe_name
 from det.scout._sample import _mark, _marked, _tidy
 from det.scout.marks import Marks, said
+from det.scout.report.spec import SpecField
+from det.scout.report.transform import works_on
+
+logger = get_logger(__name__)
 
 _ITEM = "[]"  # a step into a list. No field that is kept can have this name
 _COLUMN = re.compile(r"[a-z_][a-z0-9_]*")
@@ -27,7 +32,8 @@ def describe(
     config: PipelineConfig, root: Path, *, folders: Sequence[str], marks: Marks
 ) -> dict[str, Any]:
     """The fields of every record in *folders*, and which of them may be personal."""
-    records = [r for folder in folders for r in records_from_run(config, root, Path(folder))]
+    pulls = [records_from_run(config, root, Path(folder)) for folder in folders]
+    records = [record for pull in pulls for record in pull]
     types: dict[Path_, set[str]] = {}
     places: Counter[Path_] = Counter()  # records, groups or items at a path, also empty ones
     filled: Counter[Path_] = Counter()
@@ -74,17 +80,20 @@ def describe(
         # One that the person named is listed too, in a group that is only a guess.
         named = [(whole, kind) for whole, kind in hidden if confirmed(whole)]
         masks.update([*hidden[:1], *named[:1]])
+    fields = [
+        {
+            "path": _join(path),
+            "column": columns[path] if taken[columns[path]] == 1 else None,
+            "types": sorted(types[path] - ({"integer"} if "number" in types[path] else set())),
+            "always_present": always(path),
+            "unique": always(path) and _unique(path, types[path], pulls),
+        }
+        for path in shown
+    ]
     return {
         "sample": {"records": len(records), "names_left_out": len(left_out)},
-        "fields": [
-            {
-                "path": _join(path),
-                "column": columns[path] if taken[columns[path]] == 1 else None,
-                "types": sorted(types[path] - ({"integer"} if "number" in types[path] else set())),
-                "always_present": always(path),
-            }
-            for path in shown
-        ],
+        "fields": fields,
+        "sql_works": _sql_works(config.canonical_id, fields, pulls),
         "masking": [
             {
                 "path": _join(path),
@@ -94,6 +103,30 @@ def describe(
             for path, category in masks.items()
         ],
     }
+
+
+def _unique(path: Path_, kinds: set[str], pulls: Sequence[Sequence[dict[str, Any]]]) -> bool:
+    """Whether the values at *path*, which every record has, differ within each pull."""
+    if _ITEM in path or not kinds <= {"string", "integer"} or max(map(len, pulls)) < 2:
+        return False
+    for pull in pulls:
+        values: list[Any] = list(pull)
+        for name in path:
+            values = [value[name] for value in values]
+        if len(set(map(str, values))) < len(values):
+            return False
+    return True
+
+
+def _sql_works(
+    source: str, fields: Sequence[dict[str, Any]], pulls: Sequence[Sequence[dict[str, Any]]]
+) -> bool:
+    try:
+        return works_on(source, [SpecField(**one) for one in fields], pulls)
+    except Exception as exc:  # noqa: BLE001 - the report is still useful without the SQL
+        # Only its kind: the message can quote a value.
+        logger.warning("the SQL doesn't work on the sample", error=type(exc).__name__)
+        return False
 
 
 def _inside(value: Any) -> Iterator[tuple[str, Any]]:

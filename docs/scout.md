@@ -59,7 +59,7 @@ src/det/scout/
   secrets_page.py  # one-time localhost page -> keychain/file backend
   errors.py        # error code -> plain explanation + fix
   templates/       # known APIs (YAML + recorded responses)
-  report/          # spec.py, build.py, render.py, write.py; later redact.py
+  report/          # spec.py, build.py, transform.py, render.py, write.py; later redact.py
   _fields.py       # describes the fields in the samples, for the report
   prompts/scout.md # conversation guide
 ```
@@ -404,9 +404,9 @@ It stops with `scout_undo_conflict` if the value was edited outside Scout in bet
 scout/<provider>.<source>/
   README.md              # human spec
   source-spec.yaml       # machine-readable spec (JSON Schema, versioned)
-  transforms/*.sql       # portable SQL: raw table -> cleaned table
+  transforms/<name>.sql  # SQL: raw table -> cleaned table
   samples/               # masked: first, middle, last page, empty, error
-  acceptance.yaml        # expected counts, unique key, non-null columns, spot checks
+  acceptance.yaml        # record counts, unique key, non-null columns
   CHANGELOG.md           # revisions after team feedback
   appendix/det/          # reference implementation: YAML, plugin, schema, dbt, commands
 ```
@@ -433,8 +433,8 @@ rendered from the journal, config, and receipts.
 `records`, `fields[]`, `transforms[]`, `masking[]`, `acceptance`. The JSON Schema is
 published in `docs/` for other stacks' tooling, as [source-spec.schema.json](source-spec.schema.json).
 
-`scout_report` writes `README.md` and `source-spec.yaml`. The other files, and the appendix, come
-later. It needs a finished setup and a sample made with the current settings, and contacts no
+`scout_report` writes `README.md`, `source-spec.yaml`, `acceptance.yaml` and the SQL. The other
+files, and the appendix, come later. It needs a finished setup and a sample made with the current settings, and contacts no
 website. `report/render.py` writes the page, `report/write.py` asks and saves.
 
 - **The person is asked first**, and the yes is saved as an approval (`scout-report`) that names the
@@ -454,8 +454,27 @@ website. `report/render.py` writes the page, `report/write.py` asks and saves.
 `tests/scout/reports/` holds the reports of three made-up sources, so a change to the wording shows
 in review.
 
+**The SQL and the checks** (`report/transform.py`) are made from the spec alone:
+
+- **The SQL is only written if it works.** The worker runs it on each sample, in a DuckDB database in
+  memory, and the result must pass the checks. Otherwise the page says that there is none.
+- **It uses the standard `json_value` and `json_query`.** DuckDB needs two macros for that, which the
+  file names. On BigQuery it needs small changes, such as `float64` for `double precision`: the file
+  lists the ones it needs. They were tried by hand, because Scout itself only runs DuckDB. No other
+  database was tried.
+- **Lists stay JSON.** A field that is sometimes a list or group and sometimes not, or that would share
+  a column name with another, is left out and named at the top.
+- **Personal data isn't protected in it**, only pointed out: that is for the data team to decide.
+- **`unique` is a guess:** a field that never repeated within a pull and is named like a key of this
+  source, such as `id`. `customer_id` in `shop.orders` doesn't count.
+- **A record count is only given for a sample where Scout saw the last of several pages.** One page
+  proves nothing, and neither does paging set by hand to start later or stop earlier, or a source's
+  own code. If Scout skips records by the page size, they must add up to the API's own total, or all
+  pages with records must be full. Samples from before Scout saved this have no count.
+- **There are no spot checks**, because those would put real values in the report.
+
 `report/spec.py` defines the format and `report/build.py` fills it in, from the saved settings, the
-journal and the samples. `transforms` and `acceptance` are empty for now. What to know about it:
+journal and the samples. What to know about it:
 
 - **Names are the API's own** (`userId`), read from the raw answers. The drafted schema has only
   tidied ones, which the spec suggests as column names.

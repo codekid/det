@@ -305,6 +305,11 @@ async def run_pull(
                     dated=plan.dated,
                     rows=result["rows"],
                     pages=result["pages"],
+                    # A source's own code decides itself how much to get.
+                    complete=plan.settings_only
+                    and result["full_pages"]
+                    and 1 < result["pages"] < (plan.pages or 0)
+                    and (plan.bounded or not plan.dated),
                 )
                 work.keep([*joins, new])
             return result | {
@@ -449,7 +454,11 @@ async def _read(
     credentials = found.pop("credentials")
     if not settings_only:  # hidden here instead, because that process ran the source's own code
         await anyio.to_thread.run_sync(_credential, session, credentials, env)
-    return scrubbed(found)
+    shown = scrubbed(found)
+    # The SQL ran with the names as they were.
+    if "sql_works" in found and shown["fields"] != found["fields"]:
+        shown["sql_works"] = False
+    return shown
 
 
 def scrubbed(value: Any) -> Any:

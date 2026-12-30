@@ -18,14 +18,18 @@ fields:
   column: id
   types: [integer]
   always_present: true
+  unique: true
 - path: title
   column: title
   types: [string]
   always_present: true
+  unique: true
 - path: stock
   column: stock
   types: [integer]
   always_present: false
+  unique: false
 masking: []
-transforms: []
-acceptance: null
+transforms:
+- {file: transforms/shop_products.sql, makes: shop_products}
+acceptance: {file: acceptance.yaml}

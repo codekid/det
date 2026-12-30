@@ -22,20 +22,23 @@ import yaml
 pytest.importorskip("mcp")
 from mcp.types import ElicitResult
 from test_look import KEY, NO, SOURCE, Api, Scout, api, certificate, scout  # noqa: F401
-from test_sample import PULL, _session, pulled, pulled_once  # noqa: F401
+from test_sample import JAN_DAYS, PULL, _answered, _session, pulled, pulled_once  # noqa: F401
 
 from det.runtime.approval import list_approval_records
 from det.runtime.naming import to_snake_case
 from det.scout import mark_tool
 from det.scout.journal import Entry, FileChange, Journal
-from det.scout.report import write
+from det.scout.report import build, write
 from det.scout.report.build import fill_in
 from det.scout.report.render import README, SPEC, changed_since, clean, cleaned, in_place, render
 from det.scout.report.spec import SourceSpec, to_yaml
+from det.scout.report.transform import ACCEPTANCE, make_checks, make_sql, sql_file, works_on
 from det.scout.samples import Sample
+from det.scout.samples import saved as saved_samples
 from det.scout.settings import Settings, from_config, to_config
 
 WRITE = ElicitResult(action="accept", content={"answer": "Yes, write it"})
+SQL = sql_file(SOURCE)
 EXAMPLES = Path(__file__).parent / "reports"
 CHANGED = (FileChange("configs/x.yaml", {}, {"a": 1}),)
 
@@ -45,9 +48,12 @@ def _step(seq: int, kind: str, summary: str, reason: str | None = None, **more: 
     return Entry(seq, "2026-12-01T09:00:00+00:00", kind, summary, reason, changes, **more)
 
 
-def _field(path: str, *types: str, always: bool = True) -> dict[str, Any]:
+def _field(path: str, *types: str, always: bool = True, unique: bool = False) -> dict[str, Any]:
     column = None if "[]" in path else "__".join(to_snake_case(part) for part in path.split("."))
-    return {"path": path, "column": column, "types": list(types), "always_present": always}
+    return {"path": path, "column": column, "types": list(types)} | {
+        "always_present": always,
+        "unique": unique,
+    }
 
 
 def _mask(path: str, category: str, confirmed: bool = False) -> dict[str, Any]:
@@ -75,12 +81,14 @@ def _paged() -> dict[str, Any]:
         "found": {
             "sample": {"records": 60, "names_left_out": 0},
             "fields": [
-                _field("id", "integer"),
-                _field("title", "string"),
+                _field("id", "integer", unique=True),
+                _field("title", "string", unique=True),
                 _field("stock", "integer", always=False),
             ],
             "masking": [],
+            "sql_works": True,
         },
+        "records": [{"id": 1, "title": "It's", "stock": 5}, {"id": 2, "title": "b", "stock": ""}],
         "entries": [
             _step(1, "purpose", "Stock levels"),
             _step(2, "request", "Set website to https://api.shop.example", "from the docs"),
@@ -89,7 +97,7 @@ def _paged() -> dict[str, Any]:
             _step(5, "record_path", "Set records_at to products", "seen in the answer", by="scout"),
             _step(6, "pull", "Pulled a sample of 60 records from 2 pages. There may be more."),
         ],
-        "samples": [Sample("r1", rows=60, pages=2, setup="s")],
+        "samples": [Sample("2026-12-28T09:00:00Z", rows=60, pages=2, setup="s", complete=True)],
         "questions": ["Does the stock change during the day?"],
     }
 
@@ -112,14 +120,22 @@ def _dated() -> dict[str, Any]:
         "found": {
             "sample": {"records": 20, "names_left_out": 2},
             "fields": [
-                _field("id", "string"),
-                _field("properties.mag", "integer", "number"),
-                _field("properties.felt"),
+                _field("id", "string", unique=True),
+                _field("properties.mag", "number"),
+                _field("properties.felt", always=False),
                 _field("geometry.coordinates", "array"),
                 _field("geometry.coordinates[]", "number"),
             ],
             "masking": [_mask("geometry", "location")],
+            "sql_works": True,
         },
+        "records": [
+            {
+                "id": "a",
+                "properties": {"mag": 5, "felt": None},
+                "geometry": {"coordinates": [1.5, 2]},
+            }
+        ],
         "entries": [
             _step(1, "request", "Set website to https://quakes.example", "from the docs"),
             _step(2, "error", "A pull stopped (extract): The API gave no records."),
@@ -177,12 +193,19 @@ def _made(example: dict[str, Any]) -> tuple[SourceSpec, str]:
 def test_the_examples(make: Any) -> None:
     example = make()
     spec, text = _made(example)
-    files = {README: text, SPEC: to_yaml(spec)}
+    checks = make_checks(spec, example["samples"])
+    files = {README: text, SPEC: to_yaml(spec), ACCEPTANCE: checks}
+    if spec.transforms:
+        assert works_on(example["source"], spec.fields, [example["records"]])
+        sql = make_sql(example["source"], spec.fields, spec.masking)
+        files[spec.transforms[0].file] = sql or ""
     folder = EXAMPLES / example["source"]
     if os.environ.get("DET_WRITE_EXAMPLES"):
         folder.mkdir(parents=True, exist_ok=True)
         for name, content in files.items():
+            (folder / name).parent.mkdir(exist_ok=True)
             (folder / name).write_text(content, encoding="utf-8")
+    assert {p.relative_to(folder).as_posix() for p in folder.rglob("*.*")} == set(files)
     for name, content in files.items():
         assert content == (folder / name).read_text(encoding="utf-8")
     # Any stack can use it.
@@ -268,7 +291,8 @@ def test_an_unknown_number_of_pages() -> None:
 
 def _files(scout: Scout) -> dict[str, str]:
     folder = scout.root / "scout" / SOURCE
-    return {p.name: p.read_text(encoding="utf-8") for p in folder.glob("*")}
+    paths = [path for path in folder.rglob("*") if path.is_file()]
+    return {p.relative_to(folder).as_posix(): p.read_text(encoding="utf-8") for p in paths}
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
@@ -282,7 +306,11 @@ def test_writing_a_report(pulled: Scout, mode: str) -> None:
     found = pulled.ok("scout_report", open_questions=["Who owns it?"])
     assert found["open_questions"][0] == "Who owns it?" and "hidden" not in found["message"]
     files = _files(pulled)
-    assert set(files) == {README, SPEC} == set(found["files"])
+    assert set(files) == {README, SPEC, ACCEPTANCE, SQL} == set(found["files"])
+    assert "cast(json_value(record, '$.id') as bigint) as id," in files[SQL]
+    assert "as email,  -- maybe personal" in files[SQL]
+    checks = yaml.safe_load(files[ACCEPTANCE])
+    assert checks["unique"] == "id" and checks["row_counts"] == []  # one page proves nothing
     everything = "".join(files.values())
     assert KEY not in everything and "jane" not in everything and "Oslo" not in everything
     SourceSpec(**yaml.safe_load(files[SPEC]))
@@ -309,6 +337,24 @@ def test_writing_it_again(pulled: Scout) -> None:
     pulled.answer = NO
     assert "Changes someone made to README.md will be lost." in _asked(pulled)
     assert readme.read_text() == "my own notes"
+
+
+def test_sql_that_stops_working_is_taken_out(
+    pulled: Scout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pulled.answer = WRITE
+    pulled.ok("scout_report")
+    read = build.read_fields
+
+    async def failing(*args: Any, **more: Any) -> dict[str, Any]:
+        return await read(*args, **more) | {"sql_works": False}
+
+    monkeypatch.setattr(build, "read_fields", failing)
+    pulled.ok("scout_report")
+    files = _files(pulled)
+    assert set(files) == {README, SPEC, ACCEPTANCE}
+    assert "couldn't make SQL that works" in files[README] and SQL not in files[README]
+    assert "up to date already" in pulled.ok("scout_report")["message"]
 
 
 def test_a_new_day_and_the_open_questions(pulled: Scout, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -431,3 +477,84 @@ def test_a_linked_report_folder_is_refused(pulled: Scout, tmp_path: Path) -> Non
     (pulled.root / "scout" / SOURCE).symlink_to(tmp_path / "elsewhere")
     assert "link" in json.dumps(pulled.error("scout_report"))
     assert not list((tmp_path / "elsewhere").iterdir())
+
+
+@pytest.mark.parametrize(
+    ("there", "gives", "total", "complete"),
+    [
+        (5, 3, 5, True),
+        (6, 3, 6, True),
+        (5, 2, 5, False),
+        (30, 3, 30, False),
+        (5, 3, 6, False),  # pages of 3 and 2, though there is one more
+        (6, 3, None, True),  # pages of 3, 3 and 0
+        (5, 3, None, False),  # pages of 3, 2 and 0: one may have been skipped
+        (3, 2, None, False),  # pages of 2 and 0, because the third was skipped
+    ],
+)
+def test_whether_a_sample_is_everything(
+    scout: Scout, api: Api, there: int, gives: int, total: int | None, complete: bool
+) -> None:
+    """*gives*: how many records come on a page, though Scout asks for 3.
+
+    *total*: how many the API says there are.
+    """
+    _pages(api, there, gives, total)
+    paging = {"how": "offset", "param": "skip", "size_param": "limit", "page_size": 3}
+    scout.set(records_at="items", paging=paging | ({"total_at": "total"} if total else {}))
+    _counts(scout, [there] if complete else [])
+
+
+@pytest.mark.parametrize(
+    ("there", "more"),
+    [
+        (9, {"type": "offset", "offset_param": "skip", "limit": 3, "maximum_offset": 6}),
+        (6, {"type": "offset", "offset_param": "skip", "limit": 3, "offset": 3}),
+        (9, {"type": "page_number", "page_param": "page", "maximum_page": 2}),
+        (6, {"type": "page_number", "page_param": "page", "page": 1}),
+    ],
+)
+def test_paging_set_by_hand_to_get_only_a_part(
+    scout: Scout, api: Api, there: int, more: dict[str, Any]
+) -> None:
+    _pages(api, there, 3)
+    scout.set(records_at="items", paging={"how": "single_page"})
+    [file] = (scout.root / "configs/pipelines").rglob("*.yaml")
+    settings = yaml.safe_load(file.read_text())
+    settings["source"]["overrides"]["paginator"] = more | {"total_path": None}
+    file.write_text(yaml.safe_dump(settings))
+    _counts(scout, [])
+
+
+def test_no_sql_if_a_field_is_named_like_the_key(pulled: Scout) -> None:
+    """The source's own code never gets the key, so only Scout can hide it, after the SQL ran."""
+    plugin = pulled.root / "sources/acme/widgets.py"
+    plugin.write_text(plugin.read_text() + "\nEXTRA = 1\n")
+    _answered({"id": 1, "state": "open"}, JAN_DAYS)
+    pulled.answer = WRITE
+    pulled.ok("scout_report")
+    assert sql_file(SOURCE) in _files(pulled)
+    _answered({"id": 1, KEY: "open"}, JAN_DAYS)
+    pulled.ok("scout_report")
+    files = _files(pulled)
+    assert sql_file(SOURCE) not in files and KEY not in "".join(files.values())
+
+
+def _pages(api: Api, there: int, gives: int, total: int | None = None) -> None:
+    def body(query: dict[str, str]) -> dict[str, Any]:
+        first = int(query.get("skip", int(query.get("page", 0)) * gives))
+        items = [{"id": n} for n in range(there)][first : first + gives]
+        return {"items": items, "total": total}
+
+    api.body = body
+
+
+def _counts(scout: Scout, expected: list[int]) -> None:
+    scout.answer = PULL
+    scout.ok("scout_pull", pages=5)
+    [one] = saved_samples(_session())
+    assert one.complete == bool(expected) and one.pages > 1
+    scout.answer = WRITE
+    scout.ok("scout_report")
+    counts = yaml.safe_load(_files(scout)[ACCEPTANCE])["row_counts"]
+    assert [count["records"] for count in counts] == expected

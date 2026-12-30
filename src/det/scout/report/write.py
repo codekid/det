@@ -5,7 +5,7 @@ from __future__ import annotations
 import getpass
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -32,6 +32,7 @@ from det.scout.report.render import (
     render,
 )
 from det.scout.report.spec import SourceSpec, to_yaml
+from det.scout.report.transform import ACCEPTANCE, make_checks, make_sql, sql_file
 from det.scout.run import ScoutRunError, scrubbed
 from det.scout.samples import saved as saved_samples
 from det.scout.sandbox import refuse_links
@@ -113,10 +114,13 @@ async def _draft(session: Session, questions: Sequence[str] | None) -> Draft | N
     asked = tuple(q for q in map(clean, questions) if q) if questions is not None else earlier
     spec_text = to_yaml(spec)
     undated = render(spec, entries, samples, asked, date.min)
+    more = [(SPEC, spec_text), (ACCEPTANCE, make_checks(spec, samples))]
+    if spec.transforms and (sql := make_sql(session.source_id, spec.fields, spec.masking)):
+        more.append((sql_file(session.source_id), sql))
     there = await anyio.to_thread.run_sync(_there, session)
     return Draft(
-        content=_digest(json.dumps([undated, spec_text, asked]).encode()),
-        files=((README, render(spec, entries, samples, asked, date.today())), (SPEC, spec_text)),
+        content=_digest(json.dumps([undated, more, asked]).encode()),
+        files=((README, render(spec, entries, samples, asked, date.today())), *more),
         fields=len(spec.fields),
         asked=asked,
         dropped=tuple(q for q in earlier if q not in asked),
@@ -149,13 +153,14 @@ def _last(session: Session) -> dict[str, Any]:
 
 
 def _there(session: Session) -> tuple[tuple[str, str], ...]:
-    paths = [session.report_dir / name for name in (README, SPEC)]
-    return tuple((path.name, _digest(path.read_bytes())) for path in paths if path.exists())
+    names = (README, SPEC, ACCEPTANCE, sql_file(session.source_id))
+    paths = [(name, session.report_dir / name) for name in names]
+    return tuple((name, _digest(path.read_bytes())) for name, path in paths if path.exists())
 
 
 def _up_to_date(session: Session, draft: Draft) -> bool:
-    there = len(draft.there) == len(draft.files) and not draft.edited
-    return there and _last(session)["content"] == draft.content
+    there = {name for name, _ in draft.there} == {name for name, _ in draft.files}
+    return there and not draft.edited and _last(session)["content"] == draft.content
 
 
 def _write(session: Session, draft: Draft) -> None:
@@ -174,12 +179,16 @@ def _write(session: Session, draft: Draft) -> None:
         source="scout",
     )["id"]
     claim_approval(root, REPORT_COMMAND, argv, approval, require=True, settings=settings)
-    folder.mkdir(parents=True, exist_ok=True)
+    texts: dict[Path, str | None] = {folder / name: text for name, text in draft.files}
+    # One that this report no longer has, such as SQL that doesn't work any more.
+    texts.update({path: None for name, _ in draft.there if (path := folder / name) not in texts})
+    for path in texts:
+        path.parent.mkdir(parents=True, exist_ok=True)
     # Until the end no report counts as up to date, so that the next call finishes the job if this
     # one is cut off: writes the report again, and records it.
     begun = {"files": _last(session)["files"], "content": "", "questions": draft.asked}
     _replace({_list(session): json.dumps(begun)})
-    _replace({folder / name: text for name, text in draft.files})
+    _replace(texts)
     consume_approval(root, approval, settings=settings)
     Journal(session).append(
         "report",
@@ -191,8 +200,8 @@ def _write(session: Session, draft: Draft) -> None:
     _replace({_list(session): json.dumps(noted)})
 
 
-def _replace(texts: dict[Path, str]) -> None:
-    """Replace all of the files, or none.
+def _replace(texts: Mapping[Path, str | None]) -> None:
+    """Replace all of the files, or none. None deletes one.
 
     Not written into: one could be a hard link to someone else's file.
     """
@@ -201,9 +210,13 @@ def _replace(texts: dict[Path, str]) -> None:
     done: list[Path] = []
     try:
         for path, tmp in staged.items():
-            tmp.write_bytes(texts[path].encode())
+            if (text := texts[path]) is not None:
+                tmp.write_bytes(text.encode())
         for path, tmp in staged.items():
-            tmp.replace(path)
+            if texts[path] is None:
+                path.unlink(missing_ok=True)
+            else:
+                tmp.replace(path)
             done.append(path)
     except BaseException:
         for path in done:

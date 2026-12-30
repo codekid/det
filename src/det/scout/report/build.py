@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from det.scout.journal import Journal
 from det.scout.report.spec import (
     SPEC_VERSION,
+    Acceptance,
     Auth,
     Cursor,
     Dates,
@@ -27,9 +28,11 @@ from det.scout.report.spec import (
     Source,
     SourceSpec,
     SpecField,
+    Transform,
     Unknown,
     Value,
 )
+from det.scout.report.transform import ACCEPTANCE, sql_file, table_name
 from det.scout.run import read_fields, recover_interrupted
 from det.scout.samples import left_over
 from det.scout.samples import saved as saved_samples
@@ -104,8 +107,10 @@ def fill_in(
         sample=sample,
         fields=fields,
         masking=[Mask(**one, rule=None) for one in found.get("masking", [])],
-        transforms=[],
-        acceptance=None,
+        transforms=[Transform(file=sql_file(source), makes=table_name(source))]
+        if found.get("sql_works")
+        else [],
+        acceptance=Acceptance(file=ACCEPTANCE) if sample else None,
     )
 
 
