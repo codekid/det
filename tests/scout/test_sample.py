@@ -48,7 +48,7 @@ JANUARY = [
         "id": n,
         "state": "open",
         "price": 5,
-        "note": f"ask jane{n}@example.com, echo {KEY}",
+        "info": f"ask jane{n}@example.com, echo {KEY}",
         "email": f"jane{n}@example.com",
         "owner": {"login": "jane", "city": "Oslo"},
         "tags": [{"label": "red"}] * 7,
@@ -61,7 +61,7 @@ JUNE_ROWS = [
         "id": 10,
         "state": None,
         "price": "vermilion",
-        "note": "fine",
+        "info": "fine",
         "email": "joe@example.com",
         "owner": None,
         "tags": [],
@@ -132,15 +132,15 @@ def test_shapes_only_until_someone_agrees(pulled: Scout) -> None:
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
 def test_real_values_of_the_fields_agreed_to(pulled: Scout, mode: str) -> None:
     pulled.mode = mode
-    found = pulled.ok("scout_sample", real_values=["state", "note", "owner.city"])
+    found = pulled.ok("scout_sample", real_values=["state", "info", "owner.city"])
     assert pulled.questions[0].splitlines()[0] == (
-        "Let the AI see real values of state, note, owner.city?"
+        "Let the AI see real values of state, info, owner.city?"
     )
     assert len(pulled.questions[0].splitlines()) == 3
     data = found["records"][0]["data"]
     assert data["state"] == "open" and data["owner"]["city"] == "Oslo"
     # An address and the key inside a text stay hidden: ok() checks for both.
-    assert data["note"].startswith("ask [redacted:suspected], echo ")
+    assert data["info"].startswith("ask [redacted:suspected], echo ")
     assert "agreed" not in found["message"]
     found = pulled.ok("scout_sample", real_values=["state"])
     assert len(pulled.questions) == 1
@@ -537,8 +537,8 @@ def _answered(record: dict[str, object], days: str) -> None:
 def test_a_repeated_key_is_hidden_whole(pulled: Scout, monkeypatch: pytest.MonkeyPatch) -> None:
     key = "sk_live_abcdefghijklmnop"
     monkeypatch.setenv("ACME_API_KEY", key)
-    _answered({"id": 1, "note": "x" * 290 + key + "y" * 50, "usage": {key: 3}}, JAN_DAYS)
-    for asked in ({}, {"real_values": ["note"]}):
+    _answered({"id": 1, "info": "x" * 290 + key + "y" * 50, "usage": {key: 3}}, JAN_DAYS)
+    for asked in ({}, {"real_values": ["info"]}):
         text = json.dumps(pulled.ok("scout_sample", **asked))
         assert "sk_live" not in text and "<hidden>" in text
     assert "sk_live" not in pulled.error("scout_sample", fields=["nope"])

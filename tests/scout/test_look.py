@@ -39,8 +39,8 @@ YES = ElicitResult(action="accept", content={"answer": "Yes, send it"})
 YES_CONTACT = ElicitResult(action="accept", content={"answer": "Yes, contact it"})
 NO = ElicitResult(action="accept", content={"answer": "No, cancel"})
 WIDGETS = [
-    {"id": 1, "owner": {"email": "jane@example.com"}, "note": f"echo {KEY}", "ok": True},
-    {"id": 2, "owner": {"email": "joe@example.com"}, "note": None, "price": 9.5, "ok": False},
+    {"id": 1, "owner": {"email": "jane@example.com"}, "info": f"echo {KEY}", "ok": True},
+    {"id": 2, "owner": {"email": "joe@example.com"}, "info": None, "price": 9.5, "ok": False},
 ]
 
 

@@ -39,7 +39,7 @@ def pages(scout: Scout, api: Api) -> Scout:
     """Five pages of two records each, and a person who agrees."""
     scout.set(records_at="items", paging={"how": "json_link", "next_at": "next"})
     for n in range(1, 6):
-        rows = [{"id": n * 10 + i, "email": f"jane{n}{i}@example.com", "note": ""} for i in (1, 2)]
+        rows = [{"id": n * 10 + i, "email": f"jane{n}{i}@example.com", "info": ""} for i in (1, 2)]
         path = "/v1/widgets" if n == 1 else f"/p{n}"
         api.bodies[path] = {"items": rows, "next": f"/p{n + 1}" if n < 5 else None}
     scout.answer = YES

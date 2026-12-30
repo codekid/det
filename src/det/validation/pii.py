@@ -6,7 +6,9 @@ set per pipeline by ``classification.tier`` (see ``det.mcp.pii.mask_policy``).
 
 from __future__ import annotations
 
+import json
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -92,6 +94,16 @@ _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
 _PHONE = re.compile(r"^\+?[\d\s().-]{7,20}$")
 _IPV4 = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
 _CARD = re.compile(r"^[\d -]{13,23}$")
+# Writing by people, which can mention anyone. By name as the last word, or before one such as
+# ``text``: a ``message_id`` is none.
+FREE_TEXT = "free_text"
+_WRITING = re.compile(
+    r"(?:^|_)(?:bio|biography|body|comment|complaint|enquiry|feedback|inquiry|message|note|remark|"
+    r"review|testimonial|transcript)s?(?:_(?:text|body|content|\d+))?$|^(?:text|content)$"
+)
+_FEW_WORDS = 6
+_REPEATS = 4  # as often as each choice comes back at least
+_UNSPACED = re.compile(r"[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff]")  # Thai, Japanese, Chinese
 _MARKER = re.compile(r"^\[redacted:([\w-]+)\]$")
 _MAX_VALUES = 200
 
@@ -179,12 +191,15 @@ def data_subject_paths(schema: dict[str, Any]) -> list[str]:
 
 
 def guess_from_name(path: FieldPath) -> str | None:
-    """The category that the names in *path* suggest, for the field or a group it is in."""
+    """The category that the names in *path* suggest, for the field or a group it is in.
+
+    With free text, as Scout marks it.
+    """
     schema: dict[str, Any] = {}
     node = schema
     for part in path:
         node = node.setdefault("properties", {}).setdefault(part, {})
-    suggest_pii(schema, [])
+    suggest_pii(schema, [], free_text=True)
     return next(iter(pii_paths(schema).values()), None)
 
 
@@ -291,6 +306,54 @@ def _value_category(values: list[Any]) -> tuple[str, str] | None:
     return None
 
 
+def _is_free_text(name: str, texts: list[str], others: int) -> bool:
+    """Whether a whole field holds writing. Its name can tell, also if the *texts* are short.
+
+    Otherwise most have several words, and they aren't a few choices that keep coming back.
+    *others* is how many values are something else, such as a number of comments.
+    """
+    if others and not texts:
+        return False
+    if _WRITING.search(to_snake_case(name)):
+        return True
+    if len(texts) <= others:
+        return False
+    long = sum(1 for text in texts if _words(text) >= _FEW_WORDS)
+    return long * 2 > len(texts) and len(set(texts)) * _REPEATS > len(texts)
+
+
+def _texts_by_path(records: list[dict[str, Any]]) -> dict[FieldPath, tuple[list[str], int]]:
+    """Every text that isn't blank, and how many other values there are.
+
+    A record that was pulled again counts once, or its texts would look like choices.
+    """
+    texts: dict[FieldPath, list[str]] = {}
+    others: Counter[FieldPath] = Counter()
+
+    def walk(value: Any, path: FieldPath) -> None:
+        if isinstance(value, dict):
+            for key, inner in value.items():
+                walk(inner, (*path, str(key)))
+        elif isinstance(value, list):
+            for inner in value:
+                walk(inner, path)
+        elif isinstance(value, str):
+            if text := value.strip():
+                texts.setdefault(path, []).append(text)
+        elif value is not None:
+            others[path] += 1
+
+    once = {json.dumps(record, sort_keys=True, default=str): record for record in records}
+    for record in once.values():
+        walk(record, ())
+    return {path: (texts.get(path, []), others[path]) for path in {*texts, *others}}
+
+
+def _words(text: str) -> int:
+    spaced = sum(1 for word in text.split() if any(map(str.isalpha, word)))
+    return spaced + len(_UNSPACED.findall(text)) // 2
+
+
 def _values_by_path(records: list[dict[str, Any]]) -> dict[FieldPath, list[Any]]:
     out: dict[FieldPath, list[Any]] = {}
 
@@ -332,8 +395,11 @@ def suggest_pii(
     records: list[dict[str, Any]],
     *,
     existing: dict[str, Any] | None = None,
+    free_text: bool = False,
 ) -> list[dict[str, Any]]:
     """Tag *schema* in place: carry tags from *existing*, then suggest by name/value.
+
+    *free_text* also tags fields with writing in them, such as reviews.
 
     Returns one entry per tag added (path, category, reason) — never values.
     Suggested tags carry ``suggested: true`` until a human confirms them.
@@ -352,6 +418,8 @@ def suggest_pii(
     # A tag for the whole group would replace the tags inside it, which someone may have confirmed.
     # What its name suggests goes to the other fields in it instead.
     holds_carried = {p[:n] for p, _ in nodes if p in carried for n in range(1, len(p))}
+    groups = {p[:-1] for p, _ in nodes}
+    written = _texts_by_path(records) if free_text else {}
     from_group: dict[FieldPath, tuple[str, str]] = {}
     for path, node in nodes:
         if any(path[:i] in tagged for i in range(1, len(path) + 1)):
@@ -370,6 +438,11 @@ def suggest_pii(
         if hit is None and not node.get("properties"):
             by_value = _value_category(values.get(path, []))
             hit = (by_value[0], f"value:{by_value[1]}") if by_value else None
+        if hit is None and free_text:
+            texts, others = written.get(path, ([], 0))
+            only_a_group = path in groups and not texts
+            if not only_a_group and _is_free_text(path[-1], texts, others):
+                hit = (FREE_TEXT, "free text")
         if hit:
             node[PII_KEY] = {"category": hit[0], "suggested": True, "reason": hit[1]}
             tagged.add(path)

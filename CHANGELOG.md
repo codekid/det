@@ -29,7 +29,8 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   pull leaves them alone. `scout_sample` shows pulled records as shapes, with real values only of
   fields the person agrees to, and says what differs between samples. `scout_reset` deletes a
   source's samples and what was made from them. `scout_mark` corrects which fields are treated as
-  personal data, and asks before one stops being hidden. `scout_report` writes
+  personal data, and asks before one stops being hidden. Free text, such as reviews and messages, is
+  hidden too, because it can mention anyone. `scout_report` writes
   a report for the data team, after a yes: a readable page, `source-spec.yaml` (its format
   is published as `docs/source-spec.schema.json`), SQL that turns raw records into a clean table,
   checks for a finished pipeline, and a few example records with every value replaced. The MCP prompt `scout` guides an AI app through the

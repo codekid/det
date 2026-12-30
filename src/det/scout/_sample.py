@@ -134,7 +134,7 @@ def _marked(
         node = every
         for part in path:
             node = node.setdefault("properties", {}).setdefault(part, {})
-    suggest_pii(every, records)
+    suggest_pii(every, records, free_text=True)
     saved: dict[Path_, str] = {}
     schema = load_json_schema(resolve_path(root, config.schema_path))
     for path, category in pii_paths(schema).items():

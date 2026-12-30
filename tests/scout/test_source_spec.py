@@ -171,7 +171,7 @@ def test_the_spec_of_a_pulled_source(pulled: Scout) -> None:
         "always_present": True,
         "unique": True,
     }
-    assert [name for name, one in fields.items() if one["unique"]] == ["id", "note", "email"]
+    assert [name for name, one in fields.items() if one["unique"]] == ["id", "info", "email"]
     assert fields["price"]["types"] == ["integer", "string"]
     # null in one record, missing from another, and in a group that was null
     assert not any(fields[name]["always_present"] for name in ("state", "old", "owner.city"))

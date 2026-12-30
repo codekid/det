@@ -64,6 +64,10 @@ and name the ones you suspect. The marks for personal data are only a guess. Sav
 scout_mark: only what the person said, never your own view. Scout asks them before a mark is
 removed. Never suggest removing one yourself.
 
+Scout also marks free text, such as reviews and messages, because it can mention anyone. A harmless
+description gets that mark too. If the person asks to see the real text of one, say why it is hidden,
+and that they can tell you if it isn't personal.
+
 Scout itself can't leave a field out. Some APIs can, with a setting that names the wanted fields:
 if the documentation has one, save it with scout_set, check it with scout_preview, and say that new
 fields won't show up by themselves. If there is none, say that the field will be in the sample.
