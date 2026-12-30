@@ -44,6 +44,7 @@ from det.runtime.settings import DetSettings
 from det.scaffold.dbt import dbt_model_slug
 from det.scaffold.onboard import run_onboard
 from det.scout._fields import describe
+from det.scout._leaks import hide, leaks, personal
 from det.scout._look import inspect, preview
 from det.scout._sample import sample
 from det.scout.explain import dbt_log_size, explain
@@ -68,9 +69,8 @@ def _listen(answers: SimpleQueue[bytes], folder: str | None) -> None:
 
     Runs from the start, because loading a plugin can hang.
     """
-    if line := sys.stdin.buffer.readline():
+    while line := sys.stdin.buffer.readline():
         answers.put(line)
-        sys.stdin.buffer.read(1)
     for _ in range(20 if folder else 0):  # again if a file was added meanwhile
         shutil.rmtree(str(folder), ignore_errors=True)
         if not os.path.exists(str(folder)):
@@ -323,7 +323,7 @@ def main() -> None:
             send(plan=plan | {"config_digest": digest})
             return
         marks = load_marks(root, job["pipeline"])
-        if job["task"] in ("sample", "fields"):
+        if job["task"] in ("sample", "fields", "leaks"):
             # Other settings could look for the records in another place.
             if job["settings_only"]:  # no code here that could take the key
                 send(credential=plan["credentials"])
@@ -333,6 +333,16 @@ def main() -> None:
             found: dict[str, Any] = {}
             if same and job["task"] == "fields":
                 found = describe(config, root, samples=same, marks=marks)
+                send(texts=plan["credentials"])
+                given = json.loads(answers.get())
+                values = personal(config, root, samples=same, marks=marks)
+                names = [*given["names"], *(field["path"] for field in found["fields"])]
+                found |= hide(values, given["texts"], given["request"], names)
+            elif same and job["task"] == "leaks":
+                send(texts=plan["credentials"])
+                given = json.loads(answers.get())
+                values = personal(config, root, samples=same, marks=marks)
+                found = {"leaks": leaks(values, given["files"], given["explained"])}
             elif same:
                 what = {key: job[key] for key in ("show", "only", "limit")}
                 found = sample(config, root, samples=same, marks=marks, **what)

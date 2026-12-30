@@ -8,8 +8,10 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
+from functools import cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 from uuid import uuid4
 
 import anyio.to_thread
@@ -17,12 +19,14 @@ from mcp.server.mcpserver import Context
 from mcp.types import InputRequiredResult
 
 from det.errors import DetConfigError
+from det.logging import scrub_secrets
 from det.runtime.approval import claim_approval, consume_approval, create_approval
-from det.scout.confirm import confirm_report, declined
+from det.scout.confirm import confirm_report, declined, kept_in
 from det.scout.journal import Journal
 from det.scout.look import Result
-from det.scout.report.build import EXAMPLES, spec_and_examples
+from det.scout.report.build import EXAMPLES, contents
 from det.scout.report.render import (
+    ADDRESS,
     HIDDEN,
     README,
     SPEC,
@@ -33,11 +37,12 @@ from det.scout.report.render import (
 )
 from det.scout.report.spec import SourceSpec, to_yaml
 from det.scout.report.transform import ACCEPTANCE, make_checks, make_sql, sql_file
-from det.scout.run import ScoutRunError, scrubbed
+from det.scout.run import ScoutRunError, find_leaks, scrubbed
+from det.scout.samples import Sample
 from det.scout.samples import saved as saved_samples
 from det.scout.sandbox import refuse_links
 from det.scout.session import Session
-from det.scout.tools import find_setup
+from det.scout.tools import find_setup, only_settings
 from det.scout.workspace import Workspace
 
 REPORT_COMMAND = "scout-report"
@@ -57,6 +62,8 @@ class Draft:
     dropped: tuple[str, ...]  # those of the last report that aren't in this one
     questions: tuple[str, ...]  # with those Scout added
     hidden: bool  # whether something was taken out of the text
+    kept: tuple[str, ...]  # parts of the request that hold a personal value of the sample
+    explained: tuple[str, ...]  # what may be in the files even if it is also a personal value
     there: tuple[tuple[str, str], ...]  # its files now, with a digest of what is in them
     edited: tuple[str, ...]  # its files that someone changed since
 
@@ -103,28 +110,32 @@ async def report(
             "written. Ask again.",
             code="scout_plan_changed",
         )
+    await _refuse_leaks(session, draft)
     await anyio.to_thread.run_sync(_write, session, draft)
     return _written(session, draft, f"{'Updated' if draft.there else 'Wrote'} the report.")
 
 
 async def _draft(session: Session, questions: Sequence[str] | None) -> Draft | None:
     """The report as it would be now. None without a sample to go by."""
-    spec, examples = await spec_and_examples(session.workspace, session.source_id)
+    last = await anyio.to_thread.run_sync(_last, session)
+    # Those of the last report again: a field may have been marked since.
+    given = [*(questions or ()), *last["questions"]]
+    found = await contents(session.workspace, session.source_id, given)
+    spec, entries = found.spec, found.entries
     if spec.sample is None:
         return None
-    entries = await anyio.to_thread.run_sync(Journal(session).entries)
     samples = sorted(
         await anyio.to_thread.run_sync(saved_samples, session), key=lambda one: one.start
     )
     # Settings can't hold a key, but one may have been put in the file by hand.
     spec = cleaned(SourceSpec(**scrubbed(spec.model_dump())))
-    last = await anyio.to_thread.run_sync(_last, session)
-    earlier = last["questions"]
-    asked = tuple(q for q in map(clean, questions) if q) if questions is not None else earlier
+    new = len(questions or ())
+    earlier = tuple(found.texts[new:])
+    asked = tuple(q for q in found.texts[:new] if q) if questions is not None else earlier
     spec_text = to_yaml(spec)
     undated = render(spec, entries, samples, asked, date.min)
     more = [(SPEC, spec_text), (ACCEPTANCE, make_checks(spec, samples))]
-    for name, records in scrubbed(examples).items():
+    for name, records in scrubbed(found.examples).items():
         more.append((name, json.dumps(records, indent=2, ensure_ascii=False) + "\n"))
     if spec.transforms and (sql := make_sql(session.source_id, spec.fields, spec.masking)):
         more.append((sql_file(session.source_id), sql))
@@ -138,9 +149,64 @@ async def _draft(session: Session, questions: Sequence[str] | None) -> Draft | N
         dropped=tuple(q for q in earlier if q not in asked),
         questions=tuple(open_questions(spec, asked)),
         hidden=HIDDEN in undated.replace("\\", ""),
+        kept=found.kept,
+        explained=_explained(spec, samples),
         there=there,
         edited=tuple(name for name, digest in there if digest != last["files"].get(name)),
     )
+
+
+def _explained(spec: SourceSpec, samples: Sequence[Sample]) -> tuple[str, ...]:
+    """What a report says anyway: its request, its fields, its numbers and Scout's own words."""
+    requests = [unquote(one.model_dump_json()) for one in spec.requests]
+    names = [name for one in spec.fields for name in (one.path, one.column) if name]
+    counts = [spec.sample.records] if spec.sample else []
+    counts += [one.of for one in spec.examples] + [one.rows for one in samples]
+    days = [day for one in samples for day in one.days]
+    return (
+        spec.source.name,
+        (spec.records and spec.records.at) or "",
+        *requests,
+        *names,
+        *map(str, counts),
+        *days,
+        date.today().isoformat(),
+        *_own_words(),
+    )
+
+
+@cache
+def _own_words() -> tuple[str, ...]:
+    """The code that writes the files, which holds every sentence of its own in them."""
+    folder = Path(__file__).parent
+    return tuple(path.read_text(encoding="utf-8") for path in sorted(folder.glob("*.py")))
+
+
+async def _refuse_leaks(session: Session, draft: Draft) -> None:
+    """The last look at the files, after everything that should have taken values out."""
+    files = dict(draft.files)
+    samples = await anyio.to_thread.run_sync(saved_samples, session)
+    plain = await anyio.to_thread.run_sync(only_settings, session)
+    found = await find_leaks(
+        session, samples, settings_only=plain, files=files, explained=draft.explained
+    )
+    # Reading the samples has made the keys known here.
+    found += [name for name, text in files.items() if _has_key_or_address(text)]
+    if found:
+        names = " and ".join(sorted(set(found)))
+        raise ScoutRunError(
+            f"Scout stopped before it wrote the report: {names} would have held something "
+            "personal from the sample, or a key. Nothing was written or changed. This is a fault "
+            "in Scout, so tell whoever looks after it.",
+            code="scout_report_leak",
+        )
+
+
+def _has_key_or_address(text: str) -> bool:
+    plain = text.replace("\\", "").replace(HIDDEN, " ")
+    addresses = (match[0] for match in ADDRESS.finditer(plain))
+    # An example record shows one as aaa@aaa.aa.
+    return scrub_secrets(plain) != plain or any(set(one) - set("a9@%.+-_") for one in addresses)
 
 
 def _list(session: Session) -> Path:
@@ -262,10 +328,16 @@ def _written(session: Session, draft: Draft, what: str) -> dict[str, Any]:
         )
     if draft.hidden:
         message += (
-            " Something that looks like a key, an email address or a number of a person was "
-            "replaced by [hidden]."
+            " Something that looks like a key, an email address or a number of a person, or that "
+            "is in a personal field of the sample, was replaced by [hidden]."
         )
         steps.append("Ask them to check the places that say [hidden].")
+    if draft.kept:
+        message += f" It still holds a personal value of the sample, in {kept_in(draft.kept)}."
+        steps.append(
+            "Tell them that the request needs that value, so it stays, and ask whether a value of "
+            "no one's in particular would do instead."
+        )
     return {
         "message": message,
         "next_step": " ".join(steps),

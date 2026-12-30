@@ -13,6 +13,7 @@ import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,14 @@ class Sample:
     # Whether these are all the records there were, because Scout saw the last page. False
     # if it can't tell. One page proves nothing: wrong paging settings look the same.
     complete: bool = False
+
+    @property
+    def days(self) -> tuple[str, ...]:
+        """The first and the last day, and the one after it, as the API may have been asked."""
+        if not self.start or not self.end:
+            return ()
+        after = date.fromisoformat(self.end[:10])
+        return self.start[:10], (after - timedelta(days=1)).isoformat(), after.isoformat()
 
 
 def _list(session: Session) -> Path:

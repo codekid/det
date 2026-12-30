@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
 import anyio.to_thread
 from pydantic import ValidationError
 
-from det.scout.journal import Journal
+from det.scout.journal import Entry, Journal
+from det.scout.report.render import ADDRESS, clean, without_known
 from det.scout.report.spec import (
     SPEC_VERSION,
     Acceptance,
@@ -48,24 +50,77 @@ EXAMPLES["only"] = EXAMPLES["first"]
 
 async def source_spec(workspace: Workspace, source: str) -> SourceSpec:
     """The spec of *source* as it is set up now. Contacts no website and writes nothing."""
-    return (await spec_and_examples(workspace, source))[0]
+    return (await contents(workspace, source)).spec
 
 
-async def spec_and_examples(
-    workspace: Workspace, source: str
-) -> tuple[SourceSpec, dict[str, list[Any]]]:
-    """``source_spec``, and the records in the files it names as examples."""
+@dataclass(frozen=True)
+class Contents:
+    """What a report is made from. Nothing in it repeats a personal value of the samples, except
+    for what the request needs."""
+
+    spec: SourceSpec
+    examples: dict[str, list[Any]]  # the records in the files it names
+    entries: list[Entry]
+    texts: list[str]  # those given
+    kept: tuple[str, ...]  # the parts of the request that hold a personal value
+
+
+async def contents(workspace: Workspace, source: str, texts: Sequence[str] = ()) -> Contents:
+    """*texts*: what else the person or the AI wrote for the report."""
     session, settings, _, _ = await anyio.to_thread.run_sync(find_setup, workspace, source, {})
     await anyio.to_thread.run_sync(recover_interrupted, session)
     plain = await anyio.to_thread.run_sync(only_settings, session)
     entries = await anyio.to_thread.run_sync(Journal(session).entries)
-    purpose = next((e.summary for e in reversed(entries) if e.kind == "purpose"), None)
+    size = len(entries)
+
+    def written() -> list[str]:
+        """What someone wrote, without keys and addresses."""
+        reasons = [clean(e.reason or "") for e in entries]
+        # Those that aren't free text are made from settings, where a long number can be an id.
+        summaries = [(clean if e.kind == "purpose" else without_known)(e.summary) for e in entries]
+        return [*reasons, *summaries, *map(clean, texts)]
+
     kept = await anyio.to_thread.run_sync(saved_samples, session)
     found: dict[str, Any] = {}
     if kept and not await anyio.to_thread.run_sync(left_over, session):
-        found = await read_fields(session, kept, settings_only=plain)
-    examples = {EXAMPLES[one["page"]]: one["records"] for one in found.get("pages", [])}
-    return fill_in(source, purpose, settings, found, own_code=not plain), examples
+        # The report says these anyway, and a company can be in the data as a person too.
+        names = [source, *(day for one in kept for day in one.days)]
+        if plain:
+            names += [str(settings.get(name) or "") for name in ("website", "records_at")]
+        found = await read_fields(
+            session,
+            kept,
+            settings_only=plain,
+            texts=written,
+            request=_parts(settings) if plain else {},
+            names=names,
+        )
+    done = found["texts"] if "texts" in found else written()
+    entries = [
+        replace(e, reason=reason or None, summary=summary)
+        for e, reason, summary in zip(entries, done[:size], done[size : 2 * size], strict=True)
+    ]
+    purpose = next((e.summary for e in reversed(entries) if e.kind == "purpose"), None)
+    return Contents(
+        spec=fill_in(source, purpose, settings, found, own_code=not plain),
+        examples={EXAMPLES[one["page"]]: one["records"] for one in found.get("pages", [])},
+        entries=entries,
+        texts=done[2 * size :],
+        kept=tuple(found.get("kept", ())),
+    )
+
+
+def _parts(settings: Mapping[str, Any]) -> dict[str, str]:
+    """The request as the report will show it, by what to call each part."""
+    parts = {"the path": str(settings.get("path") or "")}
+    for what, kind in (
+        ("path_values", "path value"),
+        ("query", "query parameter"),
+        ("headers", "header"),
+    ):
+        for name, value in (settings.get(what) or {}).items():
+            parts[f"the {kind} {name}"] = f"{name} {value}"  # the name can be personal too
+    return {label: ADDRESS.sub("", text) for label, text in parts.items()}
 
 
 def fill_in(
