@@ -59,7 +59,8 @@ src/det/scout/
   secrets_page.py  # one-time localhost page -> keychain/file backend
   errors.py        # error code -> plain explanation + fix
   templates/       # known APIs (YAML + recorded responses)
-  report/          # spec.py, build.py, transform.py, render.py, write.py; later redact.py
+  report/          # spec.py, build.py, transform.py, render.py, write.py
+  _leaks.py        # keeps personal values from the samples out of the report
   _fields.py       # describes the fields in the samples, for the report
   _pages.py        # example records for the report, as shapes
   prompts/scout.md # conversation guide
@@ -518,9 +519,20 @@ don't know and refuse a version they don't know. The published schema therefore 
 entries, while Scout itself refuses to write one. Until the first release with a report, version 1
 can still change.
 
-**Final masking pass (later, #152):** `report/redact.py` will rerun DET PII masking (`pii.redact`,
-`mask_policy`) over every file, with a test that fails if any unmasked raw sandbox value
-appears in the report folder.
+**Keeping personal values out** (`_leaks.py`). The purpose, the reasons and the open questions are
+free text, so they can name someone. Scout compares them with what the samples hold in fields marked as
+personal, and puts `[hidden]` in the place of a match:
+
+- **Keys, addresses and phone numbers go first**, so that no part of one is left.
+- **Whole values count**, in any case, and each word of a name. Of a longer text, five words in a row do.
+  A name that is an everyday word too, such as Mark, needs a capital letter.
+- **Short values don't**, such as "ok" or an age, and neither do the names of the fields, the source and
+  the website.
+- **What the request needs stays**, such as `/users/emilys`. The question and the reply say where it is.
+- **Then every finished file is searched** for those values, keys and email addresses. If one is there,
+  nothing is written, and the error names the file but not the value.
+- **The values stay in the separate process.** The server only gets the changed texts back.
+- **It only knows the samples.** A name that isn't in them, or is in a field nobody marked, stays.
 
 ## Sandbox
 

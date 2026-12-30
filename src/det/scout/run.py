@@ -393,16 +393,56 @@ async def read_samples(
 
 
 async def read_fields(
-    session: Session, samples: Sequence[Sample], *, settings_only: bool
+    session: Session,
+    samples: Sequence[Sample],
+    *,
+    settings_only: bool,
+    texts: Callable[[], Sequence[str]] = tuple,
+    request: Mapping[str, str] | None = None,
+    names: Sequence[str] = (),
 ) -> dict[str, Any]:
     """The fields in the saved samples (``_fields``), and what their pages look like, without
     values. Asks no website.
+
+    Also the *texts* without any personal value of the samples, and which parts of the *request*
+    hold one (``_leaks``). *texts* is only called once the saved key is known and can be hidden:
+    a word taken out of the middle of a key would leave the rest of it. Words of *names* stay in
+    them.
 
     Empty but for ``other_settings`` if the samples were made with other settings.
     """
     # A source's own code may save its answers in another way than one file for each page.
     about = [{"complete": one.complete, "by_page": settings_only} for one in samples]
-    return await _read(session, {"task": "fields"}, samples, about, settings_only)
+
+    def given() -> dict[str, Any]:
+        return {"texts": list(texts()), "request": dict(request or {}), "names": list(names)}
+
+    return await _read(session, {"task": "fields"}, samples, about, settings_only, given)
+
+
+async def find_leaks(
+    session: Session,
+    samples: Sequence[Sample],
+    *,
+    settings_only: bool,
+    files: Mapping[str, str],
+    explained: Sequence[str],
+    request: Sequence[str],
+) -> list[str]:
+    """Which *files* hold a personal value of the samples (``_leaks``), other than in what is
+    *explained* or what the *request* needs."""
+
+    def given() -> dict[str, Any]:
+        return {"files": dict(files), "explained": list(explained), "request": list(request)}
+
+    about = [{} for _ in samples]
+    found = await _read(session, {"task": "leaks"}, samples, about, settings_only, given)
+    if "leaks" not in found:  # no sample made with the settings there are now
+        raise ScoutRunError(
+            "The source's settings changed meanwhile, so no report was written. Ask again.",
+            code="scout_plan_changed",
+        )
+    return found["leaks"]
 
 
 async def _read(
@@ -411,7 +451,9 @@ async def _read(
     samples: Sequence[Sample],
     about: Sequence[dict[str, Any]],
     settings_only: bool,
+    given: Callable[[], Mapping[str, Any]] = dict,
 ) -> dict[str, Any]:
+    """*given* goes in by stdin: other programs can see what a process was started with."""
     refuse_links(session)
     if unfinished(session):
         raise ScoutRunError(
@@ -443,7 +485,11 @@ async def _read(
                     key = await anyio.to_thread.run_sync(
                         _credential, session, event["credential"], env
                     )
-                    await _send_credential(process, key)
+                    await _send(process, key)
+                if "texts" in event:
+                    # Not asked for before if the source has its own code.
+                    await anyio.to_thread.run_sync(_credential, session, event["texts"], env)
+                    await _send(process, given())
                 if "result" in event:
                     found = event["result"]
                     break
@@ -502,10 +548,10 @@ async def _give_credential(
     # Only the confirmed one, even if another it asks for is saved.
     names = [name for name in asked if name == plan.credential]
     found = await anyio.to_thread.run_sync(_credential, session, names, env)
-    await _send_credential(process, found)
+    await _send(process, found)
 
 
-async def _send_credential(process: Process, found: Mapping[str, str]) -> None:
+async def _send(process: Process, found: Mapping[str, Any]) -> None:
     assert process.stdin is not None  # noqa: S101 - open_process pipes it
     await process.stdin.send(json.dumps(found).encode() + b"\n")
 

@@ -72,7 +72,7 @@ _STOPPED = re.compile(r"^A pull stopped \([^)]*\): ")
 _CUT_OFF = re.compile(r"^A pull was cut off \([^)]*\)\.")
 
 
-_ADDRESS = re.compile(r"(?<![\w.+-])[\w.+-]+(?:@|%40)[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}")
+ADDRESS = re.compile(r"(?<![\w.+-])[\w.+-]+(?:@|%40)[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}")
 _DATE = re.compile(r"(\d{4}-\d\d-\d\d(?:[T ][\d:.+Z-]+)?|\b\d{1,2}[./-]\d{1,2}[./-]\d{4}\b)")
 _DIGITS = re.compile(r"(?<![\w.,/-])[+(]*\d(?:[ ().-]{0,2}\d){6,14}(?!\w)")
 _AMOUNT = re.compile(r"\d{1,7}|\d{1,3}(?:[.,]\d{3})+|(?:19|20)\d\d(?: (?:19|20)\d\d)+")
@@ -89,17 +89,18 @@ def clean(text: str) -> str:
     def number(match: re.Match[str]) -> str:
         return match[0] if _AMOUNT.fullmatch(match[0]) else HIDDEN
 
-    parts = _DATE.split(_without_known(text))  # every second part is a date
+    parts = _DATE.split(without_known(text))  # every second part is a date
     parts[::2] = [_DIGITS.sub(number, part) for part in parts[::2]]
     return "".join(parts)
 
 
-def _without_known(text: str) -> str:
+def without_known(text: str) -> str:
     """For text that Scout made from settings, where a long number can be an id."""
     text = " ".join(text.split())
-    if (scrubbed := scrub_secrets(text)) != text:
+    # It looks for keys such as ?token=… only next to a whole address.
+    if (scrubbed := scrub_secrets(f"x:// {text}").removeprefix("x:// ")) != text:
         text = scrubbed.replace("***", HIDDEN)
-    return _REDACTED.sub(HIDDEN, redact_patterns(text))
+    return _REDACTED.sub(HIDDEN, redact_patterns(ADDRESS.sub(HIDDEN, text)))
 
 
 def cleaned(spec: SourceSpec) -> SourceSpec:
@@ -110,7 +111,7 @@ def cleaned(spec: SourceSpec) -> SourceSpec:
 
     def hide(value: Any) -> Any:
         if isinstance(value, str):
-            return _ADDRESS.sub(HIDDEN, value)
+            return ADDRESS.sub(HIDDEN, value)
         if isinstance(value, list):
             return [hide(one) for one in value]
         if not isinstance(value, dict):
@@ -323,7 +324,7 @@ def _steps(entries: Sequence[Entry]) -> list[str]:
     ]
     for entry in in_place(entries):
         what = _CUT_OFF.sub("Getting a sample was cut off.", entry.summary)
-        what = _escape(_without_known(_STOPPED.sub("Getting a sample stopped. ", what)))
+        what = _escape(without_known(_STOPPED.sub("Getting a sample stopped. ", what)))
         # The reason of a pull is about DET's receipts.
         why = f" Why: {_text(entry.reason)}" if entry.reason and entry.kind != "pull" else ""
         who = " (worked out by the AI)" if entry.changes and entry.by == "scout" else ""

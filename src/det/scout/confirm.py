@@ -358,17 +358,27 @@ async def confirm_report(
     replaces = "It replaces the one from before. " if draft.there else ""
     if draft.edited:
         replaces = f"Changes someone made to {' and '.join(draft.edited)} will be lost. "
+    keeps = ""
+    if draft.kept:
+        keeps = f" The request in it needs a personal value, in {kept_in(draft.kept)}."
     question = "\n".join(
         (
             f"Write the report about {session.source_id} for your data team?",
             f"{replaces}It says how to get the data and names {draft.fields} fields. It holds "
-            f"{draft.holds}, and no keys.",
+            f"{draft.holds}, and no keys.{keeps}",
             f"Saved to: {session.report_dir}. Nothing is sent.",
         )
     )
     if _form_needs_second_call(ctx):
         return _question(session, draft, question, _REPORT)
     return await _ask(ctx, question, _REPORT)
+
+
+def kept_in(parts: Sequence[str]) -> str:
+    """The names in it come from the AI, so none may look like a line of Scout's own."""
+    lines = [" ".join(part.split()) for part in parts[:3]]
+    more = f" and {len(parts) - 3} more" if len(parts) > 3 else ""
+    return ", ".join(f"{one[:60]}…" if len(one) > 60 else one for one in lines) + more
 
 
 def _too_late(done: str, what: str, or_else: str = "") -> ScoutRunError:
