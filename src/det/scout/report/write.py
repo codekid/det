@@ -63,7 +63,9 @@ class Draft:
     questions: tuple[str, ...]  # with those Scout added
     hidden: bool  # whether something was taken out of the text
     kept: tuple[str, ...]  # parts of the request that hold a personal value of the sample
-    explained: tuple[str, ...]  # what may be in the files even if it is also a personal value
+    # What may be in the files even if it is also a personal value. The first holds today's date.
+    explained: tuple[str, ...] = field(compare=False)
+    request: tuple[str, ...]
     there: tuple[tuple[str, str], ...]  # its files now, with a digest of what is in them
     edited: tuple[str, ...]  # its files that someone changed since
 
@@ -151,14 +153,14 @@ async def _draft(session: Session, questions: Sequence[str] | None) -> Draft | N
         hidden=HIDDEN in undated.replace("\\", ""),
         kept=found.kept,
         explained=_explained(spec, samples),
+        request=tuple(unquote(one.model_dump_json()) for one in spec.requests),
         there=there,
         edited=tuple(name for name, digest in there if digest != last["files"].get(name)),
     )
 
 
 def _explained(spec: SourceSpec, samples: Sequence[Sample]) -> tuple[str, ...]:
-    """What a report says anyway: its request, its fields, its numbers and Scout's own words."""
-    requests = [unquote(one.model_dump_json()) for one in spec.requests]
+    """What a report says anyway: its fields, its numbers and Scout's own words."""
     names = [name for one in spec.fields for name in (one.path, one.column) if name]
     counts = [spec.sample.records] if spec.sample else []
     counts += [one.of for one in spec.examples] + [one.rows for one in samples]
@@ -166,7 +168,6 @@ def _explained(spec: SourceSpec, samples: Sequence[Sample]) -> tuple[str, ...]:
     return (
         spec.source.name,
         (spec.records and spec.records.at) or "",
-        *requests,
         *names,
         *map(str, counts),
         *days,
@@ -188,7 +189,12 @@ async def _refuse_leaks(session: Session, draft: Draft) -> None:
     samples = await anyio.to_thread.run_sync(saved_samples, session)
     plain = await anyio.to_thread.run_sync(only_settings, session)
     found = await find_leaks(
-        session, samples, settings_only=plain, files=files, explained=draft.explained
+        session,
+        samples,
+        settings_only=plain,
+        files=files,
+        explained=draft.explained,
+        request=draft.request,
     )
     # Reading the samples has made the keys known here.
     found += [name for name, text in files.items() if _has_key_or_address(text)]

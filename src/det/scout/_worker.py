@@ -342,7 +342,9 @@ def main() -> None:
                 send(texts=plan["credentials"])
                 given = json.loads(answers.get())
                 values = personal(config, root, samples=same, marks=marks)
-                found = {"leaks": leaks(values, given["files"], given["explained"])}
+                found = {
+                    "leaks": leaks(values, given["files"], given["explained"], given["request"])
+                }
             elif same:
                 what = {key: job[key] for key in ("show", "only", "limit")}
                 found = sample(config, root, samples=same, marks=marks, **what)

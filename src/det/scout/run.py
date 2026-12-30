@@ -427,12 +427,13 @@ async def find_leaks(
     settings_only: bool,
     files: Mapping[str, str],
     explained: Sequence[str],
+    request: Sequence[str],
 ) -> list[str]:
     """Which *files* hold a personal value of the samples (``_leaks``), other than in what is
-    *explained*."""
+    *explained* or what the *request* needs."""
 
     def given() -> dict[str, Any]:
-        return {"files": dict(files), "explained": list(explained)}
+        return {"files": dict(files), "explained": list(explained), "request": list(request)}
 
     about = [{} for _ in samples]
     found = await _read(session, {"task": "leaks"}, samples, about, settings_only, given)

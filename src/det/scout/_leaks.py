@@ -35,7 +35,7 @@ _FULL_NAME = 4  # words at most in a name, of which each is looked for too
 # With spaces in it, or it could be an address: sales@acme.com, acme.com.
 _NAME = re.compile(r"[^\W\d_]+(?:(?:[.,]?\s+|[-'’])[^\W\d_]+)+\.?")
 _TIME = re.compile(r"(\d{4}-\d\d-\d\d)[T ]\d")
-_NOTHING = {"hidden", "none", "null", "true", "false", "unknown"}
+_NOTHING = {"hidden", "none", "null", "true", "false", "unknown", "the", "and", "for"}
 # Names that are everyday words too. Only found with a capital letter.
 _EVERYDAY = set(
     "april art august bill chance chase christian dean drew faith frank gene grace grant hope iris "
@@ -117,14 +117,20 @@ def hide(
 
 
 def leaks(
-    values: Collection[_Value], files: Mapping[str, str], explained: Iterable[str]
+    values: Collection[_Value],
+    files: Mapping[str, str],
+    explained: Iterable[str],
+    request: Iterable[str] = (),
 ) -> list[str]:
-    """The *files* that hold one of the *values*, other than in what is *explained*."""
+    """The *files* that hold one of the *values*, other than in what is *explained* or what the
+    *request* needs (``hide``)."""
     texts = _Texts(_ESCAPED.sub(r"\1", text) for text in files.values())
-    known = _Texts(explained)
+    known, needed = _Texts(explained), _Texts(request)
     found: set[int] = set()
     for wanted in _wanted(values, texts):
-        if not all(map(_SHAPE.fullmatch, wanted)) and not any(known.find(wanted)):
+        if all(map(_SHAPE.fullmatch, wanted)) or any(known.find(wanted)):
+            continue
+        if not any(needed.find(wanted, strict=True)):
             found.update(number for number, _, _ in texts.find(wanted))
     return [name for number, name in enumerate(files) if number in found]
 
@@ -151,13 +157,14 @@ def _wanted(values: Collection[_Value], texts: _Texts) -> Iterator[Words]:
 
 
 def _parts(kind: str, value: str, texts: _Texts) -> Iterator[Words]:
+    value = unicodedata.normalize("NFKC", value).strip()
     words = tuple(word.text for word in _words(value))
     if _tells(kind, words):
         yield words
     if day := _TIME.match(value):
         yield tuple(day[1].split("-"))
     if kind in ("direct", "personal") and len(words) <= _FULL_NAME and _NAME.fullmatch(value):
-        yield from ((word,) for word in words if _tells(kind, (word,)))
+        yield from ((word,) for word in words if _tells("direct", (word,)))
     size = _QUOTE_UNSPACED if any(re.match(_UNSPACED, word) for word in words) else _QUOTE
     # Only those whose words are all there: long texts have very many.
     run = 0

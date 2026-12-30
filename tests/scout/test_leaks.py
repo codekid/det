@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from typing import Any
 
 import pytest
@@ -134,6 +135,9 @@ def _hidden(text: str, *values: tuple[str, str], names: tuple[str, ...] = ()) ->
         ("Sales by gmail.com", ("direct", "sales@gmail.com"), "Sales by gmail.com"),
         ("Emily complained", ("personal", "Emily O'Hara-Lee"), "[hidden] complained"),
         ("born 1987-11-23", ("direct", "1987-11-23T00:00:00Z"), "born [hidden]"),
+        ("Ann complained", ("personal", " Ann Lee "), "[hidden] complained"),
+        ("José complained", ("direct", "Jose\u0301 Garci\u0301a"), "[hidden] complained"),
+        ("Is it for the team?", ("personal", "Friends for the Sea"), "Is it for the team?"),
         ("Near 51.50735", ("location", "51.50735"), "Near [hidden]"),
     ],
 )
@@ -180,6 +184,34 @@ def test_no_part_of_a_key_or_address_is_left(people: Scout, api: Api) -> None:
     first, second, third = found["open_questions"][:3]
     assert (first, second) == ("Is [hidden] right?", "Ask [hidden]")
     assert third.startswith("Or [hidden], ?token=") and "abcde" not in third
+
+
+def test_an_everyday_name_the_request_needs(scout: Scout, api: Api) -> None:
+    api.body = {"items": [{"id": 1, "username": "mark"}]}
+    scout.set(records_at="items", headers={"X-User": "mark"})
+    scout.answer = PULL
+    scout.ok("scout_pull")
+    scout.answer = WRITE
+    scout.ok("scout_report", open_questions=["Who is Mark?"])
+    assert "Who is Mark?" in _files(scout)[README]
+
+
+def test_a_yes_after_midnight(people: Scout, monkeypatch: pytest.MonkeyPatch) -> None:
+    ask = write.confirm_report
+
+    class Tomorrow(date):
+        @classmethod
+        def today(cls) -> date:
+            return date(2099, 1, 1)
+
+    async def slow(*args: Any) -> Any:
+        found = await ask(*args)
+        monkeypatch.setattr(write, "date", Tomorrow)
+        return found
+
+    monkeypatch.setattr(write, "confirm_report", slow)
+    people.ok("scout_report")
+    assert "2099-01-01" in _files(people)[README]
 
 
 def test_the_place_of_the_records_is_no_leak(scout: Scout, api: Api) -> None:
