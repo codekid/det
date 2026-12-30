@@ -482,19 +482,24 @@ def test_a_linked_report_folder_is_refused(pulled: Scout, tmp_path: Path) -> Non
 @pytest.mark.parametrize(
     ("there", "gives", "total", "complete"),
     [
-        (5, 3, True, True),
-        (6, 3, True, True),
-        (5, 2, True, False),
-        (30, 3, True, False),
-        (3, 3, False, True),  # pages of 3 and 0
-        (3, 2, False, False),  # pages of 2 and 0, because the third was skipped
+        (5, 3, 5, True),
+        (6, 3, 6, True),
+        (5, 2, 5, False),
+        (30, 3, 30, False),
+        (5, 3, 6, False),  # pages of 3 and 2, though there is one more
+        (6, 3, None, True),  # pages of 3, 3 and 0
+        (5, 3, None, False),  # pages of 3, 2 and 0: one may have been skipped
+        (3, 2, None, False),  # pages of 2 and 0, because the third was skipped
     ],
 )
 def test_whether_a_sample_is_everything(
-    scout: Scout, api: Api, there: int, gives: int, total: bool, complete: bool
+    scout: Scout, api: Api, there: int, gives: int, total: int | None, complete: bool
 ) -> None:
-    """*gives*: how many records come on a page, though Scout asks for 3."""
-    _pages(api, there, gives)
+    """*gives*: how many records come on a page, though Scout asks for 3.
+
+    *total*: how many the API says there are.
+    """
+    _pages(api, there, gives, total)
     paging = {"how": "offset", "param": "skip", "size_param": "limit", "page_size": 3}
     scout.set(records_at="items", paging=paging | ({"total_at": "total"} if total else {}))
     _counts(scout, [there] if complete else [])
@@ -535,18 +540,18 @@ def test_no_sql_if_a_field_is_named_like_the_key(pulled: Scout) -> None:
     assert sql_file(SOURCE) not in files and KEY not in "".join(files.values())
 
 
-def _pages(api: Api, there: int, gives: int) -> None:
+def _pages(api: Api, there: int, gives: int, total: int | None = None) -> None:
     def body(query: dict[str, str]) -> dict[str, Any]:
         first = int(query.get("skip", int(query.get("page", 0)) * gives))
         items = [{"id": n} for n in range(there)][first : first + gives]
-        return {"items": items, "total": there}
+        return {"items": items, "total": total}
 
     api.body = body
 
 
 def _counts(scout: Scout, expected: list[int]) -> None:
     scout.answer = PULL
-    scout.ok("scout_pull")
+    scout.ok("scout_pull", pages=5)
     [one] = saved_samples(_session())
     assert one.complete == bool(expected) and one.pages > 1
     scout.answer = WRITE
