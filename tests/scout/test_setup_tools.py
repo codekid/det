@@ -360,11 +360,16 @@ def test_a_key_needs_an_https_website(started: Scout, monkeypatch: Any) -> None:
 
 
 @pytest.mark.parametrize("custom", [False, True])
-def test_a_key_file_is_saved_where_scout_looks(
+def test_the_terminal_saves_a_key_file_where_scout_looks(
     started: Scout, monkeypatch: Any, tmp_path: Path, custom: bool
 ) -> None:
     """Even on a Mac, where the Keychain is the default."""
     monkeypatch.setattr("det.scout.tools.suggested_backend", lambda: "keychain")
+
+    async def no_browser(*_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr("det.scout.secrets_page.open_browser", no_browser)
     monkeypatch.setenv("DET_SECRETS_BACKEND", "file")
     monkeypatch.delenv("DET_SECRETS_FILE", raising=False)
     wanted = started.root / ".env.secrets"
@@ -372,7 +377,10 @@ def test_a_key_file_is_saved_where_scout_looks(
         wanted = tmp_path / "my keys.env"
         monkeypatch.setenv("DET_SECRETS_FILE", str(wanted))
     started.set(website="https://api.acme.com", path="/v1")
-    command = started.set(key_name="ACME_API_KEY")["next_step"].split("chat: ")[1]
+    assert "scout_connect_secret" in started.set(key_name="ACME_API_KEY")["next_step"]
+    found = started.ok("scout_connect_secret", source=SOURCE)
+    assert "couldn't open a page" in found["message"]
+    command = found["next_step"].split("terminal: ")[1].split(" Never ask")[0]
     setting, *words = shlex.split(command)
     assert words == ["det", "secrets", "set", "ACME_API_KEY", "--backend", "file"]
     assert setting == f"DET_SECRETS_FILE={wanted}"

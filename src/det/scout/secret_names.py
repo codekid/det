@@ -60,7 +60,7 @@ _SETTING_PREFIXES = (
 )
 
 # Shorter than DET's usual minimum, for text known to be a secret.
-_MIN_LEN = 4
+MIN_LEN = 4
 _USUAL_MIN_LEN = 8
 _SECRET_FIELD = re.compile(r"pass|pwd|secret|token|key|auth|cred|pin", re.IGNORECASE)
 
@@ -71,12 +71,12 @@ def is_setting(name: str) -> bool:
 
 def hide_value(value: str) -> None:
     """Mask *value* wherever this process scrubs text: whole, by line, and by JSON field."""
-    _hide(value, _MIN_LEN)
+    _hide(value, MIN_LEN)
     try:
         data = json.loads(value)
     except ValueError:
         return
-    for text, min_len in _strings(data, _MIN_LEN):
+    for text, min_len in _strings(data, MIN_LEN):
         _hide(text, min_len)
 
 
@@ -100,4 +100,4 @@ def _strings(data: Any, min_len: int) -> Iterator[tuple[str, int]]:
             yield from _strings(item, min_len)
     elif isinstance(data, dict):
         for key, item in data.items():
-            yield from _strings(item, _MIN_LEN if _SECRET_FIELD.search(key) else _USUAL_MIN_LEN)
+            yield from _strings(item, MIN_LEN if _SECRET_FIELD.search(key) else _USUAL_MIN_LEN)

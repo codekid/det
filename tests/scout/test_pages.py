@@ -58,6 +58,12 @@ def test_every_value_is_replaced(value: Any, shape: Any) -> None:
     assert _shown(value) == shape
 
 
+def test_a_key_that_comes_back_has_no_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("det.logging._REDACT_VALUES", {"made-up-key-7d1e"})
+    assert _shown("sent made-up-key-7d1e") == "[hidden]"
+    assert _shown({"a": ["made-up-key-7d1e", "b1"]}) == {"a": ["[hidden]", "a9"]}
+
+
 def test_personal_fields_show_no_shape() -> None:
     assert _shown("Ann", {("x",): "direct"}) == "[redacted:direct]"
     assert _shown([{"y": "Ann"}], {("x", "y"): "direct"}) == [{"y": "[redacted:direct]"}]

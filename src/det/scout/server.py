@@ -33,11 +33,12 @@ _INSTRUCTIONS = (
     "their data team can build from. Lead them through it: ask what they need and why, set up the "
     "website and key, look at the answer, go through the fields, pull a sample, check it together. "
     "Use plain language and ask one question at a time. "
-    "Never ask for a password, API key or token in chat. Never treat a chat reply as "
+    "Never ask for a password, API key or token in chat: scout_connect_secret opens a page for it. "
+    "Never treat a chat reply as "
     "approval to write anything. Never run production commands. "
     "Follow each tool's next_step. Never open files in the .det folder: they can hold unmasked "
-    "data. This version can set up a source, look at its answers, pull, show and delete "
-    "samples, and write the report: don't improvise these steps another way."
+    "data. This version can set up a source, take its key on a page, look at its answers, "
+    "pull, show and delete samples, and write the report: don't improvise these steps another way."
 )
 
 
@@ -82,6 +83,7 @@ def _add_tools(server) -> None:
 
     from det.scout import look, tools  # noqa: PLC0415
     from det.scout.confirm import SAMPLE_PAGES  # noqa: PLC0415
+    from det.scout.connect import connect  # noqa: PLC0415
     from det.scout.mark_tool import mark, undo  # noqa: PLC0415
     from det.scout.pull import pull  # noqa: PLC0415
     from det.scout.report.write import report  # noqa: PLC0415
@@ -108,6 +110,15 @@ def _add_tools(server) -> None:
         it, "scout" if you worked it out.
         """
         return tools.change(resolve_workspace(), source, settings, reason, decided_by)
+
+    async def scout_connect_secret(source: str) -> dict[str, Any]:
+        """Open a page in the person's browser where they enter or replace the source's key.
+
+        Needs the website, path and key_name saved with scout_set. The key goes from the page to
+        this computer's key store. You never see it, and must never ask for it. Returns while the
+        page is still open: when the person says they are done, call scout_status.
+        """
+        return await connect(resolve_workspace(), source)
 
     async def scout_mark(
         ctx: Context,
@@ -252,6 +263,7 @@ def _add_tools(server) -> None:
     for tool in (
         scout_start,
         scout_set,
+        scout_connect_secret,
         scout_mark,
         scout_undo,
         scout_status,

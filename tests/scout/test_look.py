@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import ssl
 import subprocess
@@ -263,6 +264,43 @@ def test_without_a_yes_the_website_is_not_contacted(
     assert len(scout.questions) == 2 and api.asked
 
 
+def test_a_key_that_comes_back_doesnt_show_its_shape(scout: Scout, api: Api) -> None:
+    around = {"token": KEY, "tokens": [KEY], "link": f"https://a.example/?k={KEY}", "other": "ab-1"}
+    api.body = {"items": [around]}
+    scout.set(records_at="items")
+    shapes = {n: f.get("looks_like") for n, f in _names(scout.ok("scout_inspect")).items()}
+    hidden = dict.fromkeys(("token", "tokens", "link"), "[hidden]")
+    assert shapes == hidden | {"other": "aa-9"}
+    api.status, api.body = 401, {"error": {"sent": KEY}}
+    assert "[hidden]" in json.dumps(scout.ok("scout_inspect")["around"])
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+@pytest.mark.parametrize("tool", ["scout_inspect", "scout_pull"])
+def test_a_yes_from_before_a_new_key_doesnt_count(
+    scout: Scout, api: Api, monkeypatch: pytest.MonkeyPatch, tool: str, mode: str
+) -> None:
+    """The key is replaced on its page while the question is open."""
+    scout.mode = mode
+    answer = ElicitResult(action="accept", content={"answer": "Yes, pull this data"})
+    scout.answer = YES if tool == "scout_inspect" else answer
+    session = Session(resolve_workspace(), SOURCE)
+
+    class Replaced(list[str]):
+        def append(self, question: str) -> None:
+            super().append(question)
+            if len(self) == 1:
+                confirm.forget_key(session, "ACME_API_KEY")
+
+    scout.questions = Replaced()
+    failed, text = scout.call(tool)
+    if tool == "scout_inspect" and mode == "auto":
+        assert not failed and len(scout.questions) == 2  # it asked again by itself
+        return
+    assert failed and re.search(r"Ask (for the pull )?again", text) and not api.asked
+    assert (scout.root, "ACME_API_KEY", api.site) not in confirm._allowed
+
+
 def test_another_website_or_key_is_asked_about_again(
     scout: Scout, api: Api, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -314,7 +352,7 @@ def test_a_wrong_key_can_be_replaced(
     scout.set(records_at="data.items")
     found = scout.ok(tool)
     assert "didn't accept ACME_API_KEY (HTTP 401)" in found["message"]
-    assert "save it again in their own terminal" in found["next_step"]
+    assert "call scout_connect_secret" in found["next_step"]
     monkeypatch.setenv("ACME_API_KEY", "the-new-key-77")
     assert "2 records" in scout.ok(tool)["message"]
     assert len(scout.questions) == 1  # same name, same website

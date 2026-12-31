@@ -30,6 +30,7 @@ from det.scout.report.render import INCOMPLETE, changed_since
 from det.scout.samples import Sample, left_over, unfinished
 from det.scout.samples import saved as saved_samples
 from det.scout.sandbox import refuse_links
+from det.scout.secrets_page import about
 from det.scout.session import Session, open_session
 from det.scout.settings import (
     NAMING_KEY,
@@ -324,6 +325,9 @@ def _report(session: Session) -> dict[str, Any]:
         "purpose": next((e.summary for e in reversed(entries) if e.kind == "purpose"), None),
         "settings": saved,
         "steps": steps,
+        "key_page": about(session.workspace.root, saved["key_name"])
+        if saved.get("key_name")
+        else None,
         "marks": _marks(session),
         "can_undo": {"step": last.seq, "what": last.summary} if last else None,
         "last_pull": _line(pulls[-1]) if pulls else None,
@@ -403,7 +407,7 @@ def _key_step(session: Session, saved: dict[str, Any]) -> str | None:
     name = saved["key_name"]
     if name is None:
         return None
-    invalidate_secret(name)  # it may have been saved in a terminal since the last look
+    invalidate_secret(name)  # it may have been saved since the last look
     found = secret_status(name, project_root=session.workspace.root)
     if found["set"]:
         return None
@@ -419,14 +423,27 @@ def _key_step(session: Session, saved: dict[str, Any]) -> str | None:
             f"DET_SECRETS_BACKEND to {store} for det-scout in this app's MCP settings, and then "
             "restart the app."
         )
+    if backend == "env":  # one saved on a page wouldn't be found
+        return (
+            f"No key is saved under {name} where Scout looks. Ask the person to run this in their "
+            "own terminal, and never to paste the key in the chat: "
+            f"{terminal_command(name, found['secrets_file'])}"
+        )
+    return (
+        f"No key is saved under {name} where Scout looks. Help the person find it, then call "
+        "scout_connect_secret, which opens a page where they can enter it. They must never paste "
+        "it in the chat."
+    )
+
+
+def terminal_command(name: str, secrets_file: str) -> str:
+    """How to save a key without the page."""
+    backend = resolve_secrets_backend()
     store = suggested_backend() if backend == "env" else backend
     command = f"det secrets set {name} --backend {store}"
     if store == "file":  # the terminal may be set to use another file
-        command = f"DET_SECRETS_FILE={shlex.quote(found['secrets_file'])} {command}"
-    return (
-        f"No key is saved under {name} where Scout looks. Ask the person to run this in their own "
-        f"terminal, and never to paste the key in the chat: {command}"
-    )
+        command = f"DET_SECRETS_FILE={shlex.quote(secrets_file)} {command}"
+    return command
 
 
 def _line(entry: Entry) -> dict[str, Any]:

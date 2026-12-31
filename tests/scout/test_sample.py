@@ -109,6 +109,11 @@ def _session() -> Session:
     return Session(resolve_workspace(), SOURCE)
 
 
+def test_a_key_that_comes_back_doesnt_show_its_shape(pulled: Scout) -> None:
+    info = {r["data"]["info"] for r in pulled.ok("scout_sample")["records"]}
+    assert info == {"[hidden]", "aaaa"}  # one record has a text without the key
+
+
 def test_shapes_only_until_someone_agrees(pulled: Scout) -> None:
     before = pulled.files()
     found = pulled.ok("scout_sample")

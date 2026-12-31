@@ -39,7 +39,7 @@ def _ask(
         thread[0].start()
         return True
 
-    monkeypatch.setattr(page, "_open", opened)
+    monkeypatch.setattr(page, "open_browser", opened)
 
     async def main() -> bool:
         return await ask_in_browser(QUESTION, yes="Yes, pull", wait_seconds=wait)
@@ -162,7 +162,7 @@ def test_an_answer_counts_even_if_the_opener_never_finished(
         await anyio.to_thread.run_sync(_send, url, "POST", f"answer={answer}")
         return False
 
-    monkeypatch.setattr(page, "_open", slow)
+    monkeypatch.setattr(page, "open_browser", slow)
     assert anyio.run(lambda: ask_in_browser(QUESTION, yes="Yes")) is (answer == "yes")
 
 
@@ -204,7 +204,7 @@ def test_cancelling_closes_the_page_at_once(monkeypatch: pytest.MonkeyPatch) -> 
         seen.append(url)
         return True
 
-    monkeypatch.setattr(page, "_open", opened)
+    monkeypatch.setattr(page, "open_browser", opened)
 
     async def main() -> None:
         with anyio.move_on_after(0.3):

@@ -19,10 +19,10 @@ from typing import Any
 from det.logging import scrub_secrets
 from det.runtime.config import resolve_path
 from det.runtime.config.pipeline import PipelineConfig
-from det.runtime.masking import mask, redact_patterns, shape, suspect
+from det.runtime.masking import mask, redact_patterns, suspect
 from det.runtime.naming import apply_naming, to_snake_case
 from det.scaffold.onboard import records_from_run
-from det.scout._look import Path_, _hidden_paths, _safe_name, _type
+from det.scout._look import Path_, _hidden_paths, _safe_name, _type, shape_of
 from det.scout.marks import Marks, to_names
 from det.validation.jsonschema_validator import load_json_schema
 from det.validation.pii import (
@@ -236,7 +236,7 @@ class _Writer:
         return text if len(text) <= _MAX_TEXT else f"{text[:_MAX_TEXT]}… ({len(text)} characters)"
 
     def shape(self, value: Any) -> str:
-        return shape(value).removeprefix("[shape:").removesuffix("]")
+        return shape_of(value)
 
     def _group(self, group: dict[str, Any], path: Path_, only: Sequence[Path_]) -> dict[str, Any]:
         out: dict[str, Any] = {}

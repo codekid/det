@@ -11,6 +11,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from det.scout._look import HIDDEN_KEY
 from det.scout._sample import Path_, _Writer
 
 _MAX_RECORDS = 3  # of each page
@@ -23,7 +24,7 @@ _ODD = re.compile(r"[^a9\s.,:;/@_+()%&=?-]")
 class _Strict(_Writer):
     def shape(self, value: Any) -> str:
         text = super().shape(value)
-        if isinstance(value, bool):
+        if isinstance(value, bool) or text == HIDDEN_KEY:
             return text
         length = found[0] if (found := _LENGTH.search(text)) else ""
         text = text.removesuffix(length)

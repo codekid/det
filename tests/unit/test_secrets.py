@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -440,6 +443,71 @@ def test_store_keychain_deletes_then_adds_with_no_trusted_app(monkeypatch):
     assert "-U" not in calls[1]
     assert calls[1][calls[1].index("-T") + 1] == ""
     assert calls[1][-1] == "-w"
+
+
+def test_names_saved_at_once_are_all_kept(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("DET_SECRETS_FILE", str(tmp_path / "det.env"))
+    real = secrets_mod.tempfile.mkstemp
+
+    def slow(**given):
+        time.sleep(0.02)  # between reading the file and replacing it
+        return real(**given)
+
+    monkeypatch.setattr(secrets_mod.tempfile, "mkstemp", slow)
+    names = [f"DET_EXAMPLE_{n}" for n in range(8)]
+    threads = [threading.Thread(target=write_secrets_file, args=(n, "tok")) for n in names]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    lines = (tmp_path / "det.env").read_text().splitlines()
+    assert sorted(lines) == [f"{name}='tok'" for name in names]
+
+
+def test_store_keychain_gives_a_value_on_stdin_only(monkeypatch):
+    calls: list[tuple[list[str], str | None]] = []
+
+    def run(argv, *, input=None, **_kwargs):
+        calls.append((list(argv), input))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(secrets_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(secrets_mod.subprocess, "run", run)
+    value = "made-up \"'\\ $(x) -T"
+    secrets_mod.store_keychain("DET_EXAMPLE_API", value)
+    (delete, nothing), (add, typed) = calls
+    assert delete[1] == "delete-generic-password" and nothing is None
+    assert add == ["security", "-i"] and typed is not None and typed.count("\n") == 1
+    words = shlex.split(typed)
+    assert words[:-1] == [
+        *("add-generic-password", "-s", "det", "-a", "DET_EXAMPLE_API", "-T", "", "-X")
+    ]
+    assert bytes.fromhex(words[-1]).decode() == value
+
+
+@pytest.mark.parametrize("value", ["", "  ", "two\nlines", "caf\u00e9", "k" * 1501])
+def test_store_keychain_refuses_a_value_before_deleting_the_old_one(monkeypatch, value):
+    calls = _fake_keychain(monkeypatch, {"DET_EXAMPLE_API": "old"})
+    with pytest.raises(SecretPayloadError) as err:
+        secrets_mod.store_keychain("DET_EXAMPLE_API", value)
+    assert calls == [] and (not value.strip() or value not in str(err.value))
+
+
+def test_the_longest_value_fits_on_one_line_of_security():
+    # It cuts a line at about 4,000 characters, and prints the rest.
+    assert 2 * secrets_mod.KEYCHAIN_MAX_LEN + 200 < 4000
+
+
+def test_a_failed_keychain_write_doesnt_repeat_what_security_printed(monkeypatch):
+    def run(argv, **_kwargs):
+        failed = argv[1] == "-i"
+        return subprocess.CompletedProcess(argv, int(failed), "", "made-up-value")
+
+    monkeypatch.setattr(secrets_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(secrets_mod.subprocess, "run", run)
+    with pytest.raises(SecretError, match="already removed") as err:
+        secrets_mod.store_keychain("DET_EXAMPLE_API", "made-up-value")
+    assert "made-up-value" not in str(err.value)
 
 
 def test_secret_status_marks_a_failed_lookup_unknown(monkeypatch, tmp_path: Path):

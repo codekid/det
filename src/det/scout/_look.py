@@ -14,7 +14,7 @@ from collections.abc import Iterable, Mapping, Set
 from pathlib import Path
 from typing import Any
 
-from det.logging import scrub_secrets
+from det.logging import holds_secret, scrub_secrets
 from det.mcp.api_probe import get_once, probe_url
 from det.mcp.rest_suggest import suggest_rest_config
 from det.runtime.config import resolve_path
@@ -37,6 +37,7 @@ _MAX_ITEMS = 200  # looked at in each list inside a record
 _MAX_FIELDS = 150
 _MAX_AROUND = 40
 _HIDDEN = "<hidden>"
+HIDDEN_KEY = "[hidden]"
 _WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 # Where APIs put their records, for a list that is empty.
 _LIST_NAMES = {"data", "docs", "entries", "features", "hits", "items", "objects", "records"} | {
@@ -77,6 +78,13 @@ def inspect(config: PipelineConfig, interval: Interval) -> dict[str, Any]:
     if not 200 <= status < 300:
         return found | {"around": _describe([body], _MAX_AROUND)[0]}
     return found | _records(body, got, params, options.get("record_path") or None)
+
+
+def shape_of(value: Any) -> str:
+    """How *value* is written. Not for one with a saved key in it: that tells how the key looks."""
+    if holds_secret(str(value)):
+        return HIDDEN_KEY
+    return shape(value).removeprefix("[shape:").removesuffix("]")
 
 
 def _user_agent() -> str:
@@ -300,7 +308,7 @@ def _describe(
                 and value not in (None, "")
                 and not isinstance(value, dict | list)
             ):
-                shapes[path] = shape(value).removeprefix("[shape:").removesuffix("]")
+                shapes[path] = shape_of(value)
         if isinstance(value, dict):
             for key, item in value.items():
                 look(item, (*path, str(key)))
@@ -309,7 +317,7 @@ def _describe(
                 if isinstance(item, dict):
                     look(item, path)
                 elif path and path not in shapes and isinstance(item, str | int | float):
-                    shapes[path] = shape(item).removeprefix("[shape:").removesuffix("]")
+                    shapes[path] = shape_of(item)
 
     for record in records:
         look(record, ())

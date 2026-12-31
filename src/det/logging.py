@@ -144,6 +144,11 @@ def scrub_secrets(text: str) -> str:
     return redact_uri_credentials(out)
 
 
+def holds_secret(text: str) -> bool:
+    """Whether a registered secret value is in *text*."""
+    return any(secret in text for secret in _REDACT_VALUES)
+
+
 def scrub_rendered(_logger: Any, _method: str, event: Any) -> Any:
     """
     Final processor: scrub secrets from the rendered line.
