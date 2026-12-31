@@ -50,6 +50,7 @@ Kind = Literal[
 ]
 KINDS: tuple[str, ...] = get_args(Kind)
 By = Literal["user", "scout"]
+UNDID = "Undid: "
 
 
 @dataclass(frozen=True)
@@ -263,7 +264,7 @@ class Journal:
                     fh,
                     entries,
                     kind=last.kind,
-                    summary=f"Undid: {last.summary}",
+                    summary=f"{UNDID}{last.summary}",
                     by=by,
                     changes=tuple(FileChange(c.file, c.after, c.before) for c in last.changes),
                     undoes=last.seq,

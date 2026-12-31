@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
@@ -10,8 +11,8 @@ import anyio.to_thread
 from pydantic import ValidationError
 
 from det.runtime.secrets import source_secret_names
-from det.scout.journal import Entry, Journal
-from det.scout.report.render import ADDRESS, clean, without_known
+from det.scout.journal import UNDID, Entry, Journal
+from det.scout.report.render import ADDRESS, HIDDEN, clean, without_known
 from det.scout.report.spec import (
     SPEC_VERSION,
     Acceptance,
@@ -68,6 +69,7 @@ class Contents:
     own_code: bool
     compared: bool  # whether there was any sample to compare the texts with
     key_unread: bool  # whether there may be a saved key that Scout couldn't look for
+    hidden: dict[str, str]  # texts in which something was hidden, by the ``_text_id`` they had
 
 
 async def contents(
@@ -77,22 +79,26 @@ async def contents(
     *,
     earlier: Sequence[str] = (),
     partial: bool = False,
+    hidden: Mapping[str, str] | None = None,
 ) -> Contents:
     """*texts*: what else the person or the AI wrote for the report. *earlier*: texts of a report
     before it, which may also be about settings. *partial*: go without a sample or a key that can be
-    read."""
+    read. *hidden*: the ``hidden`` of the last report. Someone may write the same again, and the
+    journal has the values, but their sample may be gone."""
     session, settings, _, _ = await anyio.to_thread.run_sync(find_setup, workspace, source, {})
     await anyio.to_thread.run_sync(recover_interrupted, session)
     plain = await anyio.to_thread.run_sync(only_settings, session)
     entries = await anyio.to_thread.run_sync(Journal(session).entries)
     size = len(entries)
+    raw = [*(e.reason or "" for e in entries), *(e.summary for e in entries), *texts, *earlier]
+    before = hidden or {}
 
     def written() -> list[str]:
         """What someone wrote, without keys and addresses."""
-        reasons = [clean(e.reason or "") for e in entries]
         # Those that aren't free text are made from settings, where a long number can be an id.
-        summaries = [(clean if e.kind == "purpose" else without_known)(e.summary) for e in entries]
-        return [*reasons, *summaries, *map(clean, texts), *map(without_known, earlier)]
+        summaries = [clean if e.kind == "purpose" else without_known for e in entries]
+        how = [*[clean] * size, *summaries, *[clean] * len(texts), *[without_known] * len(earlier)]
+        return [one(text) for one, text in zip(how, raw, strict=True)]
 
     kept = await anyio.to_thread.run_sync(saved_samples, session)
     found: dict[str, Any] = {}
@@ -116,6 +122,17 @@ async def contents(
         names = source_secret_names(source.partition(".")[0], settings.get("key_name"))
         found["key_unread"] = not await learn_keys(session, names)
     done = found["texts"] if "texts" in found else written()
+    # The original was checked, because a value can go beyond what was hidden in it before.
+    done = [
+        hidden_in_either(text, told, before[known]) if (known := _text_id(text)) in before else told
+        for text, told in zip(raw, done, strict=True)
+    ]
+    now = {
+        _text_id(undone + text): undone + told
+        for text, told in zip(raw, done, strict=True)
+        if HIDDEN in told and told != text
+        for undone in ("", UNDID)
+    }
     entries = [
         replace(e, reason=reason or None, summary=summary)
         for e, reason, summary in zip(entries, done[:size], done[size : 2 * size], strict=True)
@@ -131,7 +148,45 @@ async def contents(
         own_code=not plain,
         compared=bool(kept),
         key_unread=found.get("key_unread", False),
+        hidden={**before, **now},
     )
+
+
+def _text_id(text: str) -> str:
+    """Tells whether a text is the same as an earlier one, without keeping what was hidden in it."""
+    return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()
+
+
+def hidden_in_either(text: str, one: str, other: str) -> str:
+    """*text* without what is hidden in *one* or the *other*, which are both made from it."""
+    text = " ".join(text.split())
+    spans = [_hidden_spans(text, told) for told in (one, other)]
+    if None in spans:  # not made from it after all, so nothing in it is known to be safe
+        return HIDDEN
+    found, at = "", 0
+    for start, end in sorted(span for some in spans for span in some or ()):
+        if start > at and (text[at:start].strip() or not found):
+            found += text[at:start]
+        if end > at:
+            found = found if found.endswith(HIDDEN) else found + HIDDEN
+            at = end
+    return found + text[at:]
+
+
+def _hidden_spans(text: str, told: str) -> list[tuple[int, int]] | None:
+    """From where to where *text* is hidden in *told*. None if that isn't the same text."""
+    first, *rest = " ".join(told.split()).split(HIDDEN)
+    if not text.startswith(first):
+        return None
+    spans, at = [], len(first)
+    for number, part in enumerate(rest, 1):
+        last = number == len(rest)
+        start = len(text) - len(part) if last else text.find(part, at + 1)
+        if start <= at or not text.startswith(part, start):
+            return None
+        spans.append((at, start))
+        at = start + len(part)
+    return spans if at == len(text) else None
 
 
 def _parts(settings: Mapping[str, Any]) -> dict[str, str]:
