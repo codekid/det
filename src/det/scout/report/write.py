@@ -415,6 +415,7 @@ def _last(session: Session) -> dict[str, Any]:
     """What Scout noted about the report it wrote last."""
     text = _list(session).read_bytes() if _list(session).is_file() else b""
     digest = _digest(text)
+    hidden: dict[str, str] = {}  # kept if something else can't be read
     try:
         noted = json.loads(text)
         # Also from one that was cut off: its files may have been written.
@@ -440,7 +441,7 @@ def _last(session: Session) -> dict[str, Any]:
         return found | {name: before[name] for name in ("upto", "partial") if name in before}
     except (ValueError, KeyError, TypeError, AttributeError):
         nothing = {"questions": (), "asked": "", "reported": (), "revisions": (), "why": None}
-        return {"digest": digest, "files": {}, "content": "", "hidden": {}} | nothing
+        return {"digest": digest, "files": {}, "content": "", "hidden": hidden} | nothing
 
 
 def _there(session: Session) -> tuple[tuple[str, str], ...]:

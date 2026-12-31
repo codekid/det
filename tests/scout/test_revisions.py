@@ -18,6 +18,7 @@ from test_sample import DELETE, PULL, _session, pulled, pulled_once  # noqa: F40
 
 from det.scout.journal import Journal
 from det.scout.report import write
+from det.scout.report.build import hidden_in_either
 from det.scout.report.render import CHANGES, README
 from det.scout.report.revisions import revise
 
@@ -290,6 +291,44 @@ def test_the_same_text_again_stays_hidden(forgotten: Scout) -> None:
     _nobody(forgotten, open_questions=["Ask  Wilhelmina?", "Why?"])
     assert "Ask [hidden]?" in _files(forgotten)[README].replace("\\", "")
     assert "Oxenford" not in forgotten.questions[-1]
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "expected"),
+    [
+        ("Ask [hidden] Bo Li?", "Ask Al Bo [hidden]?", "Ask [hidden] Bo [hidden]?"),
+        ("Ask [hidden] Li?", "Ask Al [hidden]?", "Ask [hidden]?"),
+        ("Ask Al [hidden] Li?", "Ask [hidden]?", "Ask [hidden]?"),
+        ("Ask Al Bo Li?", "[hidden] Li?", "[hidden] Li?"),
+        ("Ask Al Bo Li?", "Ask Al Bo Li?", "Ask Al Bo Li?"),
+        ("Ask Al Bo Li?", "Something [hidden]", "[hidden]"),
+    ],
+)
+def test_hidden_in_either(one: str, other: str, expected: str) -> None:
+    assert hidden_in_either("Ask  Al Bo Li?", one, other) == expected
+    assert hidden_in_either("Ask  Al Bo Li?", other, one) == expected
+
+
+def test_a_later_mark_hides_more_than_the_first(scout: Scout, api: Api) -> None:
+    home = {"name": "Oxenford", "label": "Flat 3, Oxenford House"}
+    api.body, scout.answer = [{"id": n, **home} for n in range(3)], PULL
+    scout.ok("scout_pull")
+    scout.ok("scout_mark", reason="They said so", personal=["name"])
+    scout.ok("scout_start", purpose="They live at Flat 3, Oxenford House")
+    scout.answer = WRITE
+    scout.ok("scout_report")
+    assert "Flat 3, [hidden] House" in _files(scout)[README].replace("\\", "")
+    scout.ok("scout_mark", reason="They said so too", personal=["label"])
+    scout.ok("scout_report")
+    everything = "".join(_files(scout).values())
+    assert "Flat 3" not in everything and "They live at [hidden]" in everything.replace("\\", "")
+
+
+def test_hidden_texts_outlast_notes_that_cant_be_read(forgotten: Scout) -> None:
+    path = _session().dir / "report.json"
+    noted = json.loads(path.read_text())
+    path.write_text(json.dumps(noted | {"revisions": [{"from": "another version"}]}))
+    _nobody(forgotten)
 
 
 def test_undoing_a_hidden_step(forgotten: Scout) -> None:

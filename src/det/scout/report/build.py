@@ -98,7 +98,7 @@ async def contents(
         # Those that aren't free text are made from settings, where a long number can be an id.
         summaries = [clean if e.kind == "purpose" else without_known for e in entries]
         how = [*[clean] * size, *summaries, *[clean] * len(texts), *[without_known] * len(earlier)]
-        return [one(before.get(_text_id(text), text)) for one, text in zip(how, raw, strict=True)]
+        return [one(text) for one, text in zip(how, raw, strict=True)]
 
     kept = await anyio.to_thread.run_sync(saved_samples, session)
     found: dict[str, Any] = {}
@@ -122,6 +122,11 @@ async def contents(
         names = source_secret_names(source.partition(".")[0], settings.get("key_name"))
         found["key_unread"] = not await learn_keys(session, names)
     done = found["texts"] if "texts" in found else written()
+    # The original was checked, because a value can go beyond what was hidden in it before.
+    done = [
+        hidden_in_either(text, told, before[known]) if (known := _text_id(text)) in before else told
+        for text, told in zip(raw, done, strict=True)
+    ]
     now = {
         _text_id(undone + text): undone + told
         for text, told in zip(raw, done, strict=True)
@@ -150,6 +155,38 @@ async def contents(
 def _text_id(text: str) -> str:
     """Tells whether a text is the same as an earlier one, without keeping what was hidden in it."""
     return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()
+
+
+def hidden_in_either(text: str, one: str, other: str) -> str:
+    """*text* without what is hidden in *one* or the *other*, which are both made from it."""
+    text = " ".join(text.split())
+    spans = [_hidden_spans(text, told) for told in (one, other)]
+    if None in spans:  # not made from it after all, so nothing in it is known to be safe
+        return HIDDEN
+    found, at = "", 0
+    for start, end in sorted(span for some in spans for span in some or ()):
+        if start > at and (text[at:start].strip() or not found):
+            found += text[at:start]
+        if end > at:
+            found = found if found.endswith(HIDDEN) else found + HIDDEN
+            at = end
+    return found + text[at:]
+
+
+def _hidden_spans(text: str, told: str) -> list[tuple[int, int]] | None:
+    """From where to where *text* is hidden in *told*. None if that isn't the same text."""
+    first, *rest = " ".join(told.split()).split(HIDDEN)
+    if not text.startswith(first):
+        return None
+    spans, at = [], len(first)
+    for number, part in enumerate(rest, 1):
+        last = number == len(rest)
+        start = len(text) - len(part) if last else text.find(part, at + 1)
+        if start <= at or not text.startswith(part, start):
+            return None
+        spans.append((at, start))
+        at = start + len(part)
+    return spans if at == len(text) else None
 
 
 def _parts(settings: Mapping[str, Any]) -> dict[str, str]:
