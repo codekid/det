@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import fcntl
 import getpass
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 from functools import cache
+from itertools import islice
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -22,7 +25,7 @@ from det.errors import DetConfigError
 from det.logging import scrub_secrets
 from det.runtime.approval import claim_approval, consume_approval, create_approval
 from det.scout.confirm import confirm_report, declined, kept_in
-from det.scout.journal import Journal
+from det.scout.journal import Entry, Journal
 from det.scout.look import Result
 from det.scout.looks import progress
 from det.scout.report.build import EXAMPLES, contents
@@ -37,6 +40,17 @@ from det.scout.report.render import (
     cleaned,
     open_questions,
     render,
+)
+from det.scout.report.revisions import (
+    CHANGES,
+    Revision,
+    from_saved,
+    render_changes,
+    revise,
+    still_open,
+    texts,
+    unique,
+    with_texts,
 )
 from det.scout.report.spec import SourceSpec, to_yaml
 from det.scout.report.transform import ACCEPTANCE, make_checks, make_sql, sql_file
@@ -78,6 +92,15 @@ class Draft:
     explained: tuple[str, ...] = field(compare=False)
     request: tuple[str, ...]
     there: tuple[tuple[str, str], ...]  # its files now, with a digest of what is in them
+    carried: tuple[str, ...]  # open questions kept from an incomplete report by a whole one
+    revised: bool  # whether something changed since the last report, for its list of changes
+    follows: str  # a digest of what Scout noted about the report before this one
+    adds: str  # what the data team asked for, if it is new in this one
+    first: bool = field(compare=False)
+    # For ``report.json``: what to compare the next report with, and what this one was.
+    noted: dict[str, Any] = field(compare=False)
+    before: dict[str, Any] = field(compare=False)
+    team_asked: str = field(compare=False)
     edited: tuple[str, ...]  # its files that someone changed since
 
     @property
@@ -97,10 +120,12 @@ async def report(
     source: str,
     questions: Sequence[str] | None,
     incomplete: str | None = None,
+    team_asked: str | None = None,
 ) -> Result:
     """*questions*: None keeps those of the last report.
 
     *incomplete*: why the source can't be finished. Only then is a report without a sample written.
+    *team_asked*: what the data team asked for after the last one.
     """
     session, _, _, left = await anyio.to_thread.run_sync(find_setup, workspace, source, {})
     if incomplete is not None and not 0 < len(incomplete.strip()) <= _MAX_LENGTH:
@@ -108,6 +133,11 @@ async def report(
             f"Say in incomplete why the source can't be finished, in up to {_MAX_LENGTH} "
             "characters.",
             code="scout_report_incomplete",
+        )
+    if team_asked is not None and not 0 < len(team_asked.strip()) <= _MAX_LENGTH:
+        raise DetConfigError(
+            f"Say in team_asked what the data team asked for, in up to {_MAX_LENGTH} characters.",
+            code="scout_report_team_asked",
         )
     if left and incomplete is None:
         return {
@@ -125,7 +155,7 @@ async def report(
             "message": "An earlier reset wasn't finished, so nothing was written.",
             "next_step": "Offer to finish it with scout_reset, then ask for the report again.",
         }
-    draft = await _draft(session, questions, incomplete)
+    draft = await _draft(session, questions, incomplete, team_asked)
     if draft is None:
         return {
             "message": f"There is no sample of {source} made with its current settings, so there "
@@ -139,23 +169,39 @@ async def report(
             "next_step": "Call scout_report without incomplete. Give what is missing as open "
             "questions.",
         }
+    if team_asked is not None and draft.first:
+        return {
+            "message": f"There is no earlier report about {source} that the data team could have "
+            "asked about. Nothing was written.",
+            "next_step": "Call scout_report without team_asked. If their request is still open, "
+            "give it as an open question.",
+        }
     if await anyio.to_thread.run_sync(_up_to_date, session, draft):
-        return _written(session, draft, "The report is up to date already.")
+        already = "The report is up to date already"
+        if team_asked is not None:
+            already += ", and says what the data team asked for"
+        return _written(session, draft, f"{already}.")
     agreed = await confirm_report(session, ctx, draft)
     if isinstance(agreed, InputRequiredResult):
         return agreed
     if not agreed:
         return declined("no report was written")
     # Someone may have marked a field meanwhile, or changed a setting.
-    if ctx.request_state is None and await _draft(session, questions, incomplete) != draft:
-        raise ScoutRunError(
-            "Something about the source changed while waiting for an answer, so no report was "
-            "written. Ask again.",
-            code="scout_plan_changed",
-        )
+    if ctx.request_state is None:
+        now = await _draft(session, questions, incomplete, team_asked)
+        if now != draft:
+            raise _changed()
     await _refuse_leaks(session, draft)
     await anyio.to_thread.run_sync(_write, session, draft)
     return _written(session, draft, _did(draft))
+
+
+def _changed() -> ScoutRunError:
+    return ScoutRunError(
+        "Something about the source or its report changed meanwhile, so no report was written. Ask "
+        "again.",
+        code="scout_plan_changed",
+    )
 
 
 def _did(draft: Draft) -> str:
@@ -164,14 +210,23 @@ def _did(draft: Draft) -> str:
 
 
 async def _draft(
-    session: Session, questions: Sequence[str] | None, incomplete: str | None = None
+    session: Session,
+    questions: Sequence[str] | None,
+    incomplete: str | None = None,
+    team_asked: str | None = None,
 ) -> Draft | None:
     """The report as it would be now. None without a sample to go by, unless it is *incomplete*."""
     last = await anyio.to_thread.run_sync(_last, session)
     # Those of the last report again: a field may have been marked since.
-    given = [incomplete or "", *(questions or ()), *last["questions"]]
+    old: tuple[Revision, ...] = last["revisions"]
+    given = [incomplete or "", team_asked or last["asked"], *(questions or ()), *last["questions"]]
+    before = [last["why"] or "", *last["reported"], *texts(old)]
     found = await contents(
-        session.workspace, session.source_id, given, partial=incomplete is not None
+        session.workspace,
+        session.source_id,
+        given,
+        earlier=before,
+        partial=incomplete is not None,
     )
     spec, entries = found.spec, found.entries
     if spec.sample is None and incomplete is None:
@@ -188,11 +243,37 @@ async def _draft(
         samples = sorted(saved, key=lambda one: one.start)
     # Settings can't hold a key, but one may have been put in the file by hand.
     spec = cleaned(SourceSpec(**scrubbed(spec.model_dump())))
-    new = 1 + len(questions or ())
-    earlier = tuple(found.texts[new:])
-    asked = tuple(q for q in found.texts[1:new] if q) if questions is not None else earlier
+    checked = iter(found.texts)
+    why, wants = islice(checked, 2)
+    # Two can be the same once something in them is hidden.
+    new = unique(islice(checked, len(questions or ())))
+    earlier = unique(islice(checked, len(last["questions"])))
+    asked = tuple(q for q in new if q) if questions is not None else earlier
+    why_before = next(checked)
+    reported = unique(islice(checked, len(last["reported"])))
+    old = with_texts(old, checked)
+    since, was_partial = _reported(last, entries)
+    today = date.today().isoformat()
+    revisions = old
+    if since is not None:
+        latest = revise(
+            today,
+            entries,
+            since,
+            asked=wants,
+            questions=(reported, asked),
+            partial=(was_partial, partial is not None),
+            why=(None if last["why"] is None else why_before, why),
+        )
+        # The same request with nothing else new is a repeated call.
+        repeated = old and old[-1].asked == wants and not replace(latest, asked="")
+        revisions = still_open((*old, latest) if latest and not repeated else old, asked)
     spec_text = to_yaml(spec)
-    undated = render(spec, entries, samples, asked, date.min, partial)
+    revised = bool(revisions)
+    undated = render(spec, entries, samples, asked, date.min, partial, revised=revised)
+    changes = render_changes(revisions) if revisions else ""
+    # Without the days, so that waiting for an answer until after midnight changes nothing.
+    changes_undated = render_changes([replace(one, day="") for one in revisions])
     more = [(SPEC, spec_text)]
     if spec.acceptance:
         more.append((ACCEPTANCE, make_checks(spec, samples)))
@@ -200,10 +281,14 @@ async def _draft(
         more.append((name, json.dumps(records, indent=2, ensure_ascii=False) + "\n"))
     if spec.transforms and (sql := make_sql(session.source_id, spec.fields, spec.masking)):
         more.append((sql_file(session.source_id), sql))
+    content = _digest(json.dumps([undated, more, asked, changes_undated]).encode())
+    if changes:
+        more.append((CHANGES, changes))
+    readme = render(spec, entries, samples, asked, date.today(), partial, revised=revised)
     there = await anyio.to_thread.run_sync(_there, session)
     return Draft(
-        content=_digest(json.dumps([undated, more, asked]).encode()),
-        files=((README, render(spec, entries, samples, asked, date.today(), partial)), *more),
+        content=content,
+        files=((README, readme), *more),
         partial=partial is not None,
         sampled=spec.sample is not None,
         compared=found.compared,
@@ -213,13 +298,43 @@ async def _draft(
         asked=asked,
         dropped=tuple(q for q in earlier if q not in asked),
         questions=tuple(open_questions(spec, asked, partial)),
-        hidden=HIDDEN in undated.replace("\\", ""),
+        carried=earlier if was_partial and partial is None and questions is None else (),
+        revised=len(revisions) > len(old),
+        follows=last["digest"],
+        adds=revisions[-1].asked if len(revisions) > len(old) else "",
+        first=since is None,
+        noted={
+            "questions": asked,
+            "revisions": [asdict(one) for one in revisions],
+            "why": why,
+            "partial": partial is not None,
+            "upto": entries[-1].seq if entries else 0,
+        },
+        before={
+            "questions": reported,
+            "revisions": [asdict(one) for one in old],
+            "why": None if last["why"] is None else why_before,
+            "partial": was_partial,
+            "upto": since,
+        },
+        team_asked=wants,
+        hidden=HIDDEN in (undated + changes).replace("\\", ""),
         kept=found.kept,
-        explained=_explained(spec, samples, partial),
+        explained=(*_explained(spec, samples, partial), *(one.day for one in revisions)),
         request=tuple(unquote(one.model_dump_json()) for one in spec.requests),
         there=there,
         edited=tuple(name for name, digest in there if digest != last["files"].get(name)),
     )
+
+
+def _reported(last: Mapping[str, Any], entries: Sequence[Entry]) -> tuple[int | None, bool]:
+    """The last step that the report before this one knew, None if this is the first, and whether
+    that one was incomplete."""
+    if "upto" in last:
+        return last["upto"], last["partial"]
+    # Written before Scout noted this.
+    reports = [e for e in entries if e.kind == "report"]
+    return (reports[-1].seq, INCOMPLETE in reports[-1].summary) if reports else (None, False)
 
 
 def _explained(
@@ -295,19 +410,36 @@ def _digest(data: bytes) -> str:
 
 def _last(session: Session) -> dict[str, Any]:
     """What Scout noted about the report it wrote last."""
+    text = _list(session).read_bytes() if _list(session).is_file() else b""
+    digest = _digest(text)
     try:
-        noted = json.loads(_list(session).read_text(encoding="utf-8"))
-        return {
+        noted = json.loads(text)
+        # Cut off after the last thing that counts: the journal says that it was written.
+        if finished := noted.get("finished"):
+            entries = Journal(session).entries()
+            if any(e.kind == "report" and e.seq > finished["upto"] for e in entries):
+                noted = finished
+        # If it was cut off, the one before it is still what the next is compared with.
+        before = noted.get("before", noted)
+        found = {
+            "digest": digest,
             "files": dict(noted["files"]),
             "content": str(noted["content"]),
             "questions": tuple(clean(str(q)) for q in noted["questions"]),
+            "asked": str(noted.get("asked", "")),
+            "reported": tuple(clean(str(q)) for q in before["questions"]),
+            "revisions": from_saved(before.get("revisions", ())),
+            "why": before.get("why"),
         }
-    except (FileNotFoundError, ValueError, KeyError, TypeError):
-        return {"files": {}, "content": "", "questions": ()}
+        return found | {name: before[name] for name in ("upto", "partial") if name in before}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        nothing = {"questions": (), "asked": "", "reported": (), "revisions": (), "why": None}
+        return {"digest": digest, "files": {}, "content": ""} | nothing
 
 
 def _there(session: Session) -> tuple[tuple[str, str], ...]:
-    names = (README, SPEC, ACCEPTANCE, sql_file(session.source_id), *sorted(set(EXAMPLES.values())))
+    sql = sql_file(session.source_id)
+    names = (README, CHANGES, SPEC, ACCEPTANCE, sql, *sorted(set(EXAMPLES.values())))
     paths = [(name, session.report_dir / name) for name in names]
     return tuple((name, _digest(path.read_bytes())) for name, path in paths if path.exists())
 
@@ -317,8 +449,24 @@ def _up_to_date(session: Session, draft: Draft) -> bool:
     return there and not draft.edited and _last(session)["content"] == draft.content
 
 
+@contextmanager
+def _writing(session: Session) -> Iterator[None]:
+    """One report of a source at a time: each app runs a Scout of its own."""
+    with (session.dir / "report.lock").open("a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
 def _write(session: Session, draft: Draft) -> None:
     refuse_links(session)
+    with _writing(session):
+        # Another app may have written one since the last look, and its changes would be lost.
+        if _last(session)["digest"] != draft.follows or _there(session) != draft.there:
+            raise _changed()
+        _write_all(session, draft)
+
+
+def _write_all(session: Session, draft: Draft) -> None:
     root, settings, folder = session.workspace.root, session.settings(), session.report_dir
     digests = {name: _digest(text.encode()) for name, text in draft.files}
     argv = ["report", session.source_id, "--to", str(folder)]
@@ -340,7 +488,9 @@ def _write(session: Session, draft: Draft) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
     # Until the end no report counts as up to date, so that the next call finishes the job if this
     # one is cut off: writes the report again, and records it.
-    begun = {"files": _last(session)["files"], "content": "", "questions": draft.asked}
+    begun = {"files": _last(session)["files"], "content": "", "before": draft.before}
+    noted = draft.noted | {"files": digests, "content": draft.content}
+    begun |= {"questions": draft.asked, "asked": draft.team_asked, "finished": noted}
     _replace({_list(session): json.dumps(begun)})
     _replace(texts)
     consume_approval(root, approval, settings=settings)
@@ -350,7 +500,6 @@ def _write(session: Session, draft: Draft) -> None:
         by="user",
         approval=approval,
     )
-    noted = {"files": digests, "content": draft.content, "questions": draft.asked}
     _replace({_list(session): json.dumps(noted)})
 
 
@@ -391,10 +540,15 @@ def _written(session: Session, draft: Draft, what: str) -> dict[str, Any]:
     if not draft.sampled:
         lists = "It says where Scout stopped and what is known so far. It holds"
     message = f"{what} {lists} {draft.holds}. It is in the folder {folder}."
+    read = f"{README} in it is the page to read"
+    it = "it"
+    if CHANGES in dict(draft.files):
+        read += f", that {CHANGES} can hold older texts that aren't on that page any more"
+        it = "both, and look for names in them,"
     steps = [
-        "Tell the person where the report is, that README.md in it is the page to read, and what "
-        "is still open. Ask them to read it before they send that folder to their data team. Only "
-        f"that folder: the rest of {session.workspace.root} holds real data."
+        f"Tell the person where the report is, that {read}, and what is still open. Ask them to "
+        f"read {it} before they send that folder to their data team. Only that folder: the rest of "
+        f"{session.workspace.root} holds real data."
     ]
     if draft.partial:
         steps.append(
@@ -404,6 +558,14 @@ def _written(session: Session, draft: Draft, what: str) -> dict[str, Any]:
     gone = [name for name, _ in draft.there if name not in dict(draft.files)]
     if gone:
         message += f" Deleted {' and '.join(gone)}, which the report no longer has."
+    if draft.revised:
+        message += f" {CHANGES} says what changed since the last one."
+    if draft.carried:
+        steps.append(
+            "These open questions were kept from the incomplete report: "
+            f"{' / '.join(draft.carried)} Go through them with the person. If one doesn't fit any "
+            "more, call scout_report with only the others as open_questions."
+        )
     if draft.dropped:
         steps.append(
             "These open questions of the last report are no longer in it: "

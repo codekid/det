@@ -106,13 +106,15 @@ what is known. If the person wants that, use scout_report with incomplete, and g
 plain words.
 
 Afterwards say where the folder is and what is still open. Ask them to read the page called README
-before they send that folder on, and to send only that folder: the rest holds real data. Scout
-doesn't send anything.
+before they send that folder on, and to send only that folder: the rest holds real data. If there is
+a CHANGELOG, ask them to read that too: it can hold names in older texts that Scout can't recognise.
+Scout doesn't send anything.
 
 ### 8. Revise
 
 The person can come back at any time, for example with a question from the data team. Pick the
 source up again with scout_status, change what is needed, and get a new sample if the change
-affects the data. Then write the report again; its open
-questions stay unless you give new ones. When they no longer need the samples, offer to delete them with scout_reset. Their
+affects the data. Then write the report again, and say in team_asked what the data team asked for, if
+they did. Scout lists what changed in the report's CHANGELOG. The open questions stay unless you
+give new ones, so go through them: leave out what is answered, and give all the others again. When they no longer need the samples, offer to delete them with scout_reset. Their
 settings stay.

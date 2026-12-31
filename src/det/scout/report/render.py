@@ -35,7 +35,7 @@ from det.scout.report.spec import (
 from det.scout.report.transform import ACCEPTANCE, mask_around
 from det.scout.samples import Sample
 
-README, SPEC = "README.md", "source-spec.yaml"
+README, SPEC, CHANGES = "README.md", "source-spec.yaml", "CHANGELOG.md"
 _REDACTED = re.compile(r"\[redacted[^\]]*\]")
 _MARKDOWN = re.compile(r"([\\`*_\[\]<>|#~])")
 _TYPES = {
@@ -150,8 +150,11 @@ def render(
     questions: Sequence[str],
     today: date,
     partial: Partial | None = None,
+    *,
+    revised: bool = False,
 ) -> str:
-    """*questions* are those the person or the AI still has. Scout adds its own.
+    """*questions* are those the person or the AI still has. Scout adds its own. *revised*: whether
+    there is a list of changes.
 
     *partial*: why there may be no sample, or no finished setup.
     """
@@ -175,6 +178,7 @@ def render(
         [
             "## 9. Files",
             f"- `{README}`: this page",
+            *([f"- `{CHANGES}`: what changed since the first report"] if revised else []),
             f"- `{SPEC}`: the request, the fields and the personal data, for programs"
             if spec.sample
             else f"- `{SPEC}`: what is known, and what isn't, for programs",
@@ -397,18 +401,30 @@ def _steps(entries: Sequence[Entry]) -> list[str]:
         "## 4. Steps taken",
         "Setting names are Scout's own. Steps that were undone are left out.",
     ]
-    for entry in in_place(entries):
-        # The reason of a pull is about DET's receipts.
-        why = f" Why: {_text(entry.reason)}" if entry.reason and entry.kind != "pull" else ""
-        who = " (worked out by the AI)" if entry.changes and entry.by == "scout" else ""
-        lines.append(f"1. {_told(entry)}{who}.{why}")
+    lines += [f"1. {_step(entry)}" for entry in in_place(entries)]
     return lines
 
 
+def _step(entry: Entry) -> str:
+    return _escape(told_step(entry))
+
+
+def told_step(entry: Entry) -> str:
+    """A step and why, before anything in it is escaped."""
+    # The reason of a pull is about DET's receipts.
+    why = f" Why: {clean(entry.reason)}" if entry.reason and entry.kind != "pull" else ""
+    who = " (worked out by the AI)" if entry.changes and entry.by == "scout" else ""
+    return f"{_plain(entry)}{who}.{why}"
+
+
 def _told(entry: Entry) -> str:
+    return _escape(_plain(entry))
+
+
+def _plain(entry: Entry) -> str:
     """What happened, without the full stop."""
     what = _CUT_OFF.sub("Getting a sample was cut off.", entry.summary)
-    return _escape(without_known(_STOPPED.sub("Getting a sample stopped. ", what))).rstrip(".")
+    return without_known(_STOPPED.sub("Getting a sample stopped. ", what)).rstrip(".")
 
 
 def _fields(spec: SourceSpec) -> list[str]:

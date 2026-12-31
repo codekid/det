@@ -180,7 +180,7 @@ Every tool returns plain-language `message` and `next_step` plus structured data
 | `scout_pull(source, first_day?, last_day?, pages?)` | Sandbox + journal | Elicitation | onboard chain |
 | `scout_status(source?)` | — | — | saved settings, journal, `secret_status` |
 | `scout_sample(source, first_day?, last_day?, fields?, real_values?, records?)` | — | Before real values of a field are shown | raw answers, DET's masking |
-| `scout_report(source, open_questions?)` | Report folder + journal | Elicitation | `report/` |
+| `scout_report(source, open_questions?, incomplete?, team_asked?)` | Report folder + journal | Elicitation | `report/` |
 | `scout_mark(source, reason, personal?, not_personal?)` | Scout's own config + journal | Before a field stops being hidden | DET's personal-data tags |
 | `scout_undo(source, step)` | Config + journal | Only if it would take a personal-data mark away | journal |
 | `scout_reset(source)` | Deletes the source's samples and what was made from them + journal | Elicitation | new |
@@ -447,7 +447,7 @@ rendered from the journal, config, and receipts.
 `records`, `fields[]`, `transforms[]`, `masking[]`, `acceptance`. The JSON Schema is
 published in `docs/` for other stacks' tooling, as [source-spec.schema.json](source-spec.schema.json).
 
-`scout_report` writes all but `CHANGELOG.md` and the appendix, which come later. It needs a finished setup and a sample made with the current settings, and contacts no
+`scout_report` writes all but the appendix, which comes later. It needs a finished setup and a sample made with the current settings, and contacts no
 website. `report/render.py` writes the page, `report/write.py` asks and saves.
 
 - **The person is asked first**, and the yes is saved as an approval (`scout-report`) that names the
@@ -459,8 +459,9 @@ website. `report/render.py` writes the page, `report/write.py` asks and saves.
   can't find a name, or every phone number, so the person is asked to read the page first. In the
   request only keys and email addresses are hidden, because a long number can be an id it needs.
   `_leaks.py` checks every file at the end (below).
-- **The open questions are kept** for the next report, unless new ones are given. Scout then says
-  which are gone.
+- **The open questions are kept** for the next report, unless new ones are given. Scout's question
+  then says how many will be gone and names the first, and the reply names them all. If a whole report
+  keeps those of an incomplete one, the reply asks to go through them.
 - **Steps that were undone are left out**, and Scout adds what it knows is open to the questions.
 - **How to protect personal data is left to the data team**, as an open question.
 
@@ -534,6 +535,27 @@ be read, even with a sample:
   people. If there are none, only keys, addresses and phone numbers can be hidden.
   The question says that. It also says if the saved key couldn't be read, and so not looked for, and
   how many files of an earlier report are deleted.
+
+**What changed since the last report** (`report/revisions.py`). `CHANGELOG.md` gets a dated entry with
+the changed settings, marks, purpose and open questions, new samples, and what the data team asked for
+(`team_asked`):
+
+- **The first report has none**, and nothing is added if nothing changed. A request of the data team alone
+  is enough for an entry.
+- **A change that was undone before the next report is left out.** Undoing one that was in a report is
+  an entry of its own. Pulls that failed are only in the page.
+- **`report.json` keeps the entries, with what was hidden in them**, so that a value stays hidden after its
+  sample is deleted. They are checked again each time, so a value whose field is marked later also goes
+  from older entries.
+- **The question before it is written shows the request**, shortened if it is long, because it goes to the
+  data team.
+- **An open question is only quoted while it is open.** After that only the number is left, also in older
+  entries, because someone may have dropped it for a name in it that Scout can't know. A name in
+  `team_asked` or a reason stays.
+- **An entry is there once**, also if Scout was cut off while it wrote, or a call is repeated. Two apps can't
+  write the report of a source at the same time: the second is told to ask again.
+- **The person is asked to read it too** before they send the folder, because it can hold older texts that
+  the page no longer has.
 
 **Keeping personal values out** (`_leaks.py`). The purpose, the reasons and the open questions are
 free text, so they can name someone. Scout compares them with what the samples hold in fields marked as

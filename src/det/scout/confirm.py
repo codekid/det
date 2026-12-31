@@ -361,6 +361,10 @@ async def confirm_report(
     if draft.edited:
         replaces = replaces if gone else ""
         replaces += f"Changes someone made to {' and '.join(draft.edited)} will be lost. "
+    if draft.adds:
+        replaces += f"It says that the data team asked: {_quoted(draft.adds, 120)} "
+    if draft.dropped:
+        replaces += _drops(draft.dropped)
     keeps = ""
     if draft.kept:
         keeps = f" The request in it needs a personal value, in {kept_in(draft.kept)}."
@@ -386,6 +390,19 @@ async def confirm_report(
     if _form_needs_second_call(ctx):
         return _question(session, draft, question, _REPORT)
     return await _ask(ctx, question, _REPORT)
+
+
+def _quoted(text: str, longest: int) -> str:
+    """On one line and inside its quotes, so that it can't look like Scout's own words."""
+    text = " ".join(text.split()).replace('"', "'")
+    return f'"{text[:longest]}…"' if len(text) > longest else f'"{text}"'
+
+
+def _drops(questions: Sequence[str]) -> str:
+    first = _quoted(questions[0], 60)
+    if len(questions) == 1:
+        return f"It drops the open question {first} "
+    return f"It drops {len(questions)} earlier open questions, such as {first} "
 
 
 def kept_in(parts: Sequence[str]) -> str:
