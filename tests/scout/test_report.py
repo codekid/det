@@ -38,7 +38,17 @@ from det.scout import mark_tool
 from det.scout.journal import Entry, FileChange, Journal
 from det.scout.report import build, write
 from det.scout.report.build import fill_in
-from det.scout.report.render import README, SPEC, changed_since, clean, cleaned, in_place, render
+from det.scout.report.render import (
+    CHANGES,
+    README,
+    SPEC,
+    changed_since,
+    clean,
+    cleaned,
+    in_place,
+    render,
+)
+from det.scout.report.revisions import Revision, render_changes
 from det.scout.report.spec import SourceSpec, to_yaml
 from det.scout.report.transform import ACCEPTANCE, make_checks, make_sql, sql_file, works_on
 from det.scout.samples import Sample
@@ -66,6 +76,8 @@ PERSON = {
     "person": "[redacted:direct]",
     "<hidden>": "a name that looks like data",
 }
+SET_BY_AI = "Set records_at to products (worked out by the AI). Why: seen in the answer"
+SAMPLED = "Pulled a sample of 60 records from 2 pages. There may be more."
 CHANGED = (FileChange("configs/x.yaml", {}, {"a": 1}),)
 
 
@@ -129,6 +141,15 @@ def _paged() -> dict[str, Any]:
         ],
         "samples": [Sample("2026-12-28T09:00:00Z", rows=60, pages=2, setup="s", complete=True)],
         "questions": ["Does the stock change during the day?"],
+        "revisions": [
+            Revision("2026-12-20", steps=(SET_BY_AI, SAMPLED), turned="whole"),
+            Revision(
+                "2026-12-29",
+                asked="Do you need products that are sold out? *Yes*",
+                opened=("Does the stock change during the day?",),
+                closed=1,
+            ),
+        ],
     }
 
 
@@ -218,7 +239,12 @@ def _made(example: dict[str, Any]) -> tuple[SourceSpec, str]:
     saved = from_config(to_config(Settings(**example["settings"]))) | example.get("by_hand", {})
     spec = cleaned(fill_in(example["source"], example["purpose"], saved, example["found"]))
     text = render(
-        spec, example["entries"], example["samples"], example["questions"], date(2026, 12, 29)
+        spec,
+        example["entries"],
+        example["samples"],
+        example["questions"],
+        date(2026, 12, 29),
+        revised="revisions" in example,
     )
     return spec, text
 
@@ -229,6 +255,8 @@ def test_the_examples(make: Any) -> None:
     spec, text = _made(example)
     checks = make_checks(spec, example["samples"])
     files = {README: text, SPEC: to_yaml(spec), ACCEPTANCE: checks}
+    if "revisions" in example:
+        files[CHANGES] = render_changes(example["revisions"])
     if spec.transforms:
         assert works_on(example["source"], spec.fields, [example["records"]])
         sql = make_sql(example["source"], spec.fields, spec.masking)

@@ -36,7 +36,8 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   checks for a finished pipeline, and a few example records with every value replaced. Personal
   values of the sample are also taken out of what someone wrote for it. If a source can't be
   finished, the report says where Scout stopped and what is known; without a sample it is only the
-  page and `source-spec.yaml`. The MCP prompt `scout` guides an AI app through the conversation,
+  page and `source-spec.yaml`. A report that is written again says in its own `CHANGELOG.md` what
+  changed, and what the data team asked for. The MCP prompt `scout` guides an AI app through the conversation,
   one question at a time.
 
 - `det extract` / `det run` / `det onboard` `--record DIR` / `--replay DIR`: save

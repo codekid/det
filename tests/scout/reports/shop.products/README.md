@@ -80,6 +80,7 @@ No field was marked as personal. That is only a guess, so check them all.
 ## 9. Files
 
 - `README.md`: this page
+- `CHANGELOG.md`: what changed since the first report
 - `source-spec.yaml`: the request, the fields and the personal data, for programs
 - `samples/first.json`: what records look like
 - `samples/last.json`: what records look like

@@ -216,6 +216,7 @@ def _add_tools(server) -> None:
         source: str,
         open_questions: list[str] | None = None,
         incomplete: str | None = None,
+        team_asked: str | None = None,
     ) -> dict[str, Any] | InputRequiredResult:
         """Write the report for the data team, or bring it up to date. Contacts no website.
 
@@ -227,8 +228,13 @@ def _add_tools(server) -> None:
 
         incomplete: only if the source can't be finished, such as an API that Scout can't sign in
         to. Say why in plain words. The report then says where Scout stopped and what is known.
+
+        team_asked: what the data team asked for after the last report, if they did, in plain words
+        and without names. It goes into the report's list of changes. Scout fills in the rest.
         """
-        return await report(resolve_workspace(), ctx, source, open_questions, incomplete)
+        return await report(
+            resolve_workspace(), ctx, source, open_questions, incomplete, team_asked
+        )
 
     # Their annotations are looked up when they are added.
     names = {

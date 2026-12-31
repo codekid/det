@@ -62,7 +62,7 @@ class Contents:
     spec: SourceSpec
     examples: dict[str, list[Any]]  # the records in the files it names
     entries: list[Entry]
-    texts: list[str]  # those given
+    texts: list[str]  # those given, then the earlier ones
     kept: tuple[str, ...]  # the parts of the request that hold a personal value
     missing: tuple[str, ...]  # steps of the setup that aren't done
     own_code: bool
@@ -71,10 +71,16 @@ class Contents:
 
 
 async def contents(
-    workspace: Workspace, source: str, texts: Sequence[str] = (), *, partial: bool = False
+    workspace: Workspace,
+    source: str,
+    texts: Sequence[str] = (),
+    *,
+    earlier: Sequence[str] = (),
+    partial: bool = False,
 ) -> Contents:
-    """*texts*: what else the person or the AI wrote for the report. *partial*: go without a sample
-    or a key that can be read."""
+    """*texts*: what else the person or the AI wrote for the report. *earlier*: texts of a report
+    before it, which may also be about settings. *partial*: go without a sample or a key that can be
+    read."""
     session, settings, _, _ = await anyio.to_thread.run_sync(find_setup, workspace, source, {})
     await anyio.to_thread.run_sync(recover_interrupted, session)
     plain = await anyio.to_thread.run_sync(only_settings, session)
@@ -86,7 +92,7 @@ async def contents(
         reasons = [clean(e.reason or "") for e in entries]
         # Those that aren't free text are made from settings, where a long number can be an id.
         summaries = [(clean if e.kind == "purpose" else without_known)(e.summary) for e in entries]
-        return [*reasons, *summaries, *map(clean, texts)]
+        return [*reasons, *summaries, *map(clean, texts), *map(without_known, earlier)]
 
     kept = await anyio.to_thread.run_sync(saved_samples, session)
     found: dict[str, Any] = {}

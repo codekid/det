@@ -74,7 +74,7 @@ _PASSED_ON = (
     "https_proxy",
     "no_proxy",
 )
-_MAX_EVENT_BYTES = 1_000_000
+_MAX_EVENT_BYTES = 10_000_000  # the texts of a report with a long history come back in one
 # Less than an AI app waits for a tool. DET alone would keep trying a website that is down.
 _LOOK_SECONDS = 90
 _PLAN_SECONDS = 30

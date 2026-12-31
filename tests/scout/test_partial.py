@@ -20,7 +20,7 @@ from det.scout import look, run
 from det.scout.journal import Entry, Journal
 from det.scout.looks import progress
 from det.scout.report.partial import Partial
-from det.scout.report.render import README, SPEC
+from det.scout.report.render import CHANGES, README, SPEC
 from det.scout.report.transform import ACCEPTANCE
 
 LOOK_STOPPED, LOOK_WORKED = "Looking at the API stopped", "Looking at the API worked."
@@ -247,7 +247,7 @@ def test_it_replaces_a_whole_one_only_after_saying_so(pulled: Scout) -> None:
     pulled.set(query={"sort": "asc"})  # the sample is from other settings now
     found = pulled.ok("scout_report", incomplete=WHY)
     assert f"deletes {count - 2} of its files" in pulled.questions[-1]
-    assert set(_files(pulled)) == {README, SPEC} and ACCEPTANCE in found["message"]
+    assert set(_files(pulled)) == {README, SPEC, CHANGES} and ACCEPTANCE in found["message"]
 
 
 def test_the_status_after_a_failed_look(pulled: Scout, api: Any) -> None:

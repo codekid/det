@@ -113,6 +113,7 @@ doesn't send anything.
 
 The person can come back at any time, for example with a question from the data team. Pick the
 source up again with scout_status, change what is needed, and get a new sample if the change
-affects the data. Then write the report again; its open
-questions stay unless you give new ones. When they no longer need the samples, offer to delete them with scout_reset. Their
+affects the data. Then write the report again, and say in team_asked what the data team asked for, if
+they did. Scout lists what changed in the report's CHANGELOG. The open questions stay unless you
+give new ones, so go through them: leave out what is answered, and give all the others again. When they no longer need the samples, offer to delete them with scout_reset. Their
 settings stay.
