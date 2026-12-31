@@ -47,6 +47,7 @@ from det.scout.report.revisions import (
     revise,
     still_open,
     texts,
+    unique,
     with_texts,
 )
 from det.scout.report.spec import SourceSpec, to_yaml
@@ -237,11 +238,12 @@ async def _draft(
     spec = cleaned(SourceSpec(**scrubbed(spec.model_dump())))
     checked = iter(found.texts)
     why, wants = islice(checked, 2)
-    new = tuple(islice(checked, len(questions or ())))
-    earlier = tuple(islice(checked, len(last["questions"])))
+    # Two can be the same once something in them is hidden.
+    new = unique(islice(checked, len(questions or ())))
+    earlier = unique(islice(checked, len(last["questions"])))
     asked = tuple(q for q in new if q) if questions is not None else earlier
     why_before = next(checked)
-    reported = tuple(islice(checked, len(last["reported"])))
+    reported = unique(islice(checked, len(last["reported"])))
     old = with_texts(old, checked)
     since, was_partial = _reported(last, entries)
     today = date.today().isoformat()

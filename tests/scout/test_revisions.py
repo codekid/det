@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 pytest.importorskip("mcp")
-from test_look import KEY, NO, YES, Api, Scout, api, certificate, scout  # noqa: F401
+from test_look import KEY, NO, SOURCE, YES, Api, Scout, api, certificate, scout  # noqa: F401
 from test_marks import UNMARK
 from test_report import WRITE, _files, _step
 from test_sample import DELETE, PULL, _session, pulled, pulled_once  # noqa: F401
@@ -293,3 +293,29 @@ def test_the_question_shows_what_the_team_asked(pulled: Scout, mode: str) -> Non
     pulled.ok("scout_mark", reason="They said so", personal=["info"])
     pulled.ok("scout_report")  # it is in there already
     assert "data team asked" not in pulled.questions[-1]
+
+
+def test_questions_that_become_the_same(pulled: Scout) -> None:
+    pulled.answer = WRITE
+    pulled.ok("scout_report")
+    two = ["Ask ann@example.com?", "Ask bob@example.com?"]
+    pulled.ok("scout_report", open_questions=[*two, "Is it vermilion?", "Is it open?"])
+    assert _changes(pulled).count("Ask [hidden]?") == 1
+    pulled.ok("scout_mark", reason="They said so", personal=["price", "state"])
+    pulled.ok("scout_report")
+    assert _changes(pulled).count("Is it [hidden]?") == 1  # also in the older entry
+    pulled.ok("scout_report", open_questions=["Why?"])
+    assert "drops 2 earlier open questions" in pulled.questions[-1]
+    assert "- 2 earlier questions are no longer open" in _changes(pulled)
+
+
+def test_the_longest_question_has_three_lines(pulled: Scout) -> None:
+    pulled.answer = WRITE
+    long = ["\n".join([str(n), *["x" * 9] * 40]) for n in range(20)]
+    pulled.ok("scout_report", open_questions=long)
+    (pulled.root / "scout" / SOURCE / README).write_text("a note")
+    pulled.ok("scout_report", team_asked="\n".join(["y" * 9] * 50), open_questions=[])
+    asked = pulled.questions[-1]
+    assert "will be lost" in asked and "drops 20" in asked and "team asked" in asked
+    assert asked.count("\n") == 2 and len(asked.splitlines()) == 3
+    assert max(asked.count(letter) for letter in "xy") <= 120

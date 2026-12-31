@@ -34,6 +34,7 @@ __all__ = [
     "revise",
     "still_open",
     "texts",
+    "unique",
     "with_texts",
 ]
 
@@ -62,6 +63,10 @@ def texts(revisions: Iterable[Revision]) -> list[str]:
     return [t for one in revisions for t in (one.asked, *one.steps, *one.opened)]
 
 
+def unique(questions: Iterable[str]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(questions))
+
+
 def with_texts(revisions: Iterable[Revision], checked: Iterable[str]) -> tuple[Revision, ...]:
     """The same with what became of their ``texts``."""
     left = iter(checked)
@@ -70,7 +75,7 @@ def with_texts(revisions: Iterable[Revision], checked: Iterable[str]) -> tuple[R
             one,
             asked=next(left),
             steps=tuple(next(left) for _ in one.steps),
-            opened=tuple(next(left) for _ in one.opened),
+            opened=unique([next(left) for _ in one.opened]),
         )
         for one in revisions
     )
