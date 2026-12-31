@@ -289,6 +289,29 @@ def test_a_yes_to_the_old_key_isnt_one_to_the_new(
     assert allowed == others
 
 
+def test_a_save_that_outlasts_the_page_is_not_called_expired(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saving, go_on = threading.Event(), threading.Event()
+
+    def slow(_: str) -> None:
+        saving.set()
+        go_on.wait(10)
+
+    with _page(slow, seconds=0.5) as page:
+        monkeypatch.setattr(secrets_page, "_pages", {(Path("x"), "K"): page})
+        _serving(page)
+        click = threading.Thread(target=_press, args=(page.url, "save", TYPED))
+        click.start()
+        assert saving.wait(5)
+        time.sleep(0.6)
+        assert "being saved" in (secrets_page.about(Path("x"), "K") or "")
+        go_on.set()
+        click.join(5)
+        assert "saved the key" in (secrets_page.about(Path("x"), "K") or "")
+        page.shutdown()
+
+
 def test_a_slow_save_doesnt_stop_scout(
     ready: Scout, pages: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

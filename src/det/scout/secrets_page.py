@@ -43,6 +43,7 @@ _BACK = "<p>Close this tab and go back to your AI app.</p>"
 _ABOUT = {
     "open": "The page for the key is open in the browser, and nothing was saved there yet.",
     "failed": "Scout couldn't save the key. The page is still open, so the person can try again.",
+    "saving": "The key is being saved right now. Call scout_status again in a moment.",
     "saved": "The person saved the key on the page.",
     "cancelled": "The person cancelled on the page, so nothing was changed.",
     "expired": "The page for the key was closed before anyone saved one.",
@@ -80,6 +81,7 @@ class KeyPage(OneTimePage):
         self.save = save
         self.state: State = "open"
         self.maybe_gone = False  # the key from before, after a save that failed
+        self.saving = False
         self.seen = False
 
     def filled_in(self, problem: str = "") -> str:
@@ -137,6 +139,7 @@ class _Handler(PageHandler):
             else:
                 hide_value(key)  # before anything can fail with it
                 changes = False
+                page.saving = True
                 try:
                     if page.replaces_after_all():
                         problem = "Another key was saved under this name meanwhile. Nothing was "
@@ -154,7 +157,10 @@ class _Handler(PageHandler):
                     if page.maybe_gone:
                         problem += " The key that was saved before may be gone."
                     return self._reply(HTTPStatus.INTERNAL_SERVER_ERROR, page.filled_in(problem))
-                page.state = "saved"
+                else:
+                    page.state = "saved"
+                finally:
+                    page.saving = False
         try:
             if page.state == "saved":
                 done = "The key is saved"
@@ -237,6 +243,8 @@ def about(root: Path, name: str) -> str | None:
         page = _pages.get((root, name))
     if page is None:
         return None
+    if page.saving:  # its time may be up meanwhile, and the key is saved all the same
+        return _ABOUT["saving"]
     if page.state in ("open", "failed") and not page.takes_a_key:
         return _MAYBE_GONE if page.maybe_gone else _ABOUT["expired"]
     if page.maybe_gone and page.state in ("cancelled", "expired"):

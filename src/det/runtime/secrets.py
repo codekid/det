@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -65,6 +66,8 @@ _NON_ALNUM_RE = re.compile(r"[^A-Za-z0-9]+")
 _CACHE: dict[str, tuple[float, dict[str, str], str]] = {}
 _FILE_CACHE: dict[str, tuple[float, dict[str, str]]] = {}
 _WARNED_EXTRAS: set[str] = set()
+# Two names saved at once would each write the file without the other's.
+_FILE_LOCK = threading.Lock()
 
 
 class SecretError(DetConfigError):
@@ -464,18 +467,19 @@ def write_secrets_file(
             f"refusing to write {path}: it is inside a git repo and not gitignored. "
             "Add it to .gitignore or move it outside the repo."
         )
-    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-    kept = [line for line in lines if not line.strip().startswith(f"{name}=")]
-    # The reader strips exactly one outer quote pair, so single-quoting round-trips any value.
-    body = "\n".join([*kept, f"{name}='{text}'"]) + "\n"
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(body)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    with _FILE_LOCK:
+        lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+        kept = [line for line in lines if not line.strip().startswith(f"{name}=")]
+        # The reader strips exactly one outer quote pair, so single-quoting round-trips any value.
+        body = "\n".join([*kept, f"{name}='{text}'"]) + "\n"
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(body)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
     _FILE_CACHE.clear()
     invalidate_secret(name)
     return path

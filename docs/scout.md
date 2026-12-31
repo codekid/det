@@ -381,8 +381,11 @@ Recorded in spike #140 (PR #177), and tried again with MCP 2 and Scout's own con
     see it. That limits a key to 1,500 characters.
   - Names in the Keychain are shared with other DET projects, so the page says when a key would be replaced. It
     looks again when the button is pressed.
-  - If a website sends the key back, not even its shape is shown.
-  - A new key is a new question: Scout asks again before it first sends it to the website.
+  - If a website sends the saved key back, not even its shape is shown. Two exceptions: a sample from before
+    the key was replaced can show the old one's shape, until `scout_reset` deletes it, and so can a source with
+    code of its own, because its process never gets the key to compare with.
+  - A new key is a new question: Scout asks again before it first sends it to the website. A yes to a question
+    from before the key was saved doesn't count.
   - A key in the app's own environment wins over a saved one, so no page is opened then.
 - **What this doesn't stop.** An AI that controls the browser or the screen could see the page, and one that can
   read files could read a secrets file. When the Mac asks whether `security` may use a key, **Always Allow lets

@@ -6,6 +6,8 @@ import json
 import os
 import shlex
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -441,6 +443,25 @@ def test_store_keychain_deletes_then_adds_with_no_trusted_app(monkeypatch):
     assert "-U" not in calls[1]
     assert calls[1][calls[1].index("-T") + 1] == ""
     assert calls[1][-1] == "-w"
+
+
+def test_names_saved_at_once_are_all_kept(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("DET_SECRETS_FILE", str(tmp_path / "det.env"))
+    real = secrets_mod.tempfile.mkstemp
+
+    def slow(**given):
+        time.sleep(0.02)  # between reading the file and replacing it
+        return real(**given)
+
+    monkeypatch.setattr(secrets_mod.tempfile, "mkstemp", slow)
+    names = [f"DET_EXAMPLE_{n}" for n in range(8)]
+    threads = [threading.Thread(target=write_secrets_file, args=(n, "tok")) for n in names]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    lines = (tmp_path / "det.env").read_text().splitlines()
+    assert sorted(lines) == [f"{name}='tok'" for name in names]
 
 
 def test_store_keychain_gives_a_value_on_stdin_only(monkeypatch):

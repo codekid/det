@@ -127,6 +127,7 @@ _allowed: set[tuple[Path, str | None, str]] = set()
 # the same name can hold something else. In memory for the same reason.
 _may_see: set[tuple[Path, str, str | None, str]] = set()
 _forgotten: Counter[tuple[Path, str]] = Counter()  # how often, by project and source
+_new_keys: Counter[tuple[Path, str]] = Counter()  # how often one was saved, by project and name
 
 
 async def confirm_and_pull(
@@ -170,7 +171,10 @@ async def confirm_and_pull(
         question = describe(session, plan, await _where_it_leads(plan.host) if plan.host else "")
         if _form_needs_second_call(ctx):
             return _question(session, plan, question, _PULL)
+        before = _keys_so_far(session, plan)
         agreed = await _ask(ctx, question, _PULL)
+        if agreed and _keys_so_far(session, plan) != before:
+            raise _another_key()
     if not agreed:
         return None
 
@@ -220,8 +224,11 @@ async def may_contact(session: Session, ctx: Context, plan: PullPlan) -> bool | 
     question = describe_contact(session, plan, await _where_it_leads(plan.host))
     if _form_needs_second_call(ctx):
         return _question(session, plan, question, ask)
+    before = _keys_so_far(session, plan)
     if not await _ask(ctx, question, ask):
         return False
+    if _keys_so_far(session, plan) != before:
+        raise _another_key()
     _allow(session, plan)
     return True
 
@@ -428,9 +435,29 @@ def _allow(session: Session, plan: PullPlan) -> None:
 
 
 def forget_key(session: Session, name: str) -> None:
-    """After a new key was saved: a yes was to sending the one before."""
+    """After a new key was saved: a yes was to sending the one before, also one still to come."""
     root = session.workspace.root
+    _new_keys[root, name] += 1
+    for ticket, (ask, shown_for, plan, _) in list(_shown.items()):
+        about_key = ask in (_SEND_KEY, _PULL) and name in _key_names(plan)
+        if about_key and shown_for.workspace.root == root:
+            _shown.pop(ticket, None)
     _allowed.difference_update([one for one in list(_allowed) if one[:2] == (root, name)])
+
+
+def _key_names(plan: PullPlan) -> list[str]:
+    return [name for name in (plan.credential, *plan.secrets) if name]
+
+
+def _keys_so_far(session: Session, plan: PullPlan) -> list[int]:
+    return [_new_keys[session.workspace.root, name] for name in _key_names(plan)]
+
+
+def _another_key() -> ScoutRunError:
+    return ScoutRunError(
+        "Another key was saved while waiting for an answer, so nothing was sent. Ask again.",
+        code="scout_plan_changed",
+    )
 
 
 def describe_contact(session: Session, plan: PullPlan, warning: str = "") -> str:
@@ -498,7 +525,7 @@ def describe(session: Session, plan: PullPlan, warning: str = "") -> str:
     else:
         what = session.source_id
         code = "It has its own code, which can contact any website and get more than a sample. "
-    keys = [name for name in (plan.credential, *plan.secrets) if name]
+    keys = _key_names(plan)
     days = f"For {_dates(plan.interval_start, plan.interval_end)}. " if plan.dated else ""
     return "\n".join(
         (
