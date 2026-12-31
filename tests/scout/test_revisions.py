@@ -319,3 +319,52 @@ def test_the_longest_question_has_three_lines(pulled: Scout) -> None:
     assert "will be lost" in asked and "drops 20" in asked and "team asked" in asked
     assert asked.count("\n") == 2 and len(asked.splitlines()) == 3
     assert max(asked.count(letter) for letter in "xy") <= 120
+
+
+def test_two_apps_at_once(pulled: Scout, monkeypatch: pytest.MonkeyPatch) -> None:
+    pulled.answer = WRITE
+    pulled.ok("scout_report", open_questions=["Ask Emily?", "Why?"])
+    check, others = write._refuse_leaks, [ASKED]
+
+    async def meanwhile(session: Any, draft: Any) -> None:
+        await check(session, draft)
+        while others:  # after the last look, and before this one is written
+            other = await write._draft(session, ["Why?"], None, others.pop())
+            assert other
+            write._write(session, other)
+
+    monkeypatch.setattr(write, "_refuse_leaks", meanwhile)
+    assert "changed meanwhile" in pulled.error("scout_report", team_asked="Is it daily?")
+    assert ASKED in _changes(pulled) and "daily" not in _changes(pulled)
+    pulled.ok("scout_report", team_asked="Is it daily?")
+    assert ASKED in _changes(pulled) and "daily" in _changes(pulled)
+    assert "Emily" not in "".join(_files(pulled).values())
+
+
+def test_cut_off_after_the_report_is_in_the_history(
+    pulled: Scout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pulled.answer = WRITE
+    pulled.ok("scout_report")
+    replace, calls = write._replace, []
+
+    def cut_off(texts: Any) -> None:
+        calls.append(texts)
+        if len(calls) == 3:  # begun, the files, and what Scout notes at the end
+            raise OSError("stopped")
+        replace(texts)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(write, "_replace", cut_off)
+        pulled.error("scout_report", team_asked=ASKED)
+    assert "up to date already" in pulled.ok("scout_report")["message"]
+    pulled.ok("scout_report", team_asked="Is it daily?")
+    changes = _changes(pulled)
+    assert changes.count(ASKED) == changes.count("daily") == 1 and changes.count("## ") == 2
+
+
+def test_the_person_is_asked_to_read_the_changes_too(pulled: Scout) -> None:
+    pulled.answer = WRITE
+    assert CHANGES not in pulled.ok("scout_report")["next_step"]
+    found = pulled.ok("scout_report", team_asked="Can Emily help?")["next_step"]
+    assert CHANGES in found and "read both, and look for names in them, before" in found

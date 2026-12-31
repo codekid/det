@@ -552,7 +552,10 @@ the changed settings, marks, purpose and open questions, new samples, and what t
 - **An open question is only quoted while it is open.** After that only the number is left, also in older
   entries, because someone may have dropped it for a name in it that Scout can't know. A name in
   `team_asked` or a reason stays.
-- **An entry is there once**, also if Scout was cut off while it wrote, or a call is repeated.
+- **An entry is there once**, also if Scout was cut off while it wrote, or a call is repeated. Two apps can't
+  write the report of a source at the same time: the second is told to ask again.
+- **The person is asked to read it too** before they send the folder, because it can hold older texts that
+  the page no longer has.
 
 **Keeping personal values out** (`_leaks.py`). The purpose, the reasons and the open questions are
 free text, so they can name someone. Scout compares them with what the samples hold in fields marked as

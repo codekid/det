@@ -106,8 +106,9 @@ what is known. If the person wants that, use scout_report with incomplete, and g
 plain words.
 
 Afterwards say where the folder is and what is still open. Ask them to read the page called README
-before they send that folder on, and to send only that folder: the rest holds real data. Scout
-doesn't send anything.
+before they send that folder on, and to send only that folder: the rest holds real data. If there is
+a CHANGELOG, ask them to read that too: it can hold names in older texts that Scout can't recognise.
+Scout doesn't send anything.
 
 ### 8. Revise
 
