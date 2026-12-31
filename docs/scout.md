@@ -546,7 +546,11 @@ the changed settings, marks, purpose and open questions, new samples, and what t
   an entry of its own. Pulls that failed are only in the page.
 - **`report.json` keeps the entries, with what was hidden in them**, so that a value stays hidden after its
   sample is deleted. They are checked again each time, so a value whose field is marked later also goes
-  from older entries.
+  from older entries. The same goes for the purpose, the steps and the open questions: once
+  something in a text was hidden in a report, it stays hidden in later ones, also if the same text is given
+  again or the field's mark is taken away. Scout recognises the text by a digest. Another text with the same
+  name isn't recognised once the sample is gone, nor is one written after the last report whose sample is
+  deleted before the next.
 - **The question before it is written shows the request**, shortened if it is long, because it goes to the
   data team.
 - **An open question is only quoted while it is open.** After that only the number is left, also in older

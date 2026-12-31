@@ -177,6 +177,7 @@ async def report(
             "give it as an open question.",
         }
     if await anyio.to_thread.run_sync(_up_to_date, session, draft):
+        await anyio.to_thread.run_sync(_note_hidden, session, draft)
         already = "The report is up to date already"
         if team_asked is not None:
             already += ", and says what the data team asked for"
@@ -227,6 +228,7 @@ async def _draft(
         given,
         earlier=before,
         partial=incomplete is not None,
+        hidden=last["hidden"],
     )
     spec, entries = found.spec, found.entries
     if spec.sample is None and incomplete is None:
@@ -309,6 +311,7 @@ async def _draft(
             "why": why,
             "partial": partial is not None,
             "upto": entries[-1].seq if entries else 0,
+            "hidden": found.hidden,
         },
         before={
             "questions": reported,
@@ -414,6 +417,8 @@ def _last(session: Session) -> dict[str, Any]:
     digest = _digest(text)
     try:
         noted = json.loads(text)
+        # Also from one that was cut off: its files may have been written.
+        hidden = dict((noted.get("finished") or noted).get("hidden", {}))
         # Cut off after the last thing that counts: the journal says that it was written.
         if finished := noted.get("finished"):
             entries = Journal(session).entries()
@@ -430,11 +435,12 @@ def _last(session: Session) -> dict[str, Any]:
             "reported": tuple(clean(str(q)) for q in before["questions"]),
             "revisions": from_saved(before.get("revisions", ())),
             "why": before.get("why"),
+            "hidden": hidden,
         }
         return found | {name: before[name] for name in ("upto", "partial") if name in before}
     except (ValueError, KeyError, TypeError, AttributeError):
         nothing = {"questions": (), "asked": "", "reported": (), "revisions": (), "why": None}
-        return {"digest": digest, "files": {}, "content": ""} | nothing
+        return {"digest": digest, "files": {}, "content": "", "hidden": {}} | nothing
 
 
 def _there(session: Session) -> tuple[tuple[str, str], ...]:
@@ -447,6 +453,17 @@ def _there(session: Session) -> tuple[tuple[str, str], ...]:
 def _up_to_date(session: Session, draft: Draft) -> bool:
     there = {name for name, _ in draft.there} == {name for name, _ in draft.files}
     return there and not draft.edited and _last(session)["content"] == draft.content
+
+
+def _note_hidden(session: Session, draft: Draft) -> None:
+    """The report can be the same although something new was hidden for it, such as in a question
+    that was given again in full."""
+    with _writing(session):
+        last = _last(session)
+        if last["digest"] == draft.follows and last["hidden"] != draft.noted["hidden"]:
+            noted = json.loads(_list(session).read_bytes())
+            noted = noted.get("finished") or noted
+            _replace({_list(session): json.dumps(noted | {"hidden": draft.noted["hidden"]})})
 
 
 @contextmanager

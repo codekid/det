@@ -209,6 +209,117 @@ def test_a_hidden_value_stays_hidden_without_its_sample(scout: Scout, api: Api) 
     assert "Why: [hidden] said so" in _changes(scout)
 
 
+@pytest.mark.parametrize("then", ["deleted", "replaced"])
+def test_a_hidden_step_stays_hidden_without_its_sample(scout: Scout, api: Api, then: str) -> None:
+    def pull(name: str) -> None:
+        api.body, scout.answer = [{"id": n, "name": name} for n in range(3)], PULL
+        scout.ok("scout_pull")
+
+    pull("Wilhelmina Oxenford")
+    scout.ok("scout_mark", reason="Wilhelmina said so", personal=["name"])
+    scout.ok("scout_start", purpose="Find out why Oxenford left")
+    scout.answer = WRITE
+    scout.ok("scout_report")
+    scout.answer = DELETE
+    scout.ok("scout_reset")
+    if then == "replaced":
+        pull("Bartholomew Quist")
+    # Twice, because each report only knows what the one before it noted.
+    for number in range(2):
+        scout.answer = WRITE
+        scout.ok("scout_mark", reason=f"Another {number}", personal=[f"other_{number}"])
+        why = {"incomplete": "The key stopped working"} if then == "deleted" else {}
+        scout.ok("scout_report", **why)
+        everything = "".join(_files(scout).values())
+        assert "Wilhelmina" not in everything and "Oxenford" not in everything
+        page = _files(scout)[README].replace("\\", "")
+        assert "Why: [hidden] said so" in page and "Find out why [hidden] left" in page
+        noted = (_session().dir / "report.json").read_text()
+        assert "Wilhelmina" not in noted and "Oxenford" not in noted
+
+
+def test_a_hidden_step_stays_hidden_after_a_report_that_was_cut_off(
+    scout: Scout, api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api.body = [{"id": n, "name": "Wilhelmina Oxenford"} for n in range(3)]
+    scout.answer = PULL
+    scout.ok("scout_pull")
+    scout.ok("scout_mark", reason="Wilhelmina said so", personal=["name"])
+    scout.answer = WRITE
+    with monkeypatch.context() as patch:
+        # The files are written, but the journal doesn't say so yet.
+        patch.setattr(write, "consume_approval", lambda *_, **__: 1 / 0)
+        scout.error("scout_report")
+    assert "Why: [hidden] said so" in _files(scout)[README].replace("\\", "")
+    scout.answer = DELETE
+    scout.ok("scout_reset")
+    scout.answer = WRITE
+    scout.ok("scout_report", incomplete="The key stopped working")
+    assert "Wilhelmina" not in "".join(_files(scout).values())
+
+
+@pytest.fixture
+def forgotten(scout: Scout, api: Api) -> Scout:
+    """Its report hid a name in each kind of text, and then its sample was deleted."""
+    api.body = [{"id": n, "name": "Wilhelmina Oxenford"} for n in range(3)]
+    scout.set(query={"q": "Oxenford"})
+    scout.set(query={"q": "zzz"})
+    scout.answer = PULL
+    scout.ok("scout_pull")
+    scout.ok("scout_mark", reason="Wilhelmina said so", personal=["name"])
+    scout.ok("scout_start", purpose="Find out why Oxenford left")
+    scout.answer = WRITE
+    scout.ok("scout_report", open_questions=["Ask Wilhelmina?"])
+    assert _files(scout)[README].count("hidden") >= 4
+    scout.answer = DELETE
+    scout.ok("scout_reset")
+    return scout
+
+
+def _nobody(scout: Scout, **given: Any) -> None:
+    scout.answer = WRITE
+    scout.ok("scout_report", incomplete="The key stopped working", **given)
+    everything = "".join(_files(scout).values())
+    assert "Wilhelmina" not in everything and "Oxenford" not in everything
+
+
+def test_the_same_text_again_stays_hidden(forgotten: Scout) -> None:
+    forgotten.ok("scout_start", purpose="Something else")
+    forgotten.ok("scout_start", purpose="Find out why Oxenford left")
+    forgotten.ok("scout_mark", reason="Wilhelmina said so", personal=["other"])
+    _nobody(forgotten, open_questions=["Ask  Wilhelmina?", "Why?"])
+    assert "Ask [hidden]?" in _files(forgotten)[README].replace("\\", "")
+    assert "Oxenford" not in forgotten.questions[-1]
+
+
+def test_undoing_a_hidden_step(forgotten: Scout) -> None:
+    while "Oxenford" not in (step := forgotten.ok("scout_status")["can_undo"])["what"]:
+        forgotten.answer = UNMARK
+        forgotten.ok("scout_undo", step=step["step"])
+    forgotten.ok("scout_undo", step=step["step"])
+    _nobody(forgotten)
+    assert "Undid: Set query to q=[hidden]" in _changes(forgotten)
+
+
+def test_a_report_from_before_hidden_texts_were_noted(scout: Scout, api: Api) -> None:
+    api.body = [{"id": n, "name": "Wilhelmina Oxenford"} for n in range(3)]
+    scout.answer = PULL
+    scout.ok("scout_pull")
+    scout.ok("scout_mark", reason="Wilhelmina said so", personal=["name"])
+    scout.answer = WRITE
+    scout.ok("scout_report")
+    path = _session().dir / "report.json"
+    noted = json.loads(path.read_text())
+    del noted["hidden"]
+    path.write_text(json.dumps(noted))
+    asked = len(scout.questions)
+    assert "up to date" in scout.ok("scout_report")["message"]
+    assert len(scout.questions) == asked
+    scout.answer = DELETE
+    scout.ok("scout_reset")
+    _nobody(scout)
+
+
 def test_the_same_request_again(pulled: Scout) -> None:
     pulled.answer = WRITE
     pulled.ok("scout_report")
