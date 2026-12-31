@@ -68,7 +68,7 @@ async def inspect(
     if not isinstance(asked, tuple):
         return asked
     plan, saved, found = asked
-    noted = partial(note, Session(workspace, source), "inspect", trying=_trying(given, saved))
+    noted = partial(note, Session(workspace, source), "inspect", trying=_trying(changes, saved))
     if problem := website_problem(plan.host, plan.credential, status=found["status"]):
         await anyio.to_thread.run_sync(noted, problem["message"])
         return problem | _only(found, "around")
@@ -164,13 +164,17 @@ async def preview(
     }
 
 
-def _trying(given: Mapping[str, Any], saved: Mapping[str, Any]) -> str:
-    """What was other than the saved settings, without saying what it was."""
-    other = [
-        what
-        for name, what in (("path", "another path"), ("query", "other query parameters"))
-        if name in given and given[name] != saved.get(name)
-    ]
+def _trying(changes: Mapping[str, Any], saved: Mapping[str, Any]) -> str:
+    """What was other than the saved settings, without saying what it was.
+
+    *changes* are under DET's names. The saved query is sent too, so a part of it is no change.
+    """
+    query = saved.get("query") or {}
+    other = []
+    if changes.get("path", saved.get("path")) != saved.get("path"):
+        other.append("another path")
+    if {**query, **(changes.get("params") or {})} != query:
+        other.append("other query parameters")
     return f" with {' and '.join(other)}" if other else ""
 
 
@@ -226,8 +230,7 @@ async def _ask_api(
         elif exc.code == "http_other_host":
             problem = f"{plan.host} leads to another website, and Scout doesn't follow it."
         if problem:
-            tried = {"path": changes.get("path"), "query": changes.get("params")}
-            trying = _trying({k: v for k, v in tried.items() if v is not None}, saved)
+            trying = _trying(changes, saved)
             await anyio.to_thread.run_sync(note, session, task, problem, trying)
         if found is None:
             raise

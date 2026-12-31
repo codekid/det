@@ -302,10 +302,13 @@ def _report(session: Session) -> dict[str, Any]:
             "Something changed since the last report. Offer to bring it up to date with "
             "scout_report, after a new scout_pull if the change affects the data."
         )
-    elif reports and not outdated and INCOMPLETE in reports[-1].summary:
+    elif reports and INCOMPLETE in reports[-1].summary:
+        next_step += f" An incomplete report is in the folder {session.report_dir}"
         next_step += (
-            f" An incomplete report is in the folder {session.report_dir}. Once there is a sample, "
-            "scout_report writes a whole one."
+            ", and is out of date. If the source still can't be finished, offer to bring it up to "
+            "date with scout_report and incomplete."
+            if outdated
+            else ". Once nothing is missing any more, scout_report writes a whole one."
         )
     elif reports and not outdated and done == len(steps):
         next_step = (

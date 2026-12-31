@@ -364,10 +364,8 @@ async def confirm_report(
     keeps = ""
     if draft.kept:
         keeps = f" The request in it needs a personal value, in {kept_in(draft.kept)}."
-    about = (
-        f"It says how to get the data and names {draft.fields} fields. It holds {draft.holds}, "
-        f"and no keys.{keeps}"
-    )
+    holds = draft.holds if draft.key_unread else f"{draft.holds}, and no keys"
+    about = f"It says how to get the data and names {draft.fields} fields. It holds {holds}.{keeps}"
     if not draft.sampled:
         about = f"It says where Scout stopped and what is known so far.{keeps}"
         if not draft.compared:

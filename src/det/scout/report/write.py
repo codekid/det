@@ -177,8 +177,11 @@ async def _draft(
     if spec.sample is None and incomplete is None:
         return None
     partial = None
-    if incomplete is not None and (found.missing or spec.sample is None):
-        partial = Partial(found.texts[0], found.missing, progress(entries), found.own_code)
+    missing = found.missing
+    if found.key_unread:  # a whole report can't be written then
+        missing += ("Check this report for the saved key",)
+    if incomplete is not None and (missing or spec.sample is None):
+        partial = Partial(found.texts[0], missing, progress(entries), found.own_code)
     samples: list[Sample] = []
     if spec.sample:
         saved = await anyio.to_thread.run_sync(saved_samples, session)

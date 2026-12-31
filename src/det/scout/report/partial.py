@@ -11,7 +11,7 @@ from det.scout.looks import Progress
 @dataclass(frozen=True)
 class Partial:
     reason: str  # why it can't be finished, in the words of the person or the AI
-    missing: tuple[str, ...]  # steps of the setup
+    missing: tuple[str, ...]  # steps that aren't done, other than getting a sample
     so_far: Progress  # from Scout's own records
     own_code: bool
 

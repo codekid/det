@@ -256,3 +256,100 @@ def test_the_status_after_a_failed_look(pulled: Scout, api: Any) -> None:
     pulled.answer = YES
     pulled.ok("scout_inspect", path="/other")
     assert pulled.ok("scout_status")["next_step"] == before
+
+
+def test_the_same_failure_after_another_look_worked(scout: Scout, api: Api) -> None:
+    scout.answer = YES
+    api.status = 401
+    scout.ok("scout_inspect")
+    api.status = 200
+    scout.ok("scout_preview")  # settles it
+    api.status = 401
+    scout.ok("scout_inspect")
+    assert [one.startswith(LOOK_STOPPED) for one in _looks()] == [True, False, True]
+    scout.answer = WRITE
+    scout.ok("scout_report", incomplete=WHY)
+    assert "(HTTP 401)" in _page(scout) and "noted no failure" not in _page(scout)
+
+
+def test_a_look_that_works_again_after_a_preview_failed(scout: Scout, api: Api) -> None:
+    scout.answer = YES
+    scout.ok("scout_inspect")
+    good, api.body = api.body, []
+    scout.ok("scout_preview")
+    api.body = good
+    scout.ok("scout_inspect")
+    assert _looks()[0] == _looks()[2] == LOOK_WORKED
+    assert progress(Journal(_session()).entries()).worked_since
+
+
+def test_a_look_that_repeats_saved_settings(scout: Scout, api: Api) -> None:
+    scout.set(query={"sort": "asc", "all": True})
+    scout.answer = YES
+    api.status = 500
+    same = {"path": " /v1/widgets", "query": {"all": True}}  # sent with the saved sort
+    scout.ok("scout_inspect", **same)
+    assert _looks()[-1].startswith(f"{LOOK_STOPPED}. ")
+    api.status = 200
+    scout.ok("scout_inspect", **same)
+    assert api.asked[-1][1] == {"sort": "asc", "all": "true"}
+    assert _looks()[-1] == LOOK_WORKED
+    api.status = 500
+    scout.ok("scout_inspect", query={"sort": "desc"})
+    assert _looks()[-1].startswith(f"{LOOK_STOPPED} with other query parameters. ")
+
+
+@pytest.mark.parametrize("unread", [False, True])
+def test_a_key_saved_under_a_name_of_its_own(
+    scout: Scout, monkeypatch: pytest.MonkeyPatch, unread: bool
+) -> None:
+    own, name = "vk52-hidden-own-value-91", "WAREHOUSE_LOGIN_KEY"
+    monkeypatch.setenv(name, own)
+    scout.set(key_name=name)
+    if unread:
+        read = run._credential
+
+        def denied(session: Any, names: Any, env: Any) -> dict[str, str]:
+            if name in names:
+                raise SecretError("denied")
+            return read(session, names, env)
+
+        monkeypatch.setattr(run, "_credential", denied)
+    scout.answer = WRITE
+    # No look or pull before, which would have made the key known.
+    reason = WHY if unread else f"It refused {own}"
+    scout.ok("scout_report", incomplete=reason)
+    assert ("couldn't read the saved key" in scout.questions[-1]) == unread
+    assert own not in "".join(_files(scout).values())
+
+
+def test_a_sample_but_a_key_that_cant_be_read(
+    pulled: Scout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def denied(*_: Any) -> dict[str, str]:
+        raise SecretError("denied")
+
+    monkeypatch.setattr(run, "_credential", denied)
+    pulled.answer = WRITE
+    assert "SecretError" in pulled.error("scout_report")
+    found = pulled.ok("scout_report", incomplete="The key can't be read")
+    assert "Wrote the incomplete report" in found["message"]
+    asked = pulled.questions[-1]
+    assert "couldn't read the saved key" in asked and "no keys" not in asked
+    page = _page(pulled)
+    assert "**Not done:** Check this report for the saved key" in page
+    assert "Missing from this report" not in page and ACCEPTANCE in _files(pulled)
+
+
+def test_the_status_after_a_look_changed_an_incomplete_report(scout: Scout, api: Api) -> None:
+    scout.answer, api.status = YES, 401
+    scout.ok("scout_inspect")
+    scout.answer = WRITE
+    scout.ok("scout_report", incomplete=WHY)
+    assert "out of date" not in scout.ok("scout_status")["next_step"]
+    scout.answer, api.status = YES, 200
+    scout.ok("scout_preview")
+    assert "and is out of date" in scout.ok("scout_status")["next_step"]
+    scout.answer = WRITE
+    scout.ok("scout_report", incomplete=WHY)
+    assert "out of date" not in scout.ok("scout_status")["next_step"]

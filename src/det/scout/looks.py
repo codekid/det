@@ -34,11 +34,11 @@ def note(session: Session, task: Task, problem: str | None, trying: str = "") ->
         return
     what = f"{_WHAT[task]} stopped{trying}. {problem}" if problem else f"{_WHAT[task]} worked."
     journal = Journal(session)
-    # The same again, with the same settings, is nothing new.
+    # The same again, with the same settings and no other look between, is nothing new.
     for entry in reversed(journal.entries()):
         if _sets(entry) or entry.kind in ("pull", "error"):
             break
-        if entry.kind == "inspect" and entry.summary.startswith(_WHAT[task]):
+        if entry.kind == "inspect":
             if entry.summary == what:
                 return
             break

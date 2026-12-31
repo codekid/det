@@ -9,6 +9,7 @@ from typing import Any
 import anyio.to_thread
 from pydantic import ValidationError
 
+from det.runtime.secrets import source_secret_names
 from det.scout.journal import Entry, Journal
 from det.scout.report.render import ADDRESS, clean, without_known
 from det.scout.report.spec import (
@@ -42,7 +43,6 @@ from det.scout.samples import saved as saved_samples
 from det.scout.settings import missing_path_values
 from det.scout.tools import find_setup, missing_steps, only_settings
 from det.scout.workspace import Workspace
-from det.sources.http_json import source_credential_names
 
 # By the page they are from.
 EXAMPLES = {name: f"samples/{name}.json" for name in ("first", "middle", "last")}
@@ -75,9 +75,7 @@ async def contents(
 ) -> Contents:
     """*texts*: what else the person or the AI wrote for the report. *partial*: go without a sample
     or a key that can be read."""
-    session, settings, options, _ = await anyio.to_thread.run_sync(
-        find_setup, workspace, source, {}
-    )
+    session, settings, _, _ = await anyio.to_thread.run_sync(find_setup, workspace, source, {})
     await anyio.to_thread.run_sync(recover_interrupted, session)
     plain = await anyio.to_thread.run_sync(only_settings, session)
     entries = await anyio.to_thread.run_sync(Journal(session).entries)
@@ -108,7 +106,8 @@ async def contents(
             without_key=partial,
         )
     elif partial:
-        names = source_credential_names(options, source_name=source)
+        # Also the provider's own names if the API is set as public: a key may have been tried.
+        names = source_secret_names(source.partition(".")[0], settings.get("key_name"))
         found["key_unread"] = not await learn_keys(session, names)
     done = found["texts"] if "texts" in found else written()
     entries = [

@@ -520,7 +520,8 @@ entries, while Scout itself refuses to write one. Until the first release with a
 can still change.
 
 **A report for a source that couldn't be finished** (`report/partial.py`). It is only written if
-`incomplete` gives the reason, and not if a whole report is possible:
+`incomplete` gives the reason, and not if a whole report is possible. One isn't if the saved key can't
+be read, even with a sample:
 
 - **It starts with "Discovery incomplete"**: the steps that aren't done, what went wrong last, and the
   reason. The first two come from Scout's records. So that they hold more than pulls, a failed

@@ -14,6 +14,7 @@ from typing import Any
 from det.logging import scrub_secrets
 from det.runtime.masking import redact_patterns
 from det.scout.journal import Entry
+from det.scout.looks import progress
 from det.scout.report.partial import Partial
 from det.scout.report.spec import (
     Cursor,
@@ -381,6 +382,9 @@ def in_place(entries: Sequence[Entry]) -> list[Entry]:
 def changed_since(entries: Sequence[Entry], report: Entry) -> bool:
     """Whether what the report says about the source's history would differ now."""
     then = [e for e in entries if e.seq <= report.seq]
+    # Only an incomplete one says how looks at the API went.
+    if INCOMPLETE in report.summary and progress(then) != progress(entries):
+        return True
 
     def purpose(some: Sequence[Entry]) -> str | None:
         return next((e.summary for e in reversed(some) if e.kind == "purpose"), None)
