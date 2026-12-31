@@ -1,4 +1,6 @@
-"""``scout_inspect`` and ``scout_preview``: a first look at an API's answer. They save nothing.
+"""``scout_inspect`` and ``scout_preview``: a first look at an API's answer. They save none of it.
+
+The journal only says how a look went, without any value, because a source often gets stuck here.
 
 Both ask the person before Scout first contacts a website or sends it a key, and contact it from
 a separate process (``run.look``).
@@ -8,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import date, timedelta
+from functools import partial
 from typing import Any, Literal
 
 import anyio.to_thread
@@ -16,6 +19,7 @@ from mcp.types import InputRequiredResult
 
 from det.errors import DetConfigError
 from det.scout.confirm import declined, may_contact, refuse_private_number
+from det.scout.looks import note
 from det.scout.plan import PullPlan
 from det.scout.run import ScoutRunError, look, plan_pull
 from det.scout.session import Session
@@ -40,6 +44,10 @@ _HIDDEN_PLACE = (
     "The {what}'s place in the answer has a name that looks like data, so Scout doesn't show it. "
     "Find {setting} in the API's documentation."
 )
+_NOT_YET = (
+    "tell the person that Scout can't use this API yet, and offer to write what is known for "
+    "their data team: scout_report with incomplete"
+)
 _CHECK_WEBSITE = "Check the website's spelling and the internet connection, then try again."
 
 Result = dict[str, Any] | InputRequiredResult
@@ -60,10 +68,16 @@ async def inspect(
     if not isinstance(asked, tuple):
         return asked
     plan, saved, found = asked
+    noted = partial(note, Session(workspace, source), "inspect", trying=_trying(given, saved))
     if problem := website_problem(plan.host, plan.credential, status=found["status"]):
+        await anyio.to_thread.run_sync(noted, problem["message"])
         return problem | _only(found, "around")
     if found["answer"] != "json":
-        return _not_records(plan, found["answer"])
+        problem = _not_records(plan, found["answer"])
+        await anyio.to_thread.run_sync(noted, problem["message"])
+        return problem
+    empty = "The list of records was empty." if found["records"] == 0 else None
+    await anyio.to_thread.run_sync(noted, empty)
 
     settings, look_up = _suggest(found, saved)
     records, fields = found["records"], len(found["fields"]) + found["more_fields"]
@@ -111,6 +125,12 @@ async def preview(
         return asked
     plan, saved, found = asked
     days = {"first_day": first.isoformat(), "last_day": last.isoformat()}
+    problem = None
+    if not found["records"]:
+        problem = "It answered, but a pull would find no records."
+    elif "bad_names" in found:
+        problem = "Some field names can't be column names, so a pull would fail."
+    await anyio.to_thread.run_sync(note, Session(workspace, source), "preview", problem)
     if not found["records"]:
         dates = " Try other days." if saved.get("date_filter") else ""
         return {
@@ -142,6 +162,16 @@ async def preview(
             found, "fields", "more_fields", "fields_already_saved", "tables", "marks_not_found"
         ),
     }
+
+
+def _trying(given: Mapping[str, Any], saved: Mapping[str, Any]) -> str:
+    """What was other than the saved settings, without saying what it was."""
+    other = [
+        what
+        for name, what in (("path", "another path"), ("query", "other query parameters"))
+        if name in given and given[name] != saved.get(name)
+    ]
+    return f" with {' and '.join(other)}" if other else ""
 
 
 def marks_not_found(found: Mapping[str, Any]) -> str:
@@ -189,6 +219,16 @@ async def _ask_api(
         found = website_problem(plan.host, plan.credential, status=status, kind=kind)
         if exc.details.get("type") == "JSONDecodeError":
             found = _not_records(plan, "not_json")
+        # Other failures are Scout's own or the settings', and say nothing about the website.
+        problem = found["message"] if found else None
+        if exc.code == "scout_no_answer":
+            problem = f"{plan.host} didn't answer in time."
+        elif exc.code == "http_other_host":
+            problem = f"{plan.host} leads to another website, and Scout doesn't follow it."
+        if problem:
+            tried = {"path": changes.get("path"), "query": changes.get("params")}
+            trying = _trying({k: v for k, v in tried.items() if v is not None}, saved)
+            await anyio.to_thread.run_sync(note, session, task, problem, trying)
         if found is None:
             raise
         return found
@@ -256,8 +296,7 @@ def website_problem(
         do = (
             "Ask the person to check that the key is still valid and may read this data, and to "
             "save it again in their own terminal if it changed. Scout can only send a key as a "
-            "bearer token: if the API's documentation asks for another way, tell the person that "
-            "Scout can't use this API yet."
+            f"bearer token: if the API's documentation asks for another way, {_NOT_YET}."
             if key
             else "Find out how to get a key, then call scout_set with key_name."
         )
@@ -286,8 +325,8 @@ def _not_records(plan: PullPlan, answer: str) -> dict[str, Any]:
         ),
         "mixed": (
             "sent a list that holds other things than records, and a pull would lose those",
-            "Look for another path or format in the API's documentation. If there is none, tell "
-            "the person that Scout can't use this API yet.",
+            "Look for another path or format in the API's documentation. If there is none, "
+            f"{_NOT_YET}.",
         ),
         "too_big": (
             "sent more than Scout can look at",
@@ -298,7 +337,8 @@ def _not_records(plan: PullPlan, answer: str) -> dict[str, Any]:
         answer,
         (
             "sent something that isn't JSON",
-            "Look for a JSON version in the API's documentation. Scout can't read other formats.",
+            "Look for a JSON version in the API's documentation. Scout can't read other formats: "
+            f"if there is none, {_NOT_YET}.",
         ),
     )
     return {"message": f"{plan.host} {what}.", "next_step": do}

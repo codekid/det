@@ -36,12 +36,13 @@ from det.scout.report.spec import (
     Value,
 )
 from det.scout.report.transform import ACCEPTANCE, sql_file, table_name
-from det.scout.run import read_fields, recover_interrupted
+from det.scout.run import learn_keys, read_fields, recover_interrupted
 from det.scout.samples import left_over
 from det.scout.samples import saved as saved_samples
 from det.scout.settings import missing_path_values
-from det.scout.tools import find_setup, only_settings
+from det.scout.tools import find_setup, missing_steps, only_settings
 from det.scout.workspace import Workspace
+from det.sources.http_json import source_credential_names
 
 # By the page they are from.
 EXAMPLES = {name: f"samples/{name}.json" for name in ("first", "middle", "last")}
@@ -63,11 +64,20 @@ class Contents:
     entries: list[Entry]
     texts: list[str]  # those given
     kept: tuple[str, ...]  # the parts of the request that hold a personal value
+    missing: tuple[str, ...]  # steps of the setup that aren't done
+    own_code: bool
+    compared: bool  # whether there was any sample to compare the texts with
+    key_unread: bool  # whether there may be a saved key that Scout couldn't look for
 
 
-async def contents(workspace: Workspace, source: str, texts: Sequence[str] = ()) -> Contents:
-    """*texts*: what else the person or the AI wrote for the report."""
-    session, settings, _, _ = await anyio.to_thread.run_sync(find_setup, workspace, source, {})
+async def contents(
+    workspace: Workspace, source: str, texts: Sequence[str] = (), *, partial: bool = False
+) -> Contents:
+    """*texts*: what else the person or the AI wrote for the report. *partial*: go without a sample
+    or a key that can be read."""
+    session, settings, options, _ = await anyio.to_thread.run_sync(
+        find_setup, workspace, source, {}
+    )
     await anyio.to_thread.run_sync(recover_interrupted, session)
     plain = await anyio.to_thread.run_sync(only_settings, session)
     entries = await anyio.to_thread.run_sync(Journal(session).entries)
@@ -82,7 +92,8 @@ async def contents(workspace: Workspace, source: str, texts: Sequence[str] = ())
 
     kept = await anyio.to_thread.run_sync(saved_samples, session)
     found: dict[str, Any] = {}
-    if kept and not await anyio.to_thread.run_sync(left_over, session):
+    # A source's own code names its key itself, so that is also run without a sample.
+    if (kept or (partial and not plain)) and not await anyio.to_thread.run_sync(left_over, session):
         # The report says these anyway, and a company can be in the data as a person too.
         names = [source, *(day for one in kept for day in one.days)]
         if plain:
@@ -94,7 +105,11 @@ async def contents(workspace: Workspace, source: str, texts: Sequence[str] = ())
             texts=written,
             request=_parts(settings) if plain else {},
             names=names,
+            without_key=partial,
         )
+    elif partial:
+        names = source_credential_names(options, source_name=source)
+        found["key_unread"] = not await learn_keys(session, names)
     done = found["texts"] if "texts" in found else written()
     entries = [
         replace(e, reason=reason or None, summary=summary)
@@ -107,6 +122,10 @@ async def contents(workspace: Workspace, source: str, texts: Sequence[str] = ())
         entries=entries,
         texts=done[2 * size :],
         kept=tuple(found.get("kept", ())),
+        missing=await anyio.to_thread.run_sync(missing_steps, session, settings),
+        own_code=not plain,
+        compared=bool(kept),
+        key_unread=found.get("key_unread", False),
     )
 
 

@@ -48,7 +48,7 @@ from det.scout._leaks import hide, leaks, personal
 from det.scout._look import inspect, preview
 from det.scout._sample import sample
 from det.scout.explain import dbt_log_size, explain
-from det.scout.marks import load_marks
+from det.scout.marks import Marks, load_marks
 from det.scout.plan import config_digest, host_url, url_host
 from det.scout.samples import run_name
 from det.scout.secret_names import hide_value
@@ -134,8 +134,13 @@ def _use_settings_only(config: PipelineConfig, pipeline: str) -> None:
     register_source(pipeline, type("SettingsOnly", (RestApiSource,), {"name": pipeline}))
 
 
-def _plan(config: PipelineConfig, root: Path) -> tuple[PipelineConfig, dict[str, Any]]:
-    """What a person must know before this pipeline runs, and the config that does just that."""
+def _plan(
+    config: PipelineConfig, root: Path, *, contacts: bool = True
+) -> tuple[PipelineConfig, dict[str, Any]]:
+    """What a person must know before this pipeline runs, and the config that does just that.
+
+    Unless it *contacts* a website, the address may still be incomplete.
+    """
     load_plugins()
     source = get_source(config.source.type, project_root=root)
     options = merge_source_config(source.defaults(), config.source.overrides)
@@ -149,7 +154,7 @@ def _plan(config: PipelineConfig, root: Path) -> tuple[PipelineConfig, dict[str,
         "bounded": True,
         "setup": _setup(options, root, _plain_rest(source)),
     }
-    if _plain_rest(source):
+    if _plain_rest(source) and contacts:
         plan["host"] = url_host(rest_request(options)[0])
         plan["max_pages"] = options.get("max_pages")
         dates = options.get("interval_params") or {}
@@ -285,6 +290,17 @@ def _refuse_moved_table(config: PipelineConfig, root: Path) -> None:
         )
 
 
+def _personal(
+    config: PipelineConfig, root: Path, job: Mapping[str, Any], setup: str, marks: Marks
+) -> set[tuple[str, str]]:
+    """Also of samples made with other settings: they hold real people just the same."""
+    samples = [
+        {"folder": one["folder"], "same": one["setup"] == setup, "plain": job["settings_only"]}
+        for one in job["samples"]
+    ]
+    return personal(config, root, samples=samples, marks=marks)
+
+
 def _schema(pipeline: str, root: Path) -> dict[str, Any] | None:
     """The pipeline's schema, if there is a usable one."""
     try:
@@ -316,14 +332,15 @@ def main() -> None:
         _refuse_other_targets(config, root)
         if job.get("settings_only"):
             _use_settings_only(config, job["pipeline"])
-        config, plan = _plan(config, root)
+        reads = job["task"] in ("sample", "fields", "leaks")
+        config, plan = _plan(config, root, contacts=not reads)
         # Taken again: what was just loaded must be what the digest describes.
         _refuse_changes({"digest": config_digest(root, job["pipeline"])}, {"digest": digest})
         if job["task"] == "plan":
             send(plan=plan | {"config_digest": digest})
             return
         marks = load_marks(root, job["pipeline"])
-        if job["task"] in ("sample", "fields", "leaks"):
+        if reads:
             # Other settings could look for the records in another place.
             if job["settings_only"]:  # no code here that could take the key
                 send(credential=plan["credentials"])
@@ -331,17 +348,19 @@ def main() -> None:
                     hide_value(value)  # an API may repeat the key it was sent, also as a name
             same = [one for one in job["samples"] if one["setup"] == plan["setup"]]
             found: dict[str, Any] = {}
-            if same and job["task"] == "fields":
-                found = describe(config, root, samples=same, marks=marks)
+            if job["task"] == "fields":
+                if same:
+                    found = describe(config, root, samples=same, marks=marks)
                 send(texts=plan["credentials"])
                 given = json.loads(answers.get())
-                values = personal(config, root, samples=same, marks=marks)
-                names = [*given["names"], *(field["path"] for field in found["fields"])]
+                values = _personal(config, root, job, plan["setup"], marks)
+                fields = [field["path"] for field in found.get("fields", ())]
+                names = [*given["names"], *fields]
                 found |= hide(values, given["texts"], given["request"], names)
-            elif same and job["task"] == "leaks":
+            elif job["task"] == "leaks":
                 send(texts=plan["credentials"])
                 given = json.loads(answers.get())
-                values = personal(config, root, samples=same, marks=marks)
+                values = _personal(config, root, job, plan["setup"], marks)
                 found = {
                     "leaks": leaks(values, given["files"], given["explained"], given["request"])
                 }

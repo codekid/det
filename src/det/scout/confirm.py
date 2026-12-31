@@ -356,16 +356,32 @@ async def confirm_report(
             raise _too_late("written", "report", "The source or the report changed meanwhile, or ")
         return answered[1]
     replaces = "It replaces the one from before. " if draft.there else ""
+    if gone := {name for name, _ in draft.there} - {name for name, _ in draft.files}:
+        replaces = f"It replaces the one from before and deletes {len(gone)} of its files. "
     if draft.edited:
-        replaces = f"Changes someone made to {' and '.join(draft.edited)} will be lost. "
+        replaces = replaces if gone else ""
+        replaces += f"Changes someone made to {' and '.join(draft.edited)} will be lost. "
     keeps = ""
     if draft.kept:
         keeps = f" The request in it needs a personal value, in {kept_in(draft.kept)}."
+    about = (
+        f"It says how to get the data and names {draft.fields} fields. It holds {draft.holds}, "
+        f"and no keys.{keeps}"
+    )
+    if not draft.sampled:
+        about = f"It says where Scout stopped and what is known so far.{keeps}"
+        if not draft.compared:
+            about += (
+                " Without a sample, Scout can't find names in it, only keys, email addresses and "
+                "phone numbers."
+            )
+    if draft.key_unread:
+        about += " Scout couldn't read the saved key, so it can't tell if the key is in there."
+    what = "an incomplete report" if draft.partial else "the report"
     question = "\n".join(
         (
-            f"Write the report about {session.source_id} for your data team?",
-            f"{replaces}It says how to get the data and names {draft.fields} fields. It holds "
-            f"{draft.holds}, and no keys.{keeps}",
+            f"Write {what} about {session.source_id} for your data team?",
+            f"{replaces}{about}",
             f"Saved to: {session.report_dir}. Nothing is sent.",
         )
     )

@@ -34,8 +34,9 @@ Releases older than **0.9.0**: [GitHub Releases](https://github.com/codekid/det/
   a report for the data team, after a yes: a readable page, `source-spec.yaml` (its format is
   published as `docs/source-spec.schema.json`), SQL that turns raw records into a clean table,
   checks for a finished pipeline, and a few example records with every value replaced. Personal
-  values of the sample are also taken out of what someone wrote for it. The MCP prompt `scout`
-  guides an AI app through the conversation, one question at a time.
+  values of the sample are also taken out of what someone wrote for it. If a source can't be
+  finished, the report says where Scout stopped and what is known. The MCP prompt `scout` guides an
+  AI app through the conversation, one question at a time.
 
 - `det extract` / `det run` / `det onboard` `--record DIR` / `--replay DIR`: save
   masked `RestApiSource` responses (credential scrubbed, PII-tagged and

@@ -161,8 +161,8 @@ without it. The guide says what this version can't do yet: enter a key on a page
 a field unless the API can (step 4).
 Update it when a tool is added; a test checks that it names every tool, and no others.
 
-Later (#153): if a step cannot be fixed (unsupported API, auth never works), Scout still writes a
-**partial report** marked "Discovery incomplete" with everything learned.
+If a step can't be fixed (unsupported API, a key that never works), `scout_report` with `incomplete`
+writes a **partial report** marked "Discovery incomplete" with everything learned.
 
 ## Tools
 
@@ -458,7 +458,7 @@ website. `report/render.py` writes the page, `report/write.py` asks and saves.
   through patterns: saved keys, email addresses, phone and card numbers become `[hidden]`. They
   can't find a name, or every phone number, so the person is asked to read the page first. In the
   request only keys and email addresses are hidden, because a long number can be an id it needs.
-  The check of every file is #152.
+  `_leaks.py` checks every file at the end (below).
 - **The open questions are kept** for the next report, unless new ones are given. Scout then says
   which are gone.
 - **Steps that were undone are left out**, and Scout adds what it knows is open to the questions.
@@ -518,6 +518,21 @@ when an entry that has a fixed set of values gets another one. Readers should ig
 don't know and refuse a version they don't know. The published schema therefore allows unknown
 entries, while Scout itself refuses to write one. Until the first release with a report, version 1
 can still change.
+
+**A report for a source that couldn't be finished** (`report/partial.py`). It is only written if
+`incomplete` gives the reason, and not if a whole report is possible:
+
+- **It starts with "Discovery incomplete"**: the steps that aren't done, what went wrong last, and the
+  reason. The first two come from Scout's records. So that they hold more than pulls, a failed
+  `scout_inspect` or `scout_preview` is in the journal too (`inspect`), without values or what
+  was tried. So is the first look that works with the saved settings, so that the report can say so
+  (`looks.py`).
+- **Without a sample there are no fields, SQL, checks or example records.** The page says so, and
+  `unknown` in `source-spec.yaml` names what is missing.
+- **Samples made with earlier settings** are still compared with every text, because they hold real
+  people. If there are none, only keys, addresses and phone numbers can be hidden.
+  The question says that. It also says if the saved key couldn't be read, and so not looked for, and
+  how many files of an earlier report are deleted.
 
 **Keeping personal values out** (`_leaks.py`). The purpose, the reasons and the open questions are
 free text, so they can name someone. Scout compares them with what the samples hold in fields marked as

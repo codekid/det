@@ -100,6 +100,11 @@ report with scout_report, and pass those points on as open questions, without re
 owns the data, how fresh it must be and how far back it should go, if nobody knew. Scout
 fills in the rest itself and asks the person first. Never write a report of your own instead.
 
+If the source can't be finished, for example because Scout can't sign in to it, a report still helps
+the data team. First try what the answers suggest. Then say what stops you, and offer to write down
+what is known. If the person wants that, use scout_report with incomplete, and give the reason in
+plain words.
+
 Afterwards say where the folder is and what is still open. Ask them to read the page called README
 before they send that folder on, and to send only that folder: the rest holds real data. Scout
 doesn't send anything.

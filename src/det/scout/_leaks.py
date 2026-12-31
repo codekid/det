@@ -8,6 +8,7 @@ Only what the samples hold in fields marked as personal is known here. Another n
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
@@ -16,7 +17,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
+from det.errors import DetConfigError
 from det.runtime.config.pipeline import PipelineConfig
+from det.runtime.manifest import read_manifest
 from det.scaffold.onboard import records_from_run
 from det.scout._look import Path_
 from det.scout._sample import _mark, _marked
@@ -188,12 +191,47 @@ def _tells(kind: str, words: Words) -> bool:
     return len(text) >= (3 if kind == "direct" else 4)
 
 
+def _earlier(
+    config: PipelineConfig, root: Path, folder: Path, *, plain: bool
+) -> list[dict[str, Any]]:
+    """The records of a sample whose list may have been in another place of the answer."""
+    try:
+        if plain:
+            # DET saves nothing around the list, so the way to it is the only one there is.
+            at: list[str] = []
+            for artifact in read_manifest(folder).get("artifacts") or ():
+                rows = json.loads((folder / str(artifact.get("path"))).read_text(encoding="utf-8"))
+                at = []
+                while isinstance(rows, dict) and len(rows) == 1:
+                    [(name, rows)] = rows.items()
+                    at.append(name)
+                break
+            options = config.source.overrides | {"record_path": ".".join(at) or None}
+            source = config.source.model_copy(update={"overrides": options})
+            config = config.model_copy(update={"source": source})
+        return records_from_run(config, root, folder)
+    except Exception as exc:
+        raise DetConfigError(
+            "Scout can't read a sample made with earlier settings, so it can't check the report "
+            "for what is in it. Delete the samples with scout_reset, then ask for the report "
+            "again.",
+            code="scout_sample_unreadable",
+        ) from exc
+
+
 def personal(
     config: PipelineConfig, root: Path, *, samples: Sequence[Mapping[str, Any]], marks: Marks
 ) -> set[_Value]:
-    """The values in fields marked as personal."""
+    """The values in fields marked as personal. A sample that isn't the ``same`` was made with
+    other settings."""
     records = [
-        record for one in samples for record in records_from_run(config, root, Path(one["folder"]))
+        record
+        for one in samples
+        for record in (
+            records_from_run(config, root, Path(one["folder"]))
+            if one["same"]
+            else _earlier(config, root, Path(one["folder"]), plain=one["plain"])
+        )
     ]
     found: dict[Path_, set[str]] = {}
 
