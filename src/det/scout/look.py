@@ -297,8 +297,9 @@ def website_problem(
     elif status in (401, 403):
         what = f"didn't accept {key}" if key else "wants a key"
         do = (
-            "Ask the person to check that the key is still valid and may read this data, and to "
-            "save it again in their own terminal if it changed. Scout can only send a key as a "
+            "Ask the person to check that the key is still valid and may read this data. If they "
+            "have another one, call scout_connect_secret so that they can enter it. Scout "
+            "can only send a key as a "
             f"bearer token: if the API's documentation asks for another way, {_NOT_YET}."
             if key
             else "Find out how to get a key, then call scout_set with key_name."

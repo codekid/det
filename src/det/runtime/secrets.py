@@ -34,6 +34,9 @@ DEFAULT_SECRETS_FILENAME = ".env.secrets"
 KEYCHAIN_SERVICE = "det"
 _KEYCHAIN_NOT_FOUND = 44
 _KEYCHAIN_CANCELLED = 128
+# `security -i` cuts its input at about 4,000 characters a line, runs the rest as another command
+# and prints it. The value takes two characters for each byte.
+KEYCHAIN_MAX_LEN = 1500
 
 # Credential keys a caller may request. Rotation tooling adds host/port/dbname;
 # those are ignored so config can never arrive through the secret store.
@@ -479,7 +482,7 @@ def write_secrets_file(
 
 
 def _security(
-    args: list[str], *, capture: bool, timeout: float | None
+    args: list[str], *, capture: bool, timeout: float | None, typed: str | None = None
 ) -> subprocess.CompletedProcess:
     if sys.platform != "darwin":
         raise SecretError("DET_SECRETS_BACKEND=keychain requires macOS (the `security` tool)")
@@ -487,6 +490,7 @@ def _security(
         return subprocess.run(  # noqa: S603
             ["security", *args],  # noqa: S607
             capture_output=capture,
+            input=typed,
             text=True,
             timeout=timeout,
             check=False,
@@ -534,17 +538,24 @@ def keychain_has(name: str) -> bool:
     return True
 
 
-def store_keychain(name: str) -> None:
+def store_keychain(name: str, value: str | None = None) -> None:
     """
     Replace the item; `security` itself prompts for the value on the TTY.
 
+    With *value*, for a caller without a TTY, `security` reads it on stdin instead.
+
     ``-T ""`` trusts no app, so every later read raises a Keychain dialog. The
-    value never passes through DET or argv (argv is visible in ``ps``). An
+    value is never in argv (argv is visible in ``ps``). An
     existing item is deleted first rather than updated with ``-U``, so an
     earlier "Always Allow" grant cannot survive the rotation.
     """
     if not looks_like_secret_name(name):
         raise ValueError(f"secret name must look like DET_EXAMPLE_API, got {name!r}")
+    if value is not None and not (value.isascii() and value.isprintable() and value.strip()):
+        # `security` prints anything else as hex when it is read again.
+        raise SecretPayloadError(f"{name}: secret must be one line of plain characters")
+    if value is not None and len(value) > KEYCHAIN_MAX_LEN:
+        raise SecretPayloadError(f"{name}: secret is longer than {KEYCHAIN_MAX_LEN} characters")
     deleted = _security(
         ["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", name],
         capture=True,
@@ -555,11 +566,18 @@ def store_keychain(name: str) -> None:
             f"keychain: could not replace {name} (security exit {deleted.returncode})"
         )
     invalidate_secret(name)
-    completed = _security(
-        ["add-generic-password", "-s", KEYCHAIN_SERVICE, "-a", name, "-T", "", "-w"],
-        capture=False,
-        timeout=None,
-    )
+    if value is None:
+        completed = _security(
+            ["add-generic-password", "-s", KEYCHAIN_SERVICE, "-a", name, "-T", "", "-w"],
+            capture=False,
+            timeout=None,
+        )
+    else:
+        # In hex, so that nothing in it can end the line or the argument.
+        add = (
+            f'add-generic-password -s {KEYCHAIN_SERVICE} -a {name} -T "" -X {value.encode().hex()}'
+        )
+        completed = _security(["-i"], capture=True, timeout=60, typed=f"{add}\n")
     if completed.returncode != 0:
         removed = ""
         if deleted.returncode == 0:

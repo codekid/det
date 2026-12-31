@@ -427,6 +427,12 @@ def _allow(session: Session, plan: PullPlan) -> None:
         _allowed.add((session.workspace.root, credential, plan.host))
 
 
+def forget_key(session: Session, name: str) -> None:
+    """After a new key was saved: a yes was to sending the one before."""
+    root = session.workspace.root
+    _allowed.difference_update([one for one in list(_allowed) if one[:2] == (root, name)])
+
+
 def describe_contact(session: Session, plan: PullPlan, warning: str = "") -> str:
     """Three lines at most, like ``describe``."""
     if plan.credential:

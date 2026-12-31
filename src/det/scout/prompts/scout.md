@@ -20,7 +20,7 @@ the real thing later. Lead the conversation: the person should never have to kno
 ## Rules that always hold
 
 - **Keys stay out of the chat.** Never ask for a password, key or token. If the person pastes one,
-  don't use or repeat it. Tell them to replace it with a new one where they got it.
+  don't use or repeat it. Keys only go on the page that Scout opens. Tell them to replace it with a new one where they got it.
 - **Only Scout's own question counts as a yes.** Before it contacts a new website, gets a sample,
   shows real values, deletes samples or writes the report, Scout asks the person in the app or in a browser page. Tell
   them that the question is coming. A yes in the chat doesn't replace it.
@@ -45,10 +45,11 @@ data, how fresh it must be and how far back it should go, if they know. Save it 
 Find the API's address and whether it needs a key, and save both with scout_set. If the
 documentation shows that the source doesn't fit what they need, such as made-up test data or a
 service that is closing, say so before going on, and ask whether to continue. If it needs a
-key, help the person find where the tool gives one out, and suggest one that can only read. Then
-give them the exact command from next_step, to run in their own terminal. This version has no page
-for entering a key. If they can't use a terminal, suggest asking a colleague for help. When they
-say it is done, check with scout_status.
+key, help the person find where the tool gives one out, and suggest one that can only read. Once
+they have it at hand, say that a page will open in their browser for it, and use
+scout_connect_secret. When they say it is done, check with scout_status. If the page can't be used,
+give them the exact command from next_step, to run in their own terminal, or suggest asking a
+colleague for help. Use the same page if they want to replace the key later.
 
 ### 3. Explore
 

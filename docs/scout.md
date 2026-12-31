@@ -57,6 +57,7 @@ src/det/scout/
   config.py        # scout.yaml loading, precedence, locks
   page.py          # one-time browser page for clients without forms
   secrets_page.py  # one-time localhost page -> keychain/file backend
+  connect.py       # scout_connect_secret: when to open it, and what it says
   errors.py        # error code -> plain explanation + fix
   templates/       # known APIs (YAML + recorded responses)
   report/          # spec.py, build.py, transform.py, render.py, write.py
@@ -146,7 +147,7 @@ files could still open it, or the sandbox itself, so Scout's instructions must t
 | Step | User sees | Scout does |
 | --- | --- | --- |
 | 1. Describe | "What data do you need, from which tool, and why?" | Match a template or read the API docs; journal purpose, owner, freshness |
-| 2. Connect | "Click to securely add your key" | `scout_connect_secret` page; `secret_status` booleans only |
+| 2. Connect | "Click to securely add your key" | `scout_connect_secret` page; the AI only hears whether a key is saved |
 | 3. Explore | "30 releases per page. Here are the fields." | `api_probe_dry_run`, `onboard_dry_run`; apply suggested overrides |
 | 4. Shape | "Keep these fields? This looks like an email — hide it?" | Naming, flattening, field selection, PII categories; each journaled with a reason |
 | 5. Pull | Confirm form: "Pull Dec 1–7 into your sandbox (~3 pages)" | Confirm → approval → onboard chain into the sandbox, with progress |
@@ -157,8 +158,7 @@ files could still open it, or the sandbox itself, so Scout's instructions must t
 The AI's guide through these steps is `src/det/scout/prompts/scout.md`. `det-scout` offers it as
 the MCP prompt `scout`, which the person picks in their app. It ships in the package, so it works
 outside a DET checkout. The server's short instructions hold the main rules for a chat that starts
-without it. The guide says what this version can't do yet: enter a key on a page (step 2), or leave out
-a field unless the API can (step 4).
+without it. The guide says what this version can't do yet: leave out a field unless the API can (step 4).
 Update it when a tool is added; a test checks that it names every tool, and no others.
 
 If a step can't be fixed (unsupported API, a key that never works), `scout_report` with `incomplete`
@@ -172,7 +172,7 @@ Every tool returns plain-language `message` and `next_step` plus structured data
 | --- | --- | --- | --- |
 | `scout_start(source, purpose)` | Session folder, new source's files | — | new |
 | `scout_templates(query)` | — | — | template catalog |
-| `scout_connect_secret(name)` | Keychain / file | The page itself | `runtime/secrets.py` |
+| `scout_connect_secret(source)` | Keychain / file + journal | The page itself | `runtime/secrets.py` |
 | `scout_secret_status(name)` | — | — | `secret_status` |
 | `scout_inspect(source, path?, query?)` | — | Once per website, and per key sent there | the request of `api_probe_dry_run` |
 | `scout_preview(source, first_day?, last_day?)` | — | Once per website, and per key sent there | the page and schema draft of `onboard_dry_run` |
@@ -367,8 +367,28 @@ Recorded in spike #140 (PR #177), and tried again with MCP 2 and Scout's own con
   anywhere the user can: the guard stops mistakes, not hostile code.
 - **Where keys are.** `det-scout` looks in the Keychain on macOS and in `~/DET Scout/.env.secrets`
   elsewhere, as well as in its environment, unless `DET_SECRETS_BACKEND` says otherwise.
-- **Secrets never reach the model.** Values are entered on the connect page only;
-  the model sees `secret_status` booleans.
+- **Secrets never reach the model.** `scout_connect_secret` opens a one-time page (`secrets_page.py`)
+  where the person enters or replaces a key. It goes from there to the key store, and the model only
+  hears whether one was saved.
+  - Always the page, also in apps with forms, because an answer in a form passes through the app.
+  - The page is built like the fallback page: a random address the model never gets, for this computer
+    only, and closed to other websites. It works once, for ten minutes, and the tool doesn't wait for it,
+    because an app would give up first. `scout_status` says how it went (`key_page`).
+  - The tool takes the source and not the name of a key. The AI could still save another name with `scout_set`,
+    so the page names the key and warns before one is replaced.
+  - Scout only writes to the key store when the person presses the button, never by itself.
+  - The key goes to the `security` tool on its input, never on a command line, where other programs could
+    see it. That limits a key to 1,500 characters.
+  - Names in the Keychain are shared with other DET projects, so the page says when a key would be replaced. It
+    looks again when the button is pressed.
+  - If a website sends the key back, not even its shape is shown.
+  - A new key is a new question: Scout asks again before it first sends it to the website.
+  - A key in the app's own environment wins over a saved one, so no page is opened then.
+- **What this doesn't stop.** An AI that controls the browser or the screen could see the page, and one that can
+  read files could read a secrets file. When the Mac asks whether `security` may use a key, **Always Allow lets
+  other programs, including an AI with a terminal, read it without asking**. Scout can't block that button.
+  Replacing the key takes the permission away again. Scout doesn't rely on Touch ID, because an
+  organization may not allow it.
 - **No production commands.** Scout never runs `det migrate`, prune, Airflow, or
   writes to the project lake or to any other DET project.
 - Approvals stay audit and intent-binding, not authorization.
