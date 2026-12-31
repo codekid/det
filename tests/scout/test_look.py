@@ -197,6 +197,7 @@ def _names(found: dict[str, Any]) -> dict[str, dict[str, str]]:
 def test_look_at_an_api_from_first_question_to_preview(scout: Scout, api: Api, mode: str) -> None:
     scout.mode = mode
     before = scout.files()
+    journal = str(Session(resolve_workspace(), SOURCE).journal_path)
     found = scout.ok("scout_inspect")
     assert found["message"] == (
         f"{api.site} answered with 2 records and 6 fields. Nothing was saved."
@@ -211,7 +212,15 @@ def test_look_at_an_api_from_first_question_to_preview(scout: Scout, api: Api, m
     assert found["suggested_settings"] == {"records_at": "data.items"}
     assert "'next_at': 'meta.next_cursor'" in found["next_step"]
     assert "param (the parameter that sends the marker back)" in found["next_step"]
-    assert scout.files() == before
+
+    def only_noted(*looks: str) -> None:
+        """That they worked is all that a look leaves behind."""
+        now = scout.files()
+        new = now[journal].removeprefix(before[journal]).splitlines()
+        assert [json.loads(line)["summary"] for line in new] == [f"{one} worked." for one in looks]
+        assert now | {journal: b""} == before | {journal: b""}
+
+    only_noted("Looking at the API")
 
     scout.set(**found["suggested_settings"])
     scout.set(paging={"how": "cursor", "next_at": "meta.next_cursor", "param": "after"})
@@ -226,7 +235,7 @@ def test_look_at_an_api_from_first_question_to_preview(scout: Scout, api: Api, m
     assert seen["tables"] == ["stg_acme__widgets", "silver_acme__widgets"]
     assert seen["website"] == api.site and seen["key_name"] == "ACME_API_KEY"
     assert "first_day" not in seen
-    assert scout.files() == before
+    only_noted("Looking at the API", "Trying the first page of a pull")
 
     # Asked once, before the key was first sent.
     assert scout.questions == [

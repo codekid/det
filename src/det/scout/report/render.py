@@ -14,6 +14,8 @@ from typing import Any
 from det.logging import scrub_secrets
 from det.runtime.masking import redact_patterns
 from det.scout.journal import Entry
+from det.scout.looks import progress
+from det.scout.report.partial import Partial
 from det.scout.report.spec import (
     Cursor,
     Dates,
@@ -67,6 +69,13 @@ _UNKNOWN: dict[Unknown, str] = {
     "records": "Where is the list of records in the answer?",
     "fields": "Which fields does a record have?",
 }
+# The same without a sample.
+_UNKNOWN_YET: dict[Unknown, str] = {
+    "requests": "What is the API's address?",
+    "paging": "How do you get the next page?",
+}
+INCOMPLETE = "the incomplete report"  # how the journal and the person are told of one
+_NO_SAMPLE = "Not known: there is no sample made with these settings."
 # What Scout did, told without its own words for the steps of a pull.
 _STOPPED = re.compile(r"^A pull stopped \([^)]*\): ")
 _CUT_OFF = re.compile(r"^A pull was cut off \([^)]*\)\.")
@@ -140,33 +149,45 @@ def render(
     samples: Sequence[Sample],
     questions: Sequence[str],
     today: date,
+    partial: Partial | None = None,
 ) -> str:
-    """*questions* are those the person or the AI still has. Scout adds its own."""
-    assert spec.sample is not None  # noqa: S101 - the tool wants one first
+    """*questions* are those the person or the AI still has. Scout adds its own.
+
+    *partial*: why there may be no sample, or no finished setup.
+    """
+    assert partial or spec.sample  # noqa: S101 - the tool wants one first
+    by = f"Written by DET Scout on {today.isoformat()}, "
+    by += "from a small sample of the data." if spec.sample else "without a sample of the data."
     parts = [
         [
             f"# {_text(spec.source.name)}",
-            f"Written by DET Scout on {today.isoformat()}, from a small sample of the data. "
-            f"[{SPEC}]({SPEC}) has the same facts for programs to read.",
+            f"{by} [{SPEC}]({SPEC}) has the same facts for programs to read.",
         ],
+        _where_it_stopped(spec, partial) if partial else [],
         _summary(spec),
-        _access(spec),
-        _extraction(spec, samples),
+        _access(spec, partial),
+        _extraction(spec, samples, partial),
         _steps(entries),
         [*_fields(spec), *_examples(spec)],
         _personal(spec),
         _checked(spec, samples),
-        _open(spec, samples, questions),
+        _open(spec, questions, partial),
         [
             "## 9. Files",
             f"- `{README}`: this page",
-            f"- `{SPEC}`: the request, the fields and the personal data, for programs",
+            f"- `{SPEC}`: the request, the fields and the personal data, for programs"
+            if spec.sample
+            else f"- `{SPEC}`: what is known, and what isn't, for programs",
             *(f"- `{one.file}`: what records look like" for one in spec.examples),
             *(
                 f"- `{one.file}`: SQL that turns raw records into a table with the columns above"
                 for one in spec.transforms
             ),
-            f"- `{ACCEPTANCE}`: checks that a finished pipeline should pass",
+            *(
+                [f"- `{ACCEPTANCE}`: checks that a finished pipeline should pass"]
+                if spec.acceptance
+                else []
+            ),
         ],
     ]
     return "\n".join(_spaced([line for part in parts for line in part])) + "\n"
@@ -183,8 +204,42 @@ def _spaced(lines: list[str]) -> list[str]:
     return out
 
 
+def _where_it_stopped(spec: SourceSpec, partial: Partial) -> list[str]:
+    steps = [*partial.missing, *([] if spec.sample else ["Get a sample"])]
+    lines = [
+        "## Discovery incomplete",
+        "Scout couldn't finish looking at this source, so this page only says what is known so "
+        "far.",
+        f"- **Not done:** {'; '.join(steps)}",
+    ]
+    if problem := partial.so_far.problem:
+        since = ""
+        if partial.so_far.worked_since:
+            since = " A look at the API worked after that."
+        elif partial.so_far.changed:
+            since = " The settings were changed since, and not tried again."
+        lines.append(
+            f"- **What went wrong last, on {partial.failed_on}:** {_told(problem)}.{since}"
+        )
+    else:
+        lines.append("- **What went wrong:** Scout noted no failure.")
+    lines.append(f"- **Why it stopped there:** {_text(partial.reason)}")
+    if not spec.sample:
+        lines.append(
+            "- **Missing from this report:** the fields, which of them are personal, what records "
+            "look like, the SQL and the checks"
+        )
+    return lines
+
+
 def _summary(spec: SourceSpec) -> list[str]:
     purpose = spec.source.purpose
+    if not spec.sample:
+        return [
+            "## 1. Summary",
+            f"**What it is for:** {_text(purpose) if purpose else 'not written down'}",
+            f"**What there is:** {_NO_SAMPLE}",
+        ]
     return [
         "## 1. Summary",
         f"**What it is for:** {_text(purpose) if purpose else 'not written down'}",
@@ -194,12 +249,19 @@ def _summary(spec: SourceSpec) -> list[str]:
     ]
 
 
-def _access(spec: SourceSpec) -> list[str]:
+def _access(spec: SourceSpec, partial: Partial | None) -> list[str]:
     lines = ["## 2. Source and access"]
     if spec.requests:
         lines.append(f"**Address:** {_code(spec.requests[0].url)}")
     if spec.auth is None:
         lines.append("**Signing in:** not found out, see [open questions](#8-open-questions).")
+    elif partial and not spec.sample and not partial.so_far.worked:
+        how = (
+            "without a key"
+            if spec.auth.type == "none"
+            else "with a key in the header `Authorization: Bearer <key>`, which isn't in here"
+        )
+        lines.append(f"**Signing in:** set up {how}. Scout hasn't confirmed that this works.")
     elif spec.auth.type == "none":
         lines.append("**Signing in:** not needed.")
     else:
@@ -213,10 +275,18 @@ def _access(spec: SourceSpec) -> list[str]:
     return lines
 
 
-def _extraction(spec: SourceSpec, samples: Sequence[Sample]) -> list[str]:
+def _extraction(spec: SourceSpec, samples: Sequence[Sample], partial: Partial | None) -> list[str]:
     lines = ["## 3. How to get the data"]
+    if not spec.sample:
+        lines.append(
+            "The API answered a request with these settings, but there is no sample made with them."
+            if partial and partial.so_far.worked
+            else "These are the settings so far. Scout hasn't confirmed that they work."
+        )
     if not spec.requests:
-        lines.append("Not found out: this source has code of its own.")
+        own_code = partial is None or partial.own_code
+        why = "this source has code of its own" if own_code else "the address isn't complete"
+        lines.append(f"Not found out: {why}.")
     for request in spec.requests:
         lines += _request(request, spec.unknown)
     if spec.records is not None:
@@ -226,6 +296,8 @@ def _extraction(spec: SourceSpec, samples: Sequence[Sample]) -> list[str]:
             if at
             else "**Records:** the answer itself is the list."
         )
+    if not spec.sample:
+        return lines
     lines += ["**What was sampled:**", "| Days | Records | Pages |", "| --- | --- | --- |"]
     lines += [f"| {_days(one)} | {one.rows} | {one.pages or 'unknown'} |" for one in samples]
     return lines
@@ -310,6 +382,9 @@ def in_place(entries: Sequence[Entry]) -> list[Entry]:
 def changed_since(entries: Sequence[Entry], report: Entry) -> bool:
     """Whether what the report says about the source's history would differ now."""
     then = [e for e in entries if e.seq <= report.seq]
+    # Only an incomplete one says how looks at the API went.
+    if INCOMPLETE in report.summary and progress(then) != progress(entries):
+        return True
 
     def purpose(some: Sequence[Entry]) -> str | None:
         return next((e.summary for e in reversed(some) if e.kind == "purpose"), None)
@@ -323,16 +398,22 @@ def _steps(entries: Sequence[Entry]) -> list[str]:
         "Setting names are Scout's own. Steps that were undone are left out.",
     ]
     for entry in in_place(entries):
-        what = _CUT_OFF.sub("Getting a sample was cut off.", entry.summary)
-        what = _escape(without_known(_STOPPED.sub("Getting a sample stopped. ", what)))
         # The reason of a pull is about DET's receipts.
         why = f" Why: {_text(entry.reason)}" if entry.reason and entry.kind != "pull" else ""
         who = " (worked out by the AI)" if entry.changes and entry.by == "scout" else ""
-        lines.append(f"1. {what.rstrip('.')}{who}.{why}")
+        lines.append(f"1. {_told(entry)}{who}.{why}")
     return lines
 
 
+def _told(entry: Entry) -> str:
+    """What happened, without the full stop."""
+    what = _CUT_OFF.sub("Getting a sample was cut off.", entry.summary)
+    return _escape(without_known(_STOPPED.sub("Getting a sample stopped. ", what))).rstrip(".")
+
+
 def _fields(spec: SourceSpec) -> list[str]:
+    if not spec.sample:
+        return ["## 5. Fields", _NO_SAMPLE]
     lines = [
         "## 5. Fields",
         "Names are the API's own. A dot goes into a group, and `[]` into each item of a list. "
@@ -355,6 +436,8 @@ def _fields(spec: SourceSpec) -> list[str]:
 
 
 def _examples(spec: SourceSpec) -> list[str]:
+    if not spec.sample:
+        return []
     if not spec.examples:
         return ["There are no example records here, because they are too long."]
     lines = [
@@ -394,6 +477,8 @@ def _personal_word(path: str, masks: Sequence[Mask]) -> str:
 
 def _personal(spec: SourceSpec) -> list[str]:
     lines = ["## 6. Personal data"]
+    if not spec.sample:
+        return [*lines, f"{_NO_SAMPLE} Check every field before you use the data."]
     if not spec.masking:
         lines.append("No field was marked as personal. That is only a guess, so check them all.")
         return lines
@@ -413,7 +498,9 @@ def _personal(spec: SourceSpec) -> list[str]:
 
 
 def _checked(spec: SourceSpec, samples: Sequence[Sample]) -> list[str]:
-    records = spec.sample.records if spec.sample else 0
+    if not spec.sample:
+        return ["## 7. What was checked", "Nothing: there is no sample to check anything with."]
+    records = spec.sample.records
     lines = [
         "## 7. What was checked",
         f"- The request worked, and gave {_count(records, 'record')} in "
@@ -442,15 +529,20 @@ def _checked(spec: SourceSpec, samples: Sequence[Sample]) -> list[str]:
     return lines
 
 
-def _open(spec: SourceSpec, samples: Sequence[Sample], questions: Sequence[str]) -> list[str]:
-    found = [f"- {_text(question)}" for question in open_questions(spec, questions)]
+def _open(spec: SourceSpec, questions: Sequence[str], partial: Partial | None) -> list[str]:
+    found = [f"- {_text(question)}" for question in open_questions(spec, questions, partial)]
     return ["## 8. Open questions", *(found or ["Nobody noted any."])]
 
 
-def open_questions(spec: SourceSpec, questions: Sequence[str]) -> list[str]:
+def open_questions(
+    spec: SourceSpec, questions: Sequence[str], partial: Partial | None = None
+) -> list[str]:
     """Those given, then what Scout knows is open."""
     found = [q for q in map(clean, questions) if q]
-    found += [_UNKNOWN[name] for name in spec.unknown if name in _UNKNOWN]
+    ask = _UNKNOWN if spec.sample else _UNKNOWN | _UNKNOWN_YET
+    if partial and partial.own_code:
+        ask = ask | {"requests": _UNKNOWN["requests"]}
+    found += [ask[name] for name in spec.unknown if name in ask]
     if any(HIDDEN in one.model_dump_json() for one in spec.requests):
         found.append(
             "An email address in the request was hidden. Which one should the pipeline send?"

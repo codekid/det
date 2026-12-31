@@ -212,7 +212,10 @@ def _add_tools(server) -> None:
         return await reset(resolve_workspace(), ctx, source)
 
     async def scout_report(
-        ctx: Context, source: str, open_questions: list[str] | None = None
+        ctx: Context,
+        source: str,
+        open_questions: list[str] | None = None,
+        incomplete: str | None = None,
     ) -> dict[str, Any] | InputRequiredResult:
         """Write the report for the data team, or bring it up to date. Contacts no website.
 
@@ -221,8 +224,11 @@ def _add_tools(server) -> None:
         team to know or find out, in plain words, without real values, names or keys. Give all of
         them, or leave this out to keep those of the last report. Scout adds what it knows is
         open. Needs a sample made with the current settings.
+
+        incomplete: only if the source can't be finished, such as an API that Scout can't sign in
+        to. Say why in plain words. The report then says where Scout stopped and what is known.
         """
-        return await report(resolve_workspace(), ctx, source, open_questions)
+        return await report(resolve_workspace(), ctx, source, open_questions, incomplete)
 
     # Their annotations are looked up when they are added.
     names = {

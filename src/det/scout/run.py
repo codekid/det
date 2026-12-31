@@ -32,6 +32,7 @@ from anyio.streams.buffered import BufferedByteReceiveStream
 from det.errors import DetError
 from det.logging import get_logger, scrub_secrets
 from det.runtime.meta import resolve_interval
+from det.runtime.secrets import SecretError
 from det.scaffold.onboard import ONBOARD_STEPS, PiiMode
 from det.scout.journal import Entry, Journal
 from det.scout.plan import PullPlan
@@ -400,6 +401,7 @@ async def read_fields(
     texts: Callable[[], Sequence[str]] = tuple,
     request: Mapping[str, str] | None = None,
     names: Sequence[str] = (),
+    without_key: bool = False,
 ) -> dict[str, Any]:
     """The fields in the saved samples (``_fields``), and what their pages look like, without
     values. Asks no website.
@@ -409,7 +411,8 @@ async def read_fields(
     a word taken out of the middle of a key would leave the rest of it. Words of *names* stay in
     them.
 
-    Empty but for ``other_settings`` if the samples were made with other settings.
+    Has no fields if the samples were made with other settings, but the texts are still compared
+    with them. *without_key*: go on if the saved key can't be read, and say so (``key_unread``).
     """
     # A source's own code may save its answers in another way than one file for each page.
     about = [{"complete": one.complete, "by_page": settings_only} for one in samples]
@@ -417,7 +420,21 @@ async def read_fields(
     def given() -> dict[str, Any]:
         return {"texts": list(texts()), "request": dict(request or {}), "names": list(names)}
 
-    return await _read(session, {"task": "fields"}, samples, about, settings_only, given)
+    job = {"task": "fields"}
+    return await _read(session, job, samples, about, settings_only, given, without_key)
+
+
+async def learn_keys(session: Session, names: Sequence[str]) -> bool:
+    """So that ``scrubbed`` can hide them, without a process that needs one. False if one can't
+    be read."""
+    env = await anyio.to_thread.run_sync(run_env, session)
+    known = True
+    for name in names:
+        try:
+            await anyio.to_thread.run_sync(_credential, session, [name], env)
+        except SecretError:
+            known = False
+    return known
 
 
 async def find_leaks(
@@ -428,16 +445,20 @@ async def find_leaks(
     files: Mapping[str, str],
     explained: Sequence[str],
     request: Sequence[str],
+    sampled: bool = True,
+    without_key: bool = False,
 ) -> list[str]:
     """Which *files* hold a personal value of the samples (``_leaks``), other than in what is
-    *explained* or what the *request* needs."""
+    *explained* or what the *request* needs. *sampled*: whether the files describe a sample made
+    with the settings there are now."""
 
     def given() -> dict[str, Any]:
         return {"files": dict(files), "explained": list(explained), "request": list(request)}
 
     about = [{} for _ in samples]
-    found = await _read(session, {"task": "leaks"}, samples, about, settings_only, given)
-    if "leaks" not in found:  # no sample made with the settings there are now
+    job = {"task": "leaks"}
+    found = await _read(session, job, samples, about, settings_only, given, without_key)
+    if sampled and found["other_settings"] == len(samples):
         raise ScoutRunError(
             "The source's settings changed meanwhile, so no report was written. Ask again.",
             code="scout_plan_changed",
@@ -452,8 +473,21 @@ async def _read(
     about: Sequence[dict[str, Any]],
     settings_only: bool,
     given: Callable[[], Mapping[str, Any]] = dict,
+    without_key: bool = False,
 ) -> dict[str, Any]:
     """*given* goes in by stdin: other programs can see what a process was started with."""
+    unread = False
+
+    async def credential(names: Sequence[str]) -> dict[str, str]:
+        nonlocal unread
+        try:
+            return await anyio.to_thread.run_sync(_credential, session, names, env)
+        except SecretError:
+            if not without_key:
+                raise
+            unread = True
+            return {}
+
     refuse_links(session)
     if unfinished(session):
         raise ScoutRunError(
@@ -482,13 +516,10 @@ async def _read(
         ) as process:
             async for event in _events(process):
                 if "credential" in event:
-                    key = await anyio.to_thread.run_sync(
-                        _credential, session, event["credential"], env
-                    )
-                    await _send(process, key)
+                    await _send(process, await credential(event["credential"]))
                 if "texts" in event:
                     # Not asked for before if the source has its own code.
-                    await anyio.to_thread.run_sync(_credential, session, event["texts"], env)
+                    await credential(event["texts"])
                     await _send(process, given())
                 if "result" in event:
                     found = event["result"]
@@ -502,8 +533,10 @@ async def _read(
         raise _died()
     credentials = found.pop("credentials")
     if not settings_only:  # hidden here instead, because that process ran the source's own code
-        await anyio.to_thread.run_sync(_credential, session, credentials, env)
+        await credential(credentials)
     shown = scrubbed(found)
+    if unread:
+        shown["key_unread"] = True
     # The SQL ran with the names as they were.
     if "sql_works" in found and shown["fields"] != found["fields"]:
         shown["sql_works"] = False

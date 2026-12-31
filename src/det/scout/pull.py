@@ -13,7 +13,7 @@ import anyio.to_thread
 from mcp.server.mcpserver import Context
 from mcp.types import InputRequiredResult
 
-from det.errors import DetError, error_code, error_details
+from det.errors import DetError, error_code
 from det.scaffold.onboard import ONBOARD_STEPS
 from det.scout.confirm import confirm_and_pull, declined
 from det.scout.journal import Journal
@@ -200,7 +200,7 @@ def _stopped(
     receipts: list[str],
 ) -> dict[str, Any]:
     """What a pull that failed on the way says. *exc* holds no source data (``explain``)."""
-    code, details = error_code(exc), error_details(exc)
+    code, details = error_code(exc), dict(exc.details)  # also of an error without a code
     step = str(details.get("step") or step)
     found = None
     if step == "extract" and website is not None:

@@ -24,10 +24,13 @@ from det.runtime.approval import claim_approval, consume_approval, create_approv
 from det.scout.confirm import confirm_report, declined, kept_in
 from det.scout.journal import Journal
 from det.scout.look import Result
+from det.scout.looks import progress
 from det.scout.report.build import EXAMPLES, contents
+from det.scout.report.partial import Partial
 from det.scout.report.render import (
     ADDRESS,
     HIDDEN,
+    INCOMPLETE,
     README,
     SPEC,
     clean,
@@ -38,7 +41,7 @@ from det.scout.report.render import (
 from det.scout.report.spec import SourceSpec, to_yaml
 from det.scout.report.transform import ACCEPTANCE, make_checks, make_sql, sql_file
 from det.scout.run import ScoutRunError, find_leaks, scrubbed
-from det.scout.samples import Sample
+from det.scout.samples import Sample, left_over
 from det.scout.samples import saved as saved_samples
 from det.scout.sandbox import refuse_links
 from det.scout.session import Session
@@ -46,6 +49,10 @@ from det.scout.tools import find_setup, only_settings
 from det.scout.workspace import Workspace
 
 REPORT_COMMAND = "scout-report"
+_IF_STUCK = (
+    "If that can't be done, offer the person a report of what is known so far: call scout_report "
+    "with incomplete, which says why."
+)
 _MAX_QUESTIONS = 20
 _MAX_LENGTH = 500
 
@@ -56,6 +63,10 @@ class Draft:
 
     content: str  # a digest of all but the date, so that a new day changes nothing
     files: tuple[tuple[str, str], ...] = field(compare=False)
+    partial: bool  # whether the source couldn't be finished
+    sampled: bool  # whether there is a sample to go by
+    compared: bool  # whether there is any, so also one made with other settings
+    key_unread: bool  # whether there may be a saved key that Scout couldn't look for
     fields: int
     examples: int  # records in it, without their values
     asked: tuple[str, ...]  # the open questions of the person or the AI
@@ -72,6 +83,8 @@ class Draft:
     @property
     def holds(self) -> str:
         """What there is of the data itself."""
+        if not self.sampled:
+            return "no fields and no records"
         if not self.examples:
             return "no records"
         records = f"{self.examples} example record{'' if self.examples == 1 else 's'}"
@@ -79,24 +92,52 @@ class Draft:
 
 
 async def report(
-    workspace: Workspace, ctx: Context, source: str, questions: Sequence[str] | None
+    workspace: Workspace,
+    ctx: Context,
+    source: str,
+    questions: Sequence[str] | None,
+    incomplete: str | None = None,
 ) -> Result:
-    """*questions*: None keeps those of the last report."""
+    """*questions*: None keeps those of the last report.
+
+    *incomplete*: why the source can't be finished. Only then is a report without a sample written.
+    """
     session, _, _, left = await anyio.to_thread.run_sync(find_setup, workspace, source, {})
-    if left:
-        return {"message": f"{source} isn't set up yet, so there is no report.", "next_step": left}
+    if incomplete is not None and not 0 < len(incomplete.strip()) <= _MAX_LENGTH:
+        raise DetConfigError(
+            f"Say in incomplete why the source can't be finished, in up to {_MAX_LENGTH} "
+            "characters.",
+            code="scout_report_incomplete",
+        )
+    if left and incomplete is None:
+        return {
+            "message": f"{source} isn't set up yet, so there is no report.",
+            "next_step": f"{left} {_IF_STUCK}",
+        }
     given = questions or ()
     if len(given) > _MAX_QUESTIONS or any(len(q) > _MAX_LENGTH for q in given):
         raise DetConfigError(
             f"Give at most {_MAX_QUESTIONS} open questions of up to {_MAX_LENGTH} characters.",
             code="scout_report_questions",
         )
-    draft = await _draft(session, questions)
+    if incomplete is not None and await anyio.to_thread.run_sync(left_over, session):
+        return {
+            "message": "An earlier reset wasn't finished, so nothing was written.",
+            "next_step": "Offer to finish it with scout_reset, then ask for the report again.",
+        }
+    draft = await _draft(session, questions, incomplete)
     if draft is None:
         return {
             "message": f"There is no sample of {source} made with its current settings, so there "
             "is nothing to report on yet.",
-            "next_step": "Offer to get one with scout_pull.",
+            "next_step": f"Offer to get one with scout_pull. {_IF_STUCK}",
+        }
+    if incomplete is not None and not draft.partial:
+        return {
+            "message": f"{source} is set up and has a sample, so its report can be a whole one. "
+            "Nothing was written.",
+            "next_step": "Call scout_report without incomplete. Give what is missing as open "
+            "questions.",
         }
     if await anyio.to_thread.run_sync(_up_to_date, session, draft):
         return _written(session, draft, "The report is up to date already.")
@@ -106,7 +147,7 @@ async def report(
     if not agreed:
         return declined("no report was written")
     # Someone may have marked a field meanwhile, or changed a setting.
-    if ctx.request_state is None and await _draft(session, questions) != draft:
+    if ctx.request_state is None and await _draft(session, questions, incomplete) != draft:
         raise ScoutRunError(
             "Something about the source changed while waiting for an answer, so no report was "
             "written. Ask again.",
@@ -114,29 +155,47 @@ async def report(
         )
     await _refuse_leaks(session, draft)
     await anyio.to_thread.run_sync(_write, session, draft)
-    return _written(session, draft, f"{'Updated' if draft.there else 'Wrote'} the report.")
+    return _written(session, draft, _did(draft))
 
 
-async def _draft(session: Session, questions: Sequence[str] | None) -> Draft | None:
-    """The report as it would be now. None without a sample to go by."""
+def _did(draft: Draft) -> str:
+    what = INCOMPLETE if draft.partial else "the report"
+    return f"{'Updated' if draft.there else 'Wrote'} {what}."
+
+
+async def _draft(
+    session: Session, questions: Sequence[str] | None, incomplete: str | None = None
+) -> Draft | None:
+    """The report as it would be now. None without a sample to go by, unless it is *incomplete*."""
     last = await anyio.to_thread.run_sync(_last, session)
     # Those of the last report again: a field may have been marked since.
-    given = [*(questions or ()), *last["questions"]]
-    found = await contents(session.workspace, session.source_id, given)
-    spec, entries = found.spec, found.entries
-    if spec.sample is None:
-        return None
-    samples = sorted(
-        await anyio.to_thread.run_sync(saved_samples, session), key=lambda one: one.start
+    given = [incomplete or "", *(questions or ()), *last["questions"]]
+    found = await contents(
+        session.workspace, session.source_id, given, partial=incomplete is not None
     )
+    spec, entries = found.spec, found.entries
+    if spec.sample is None and incomplete is None:
+        return None
+    partial = None
+    missing = found.missing
+    if found.key_unread:  # a whole report can't be written then
+        missing += ("Check this report for the saved key",)
+    if incomplete is not None and (missing or spec.sample is None):
+        partial = Partial(found.texts[0], missing, progress(entries), found.own_code)
+    samples: list[Sample] = []
+    if spec.sample:
+        saved = await anyio.to_thread.run_sync(saved_samples, session)
+        samples = sorted(saved, key=lambda one: one.start)
     # Settings can't hold a key, but one may have been put in the file by hand.
     spec = cleaned(SourceSpec(**scrubbed(spec.model_dump())))
-    new = len(questions or ())
+    new = 1 + len(questions or ())
     earlier = tuple(found.texts[new:])
-    asked = tuple(q for q in found.texts[:new] if q) if questions is not None else earlier
+    asked = tuple(q for q in found.texts[1:new] if q) if questions is not None else earlier
     spec_text = to_yaml(spec)
-    undated = render(spec, entries, samples, asked, date.min)
-    more = [(SPEC, spec_text), (ACCEPTANCE, make_checks(spec, samples))]
+    undated = render(spec, entries, samples, asked, date.min, partial)
+    more = [(SPEC, spec_text)]
+    if spec.acceptance:
+        more.append((ACCEPTANCE, make_checks(spec, samples)))
     for name, records in scrubbed(found.examples).items():
         more.append((name, json.dumps(records, indent=2, ensure_ascii=False) + "\n"))
     if spec.transforms and (sql := make_sql(session.source_id, spec.fields, spec.masking)):
@@ -144,22 +203,28 @@ async def _draft(session: Session, questions: Sequence[str] | None) -> Draft | N
     there = await anyio.to_thread.run_sync(_there, session)
     return Draft(
         content=_digest(json.dumps([undated, more, asked]).encode()),
-        files=((README, render(spec, entries, samples, asked, date.today())), *more),
+        files=((README, render(spec, entries, samples, asked, date.today(), partial)), *more),
+        partial=partial is not None,
+        sampled=spec.sample is not None,
+        compared=found.compared,
+        key_unread=found.key_unread,
         fields=len(spec.fields),
         examples=sum(one.shown for one in spec.examples),
         asked=asked,
         dropped=tuple(q for q in earlier if q not in asked),
-        questions=tuple(open_questions(spec, asked)),
+        questions=tuple(open_questions(spec, asked, partial)),
         hidden=HIDDEN in undated.replace("\\", ""),
         kept=found.kept,
-        explained=_explained(spec, samples),
+        explained=_explained(spec, samples, partial),
         request=tuple(unquote(one.model_dump_json()) for one in spec.requests),
         there=there,
         edited=tuple(name for name, digest in there if digest != last["files"].get(name)),
     )
 
 
-def _explained(spec: SourceSpec, samples: Sequence[Sample]) -> tuple[str, ...]:
+def _explained(
+    spec: SourceSpec, samples: Sequence[Sample], partial: Partial | None
+) -> tuple[str, ...]:
     """What a report says anyway: its fields, its numbers and Scout's own words."""
     names = [name for one in spec.fields for name in (one.path, one.column) if name]
     counts = [spec.sample.records] if spec.sample else []
@@ -172,6 +237,7 @@ def _explained(spec: SourceSpec, samples: Sequence[Sample]) -> tuple[str, ...]:
         *map(str, counts),
         *days,
         date.today().isoformat(),
+        (partial and partial.failed_on) or "",
         *_own_words(),
     )
 
@@ -186,17 +252,21 @@ def _own_words() -> tuple[str, ...]:
 async def _refuse_leaks(session: Session, draft: Draft) -> None:
     """The last look at the files, after everything that should have taken values out."""
     files = dict(draft.files)
-    samples = await anyio.to_thread.run_sync(saved_samples, session)
-    plain = await anyio.to_thread.run_sync(only_settings, session)
-    found = await find_leaks(
-        session,
-        samples,
-        settings_only=plain,
-        files=files,
-        explained=draft.explained,
-        request=draft.request,
-    )
-    # Reading the samples has made the keys known here.
+    found: list[str] = []
+    if draft.compared:
+        samples = await anyio.to_thread.run_sync(saved_samples, session)
+        plain = await anyio.to_thread.run_sync(only_settings, session)
+        found = await find_leaks(
+            session,
+            samples,
+            settings_only=plain,
+            files=files,
+            explained=draft.explained,
+            request=draft.request,
+            sampled=draft.sampled,
+            without_key=draft.partial,
+        )
+    # Making the draft has made the keys known here.
     found += [name for name, text in files.items() if _has_key_or_address(text)]
     if found:
         names = " and ".join(sorted(set(found)))
@@ -276,7 +346,7 @@ def _write(session: Session, draft: Draft) -> None:
     consume_approval(root, approval, settings=settings)
     Journal(session).append(
         "report",
-        f"{'Updated' if draft.there else 'Wrote'} the report.",
+        _did(draft),
         by="user",
         approval=approval,
     )
@@ -317,13 +387,20 @@ def _replace(texts: Mapping[Path, str | None]) -> None:
 
 def _written(session: Session, draft: Draft, what: str) -> dict[str, Any]:
     folder = session.report_dir
-    message = f"{what} It lists {draft.fields} field{'' if draft.fields == 1 else 's'} and holds "
-    message += f"{draft.holds}. It is in the folder {folder}."
+    lists = f"It lists {draft.fields} field{'' if draft.fields == 1 else 's'} and holds"
+    if not draft.sampled:
+        lists = "It says where Scout stopped and what is known so far. It holds"
+    message = f"{what} {lists} {draft.holds}. It is in the folder {folder}."
     steps = [
         "Tell the person where the report is, that README.md in it is the page to read, and what "
         "is still open. Ask them to read it before they send that folder to their data team. Only "
         f"that folder: the rest of {session.workspace.root} holds real data."
     ]
+    if draft.partial:
+        steps.append(
+            "Say that it is incomplete, and what the data team would have to find out. If it can "
+            "be finished later, scout_report without incomplete replaces it."
+        )
     gone = [name for name, _ in draft.there if name not in dict(draft.files)]
     if gone:
         message += f" Deleted {' and '.join(gone)}, which the report no longer has."
@@ -333,11 +410,14 @@ def _written(session: Session, draft: Draft, what: str) -> dict[str, Any]:
             f"{' / '.join(draft.dropped)} Tell the person. If one is still open, give all again."
         )
     if draft.hidden:
-        message += (
-            " Something that looks like a key, an email address or a number of a person, or that "
-            "is in a personal field of the sample, was replaced by [hidden]."
+        what = "looks like a key, an email address or a number of a person"
+        if draft.compared:
+            what += ", or that is in a personal field of the sample,"
+        message += f" Something that {what} was replaced by [hidden]."
+        steps.append(
+            "Ask them to check the places that say [hidden]. If one was whom to ask, suggest "
+            "naming a team or a role instead."
         )
-        steps.append("Ask them to check the places that say [hidden].")
     if draft.kept:
         message += f" It still holds a personal value of the sample, in {kept_in(draft.kept)}."
         steps.append(

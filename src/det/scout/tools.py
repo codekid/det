@@ -26,7 +26,7 @@ from det.runtime.secrets import (
 from det.scaffold.init_source import init_source
 from det.scout.journal import By, Entry, Journal, undoable
 from det.scout.marks import load_marks, to_saved
-from det.scout.report.render import changed_since
+from det.scout.report.render import INCOMPLETE, changed_since
 from det.scout.samples import Sample, left_over, unfinished
 from det.scout.samples import saved as saved_samples
 from det.scout.sandbox import refuse_links
@@ -175,6 +175,11 @@ def find_setup(
     return session, from_config(overrides), options, None if ready else next_step
 
 
+def missing_steps(session: Session, saved: dict[str, Any]) -> tuple[str, ...]:
+    """The steps of the setup that aren't done."""
+    return tuple(step["step"] for step in _steps(session, saved)[0] if not step["done"])
+
+
 def only_settings(session: Session) -> bool:
     """Whether the source's plugin is what Scout wrote: a name, and no code of its own.
 
@@ -297,7 +302,15 @@ def _report(session: Session) -> dict[str, Any]:
             "Something changed since the last report. Offer to bring it up to date with "
             "scout_report, after a new scout_pull if the change affects the data."
         )
-    elif reports and not outdated:
+    elif reports and INCOMPLETE in reports[-1].summary:
+        next_step += f" An incomplete report is in the folder {session.report_dir}"
+        next_step += (
+            ", and is out of date. If the source still can't be finished, offer to bring it up to "
+            "date with scout_report and incomplete."
+            if outdated
+            else ". Once nothing is missing any more, scout_report writes a whole one."
+        )
+    elif reports and not outdated and done == len(steps):
         next_step = (
             f"The report is in the folder {session.report_dir}. If the data team has questions, "
             "change what is needed and write it again with scout_report."
