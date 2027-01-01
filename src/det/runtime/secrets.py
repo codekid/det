@@ -8,6 +8,7 @@ so a secret can never smuggle configuration (base_url, host) into a run.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -546,18 +547,45 @@ def read_keychain(name: str) -> str | None:
 
 def keychain_has(name: str) -> bool:
     """Whether the item exists. Reads attributes only, so no prompt and no value."""
+    return _keychain_attributes(name) is not None
+
+
+def _keychain_attributes(name: str) -> str | None:
+    """What the Keychain says about the item, with its dates but not its value."""
     completed = _security(
         ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", name],
         capture=True,
         timeout=10,
     )
     if completed.returncode == _KEYCHAIN_NOT_FOUND:
-        return False
+        return None
     if completed.returncode != 0:
         raise SecretError(
             f"keychain lookup of {name} failed (security exit {completed.returncode})"
         )
-    return True
+    return completed.stdout
+
+
+def secret_version(name: str, *, project_root: Path | None = None) -> str:
+    """Text that changes when *name* is saved again or removed, by any program.
+
+    Reads no value, so macOS doesn't prompt. Another name in the secrets file changes it too.
+    """
+    if (os.environ.get(name) or "").strip():
+        return "env"  # only this process can change it
+    backend = resolve_secrets_backend()
+    if backend == "keychain":
+        found = _keychain_attributes(name)
+        return "absent" if found is None else hashlib.sha256(found.encode()).hexdigest()
+    if backend == "file":
+        try:
+            about = secrets_file_path(project_root=project_root).stat()
+        except (FileNotFoundError, NotADirectoryError):
+            return "absent"
+        except OSError as exc:
+            raise SecretError(f"could not look at the secrets file: {type(exc).__name__}") from exc
+        return f"{about.st_ino}-{about.st_mtime_ns}-{about.st_size}"
+    return "absent"
 
 
 def remove_from_keychain(name: str) -> None:

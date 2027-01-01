@@ -18,9 +18,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -32,7 +33,7 @@ from anyio.streams.buffered import BufferedByteReceiveStream
 from det.errors import DetError
 from det.logging import get_logger, scrub_secrets
 from det.runtime.meta import resolve_interval
-from det.runtime.secrets import SecretError, secret_status
+from det.runtime.secrets import SecretError, invalidate_secret, secret_status, secret_version
 from det.scaffold.onboard import ONBOARD_STEPS, PiiMode
 from det.scout.journal import Entry, Journal
 from det.scout.plan import PullPlan
@@ -133,6 +134,73 @@ def _credential(session: Session, names: Sequence[str], env: Mapping[str, str]) 
         _check_name(name, env)
         if value := lookup(name):
             hide_value(value)
+            return {name: value}
+    return {}
+
+
+@dataclass
+class _Keys:
+    """What reading each key gave, for one report, and its ``secret_version`` then."""
+
+    until: float
+    found: dict[str, tuple[str, str | SecretError | None]] = field(default_factory=dict)
+
+
+_KEEP_SECONDS = 10 * 60  # as long as a question can be answered
+_keys: dict[tuple[Path, str], _Keys] = {}
+
+
+def keep_keys(session: Session, *, again: bool) -> None:
+    """Read each key only once until ``drop_keys``, because the Mac asks the person each time.
+
+    Only to hide them in a report: what goes to a website is always read from the key store.
+    *again* goes on with what was kept before a question.
+    """
+    about = (session.workspace.root, session.source_id)
+    if not again or about not in _keys:
+        _keys[about] = _Keys(time.monotonic() + _KEEP_SECONDS)
+
+
+def keep_for_answer(session: Session) -> None:
+    """Keep them while a question is open, and no longer if nobody answers it."""
+    about = (session.workspace.root, session.source_id)
+    if (keys := _keys.get(about)) is None:
+        return
+    keys.until = time.monotonic() + _KEEP_SECONDS
+
+    def too_late() -> None:
+        if _keys.get(about) is keys:
+            _keys.pop(about, None)
+
+    timer = threading.Timer(_KEEP_SECONDS, too_late)
+    timer.daemon = True
+    timer.start()
+
+
+def drop_keys(session: Session) -> None:
+    _keys.pop((session.workspace.root, session.source_id), None)
+
+
+def _key_to_hide(session: Session, names: Sequence[str], env: Mapping[str, str]) -> dict[str, str]:
+    """``_credential``, but from what is kept if there is any and it wasn't changed since."""
+    about = (session.workspace.root, session.source_id)
+    if (keys := _keys.get(about)) is None:
+        return _credential(session, names, env)
+    if time.monotonic() > keys.until:  # the person took long to answer
+        keys = _keys[about] = _Keys(time.monotonic() + _KEEP_SECONDS)
+    for name in names:
+        version = secret_version(name, project_root=session.workspace.root)  # before reading
+        before, value = keys.found.get(name, (None, None))
+        if before != version:
+            invalidate_secret(name)
+            try:
+                value = _credential(session, [name], env).get(name)
+            except SecretError as exc:  # the person may have said no: don't ask again
+                value = exc
+            keys.found[name] = (version, value)
+        if isinstance(value, SecretError):
+            raise value
+        if value:
             return {name: value}
     return {}
 
@@ -455,7 +523,7 @@ async def learn_keys(session: Session, names: Sequence[str]) -> bool:
     known = True
     for name in names:
         try:
-            await anyio.to_thread.run_sync(_credential, session, [name], env)
+            await anyio.to_thread.run_sync(_key_to_hide, session, [name], env)
         except SecretError:
             known = False
     return known
@@ -501,11 +569,13 @@ async def _read(
 ) -> dict[str, Any]:
     """*given* goes in by stdin: other programs can see what a process was started with."""
     unread = False
+    # A look at a sample is no part of a report whose question is still open.
+    read = _credential if job["task"] == "sample" else _key_to_hide
 
     async def credential(names: Sequence[str]) -> dict[str, str]:
         nonlocal unread
         try:
-            return await anyio.to_thread.run_sync(_credential, session, names, env)
+            return await anyio.to_thread.run_sync(read, session, names, env)
         except SecretError:
             if not without_key:
                 raise

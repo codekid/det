@@ -54,7 +54,14 @@ from det.scout.report.revisions import (
 )
 from det.scout.report.spec import SourceSpec, to_yaml
 from det.scout.report.transform import ACCEPTANCE, make_checks, make_sql, sql_file
-from det.scout.run import ScoutRunError, find_leaks, scrubbed
+from det.scout.run import (
+    ScoutRunError,
+    drop_keys,
+    find_leaks,
+    keep_for_answer,
+    keep_keys,
+    scrubbed,
+)
 from det.scout.samples import Sample, left_over
 from det.scout.samples import saved as saved_samples
 from det.scout.sandbox import refuse_links
@@ -128,6 +135,28 @@ async def report(
     *team_asked*: what the data team asked for after the last one.
     """
     session, _, _, left = await anyio.to_thread.run_sync(find_setup, workspace, source, {})
+    keep_keys(session, again=ctx.request_state is not None)
+    asking = False
+    try:
+        result = await _report(session, ctx, source, left, questions, incomplete, team_asked)
+        asking = isinstance(result, InputRequiredResult)  # the app calls again with the answer
+        return result
+    finally:
+        if asking:
+            keep_for_answer(session)
+        else:
+            drop_keys(session)
+
+
+async def _report(
+    session: Session,
+    ctx: Context,
+    source: str,
+    left: str | None,
+    questions: Sequence[str] | None,
+    incomplete: str | None,
+    team_asked: str | None,
+) -> Result:
     if incomplete is not None and not 0 < len(incomplete.strip()) <= _MAX_LENGTH:
         raise DetConfigError(
             f"Say in incomplete why the source can't be finished, in up to {_MAX_LENGTH} "

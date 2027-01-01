@@ -383,7 +383,10 @@ Recorded in spike #140 (PR #177), and tried again with MCP 2 and Scout's own con
     looking at the key passes too. A source with code of its own isn't checked, because that code could
     contact any website.
   - Scout reads a saved key only to use it, not to see whether there is one, so a look or a pull makes the Mac
-    ask once.
+    ask once. A report needs the key several times, to keep it out of the files. Scout remembers it in memory
+    for that, until the report is written or declined, or for ten minutes after its question. It never sends the
+    remembered key, and reads it again if the saved one was changed meanwhile, by any program. As before, each
+    key that was read stays in Scout's memory until it stops, to hide it in answers and logs.
   - Removing a key takes a second press. It deletes the key from the key store, but doesn't cancel it at the
     provider, and the page says so.
   - The key goes to the `security` tool on its input, never on a command line, where other programs could

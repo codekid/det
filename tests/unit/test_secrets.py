@@ -445,6 +445,29 @@ def test_store_keychain_deletes_then_adds_with_no_trusted_app(monkeypatch):
     assert calls[1][-1] == "-w"
 
 
+def test_secret_version_changes_with_the_saved_key(monkeypatch, tmp_path: Path):
+    monkeypatch.delenv("DET_EXAMPLE_API", raising=False)
+    monkeypatch.setenv("DET_SECRETS_BACKEND", "file")
+    monkeypatch.setenv("DET_SECRETS_FILE", str(tmp_path / "det.env"))
+    seen = [secrets_mod.secret_version("DET_EXAMPLE_API")]
+    for value in ("tok", "abc"):  # as long as the one before
+        write_secrets_file("DET_EXAMPLE_API", value)
+        seen += [secrets_mod.secret_version("DET_EXAMPLE_API")]
+        assert secrets_mod.secret_version("DET_EXAMPLE_API") == seen[-1]
+    assert len(set(seen)) == 3
+
+    items: dict[str, str | None] = {}
+    calls = _fake_keychain(monkeypatch, items)
+    assert secrets_mod.secret_version("DET_EXAMPLE_API") == "absent"
+    items["DET_EXAMPLE_API"] = "tok"
+    version = secrets_mod.secret_version("DET_EXAMPLE_API")
+    assert version != "absent" and "acct" not in version
+    assert all("-w" not in call and "-g" not in call for call in calls)
+    items["DET_EXAMPLE_API"] = None
+    with pytest.raises(SecretError, match="lookup"):
+        secrets_mod.secret_version("DET_EXAMPLE_API")
+
+
 def test_remove_from_keychain(monkeypatch):
     calls = _fake_keychain(monkeypatch, {"DET_EXAMPLE_API": "old"})
     secrets_mod.remove_from_keychain("DET_EXAMPLE_API")
