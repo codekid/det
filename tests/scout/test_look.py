@@ -16,7 +16,7 @@ from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import pytest
 
@@ -24,9 +24,10 @@ pytest.importorskip("mcp")
 import anyio
 from mcp import Client
 from mcp.types import ElicitResult
+from test_page import _send
 
 from det.mcp.api_probe import get_once
-from det.scout import confirm, look, run
+from det.scout import confirm, look, run, secrets_page
 from det.scout.server import create_server
 from det.scout.session import Session
 from det.scout.workspace import resolve_workspace
@@ -468,7 +469,7 @@ def test_the_question_says_where_a_name_leads(
 
     monkeypatch.setattr(confirm.socket, "getaddrinfo", look_up)
     for host in ("reports.mycompany.local:8443", "http://reports.mycompany.local"):
-        warning = anyio.run(confirm._where_it_leads, host)
+        warning = anyio.run(confirm.where_it_leads, host)
         assert says in warning and bool(warning) is bool(says)
 
 
@@ -478,7 +479,7 @@ def test_a_slow_lookup_does_not_hold_up_the_question(monkeypatch: pytest.MonkeyP
     start = time.monotonic()
 
     async def main() -> str:
-        warning = await confirm._where_it_leads("slow.example")
+        warning = await confirm.where_it_leads("slow.example")
         assert time.monotonic() - start < 2
         return warning
 
@@ -984,3 +985,236 @@ def test_a_slow_website_is_given_up_on_and_leaves_no_files(
     api.status = 503  # DET keeps trying
     assert "didn't answer within 4 seconds" in scout.error("scout_preview")
     assert api.asked and not list(temporary.iterdir())
+
+
+GOOD, WRONG = "made-up-good-51c8", "made-up-wrong-77fe"
+
+
+@pytest.fixture
+def key_page(scout: Scout, api: Api, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The addresses of the pages for the key of a website that only accepts GOOD."""
+    opened: list[str] = []
+
+    async def browser(url: str, _seconds: float) -> bool:
+        opened.append(url)
+        return True
+
+    monkeypatch.setattr(secrets_page, "open_browser", browser)
+    monkeypatch.setattr(secrets_page, "_pages", {})
+    monkeypatch.setenv("DET_SECRETS_BACKEND", "file")
+    monkeypatch.delenv("DET_SECRETS_FILE", raising=False)
+    monkeypatch.delenv("ACME_API_KEY")
+    api.wants = {"Authorization": f"Bearer {GOOD}"}
+    return opened
+
+
+def _type(url: str, key: str, action: str = "save") -> tuple[int, str]:
+    status, text, _ = _send(url, "POST", urlencode({"action": action, "key": key}))
+    assert GOOD not in text and WRONG not in text
+    return status, text
+
+
+def _kept(scout: Scout) -> str:
+    file = scout.root / ".env.secrets"
+    return file.read_text() if file.exists() else ""
+
+
+def test_a_key_is_checked_before_it_replaces_another(
+    scout: Scout, api: Api, key_page: list[str], capfd: pytest.CaptureFixture[str]
+) -> None:
+    told = [scout.ok("scout_connect_secret")]
+    assert f"sends a new key to {api.site} once" in told[0]["next_step"] and not api.asked
+    page = _send(key_page[0])[1]
+    assert f"Check with {api.site} and save it" in page and "private address" in page
+    status, text = _type(key_page[0], WRONG)
+    assert status == 400 and "accept this key (HTTP 401)" in text and "without a check" in text
+    assert api.keys == [f"Bearer {WRONG}"] and _kept(scout) == "" and not confirm._allowed
+    told.append(scout.ok("scout_status"))
+    assert "check of the new key failed" in told[-1]["key_page"]
+
+    assert _type(key_page[0], GOOD)[0] == 200 and GOOD in _kept(scout)
+    told.append(scout.ok("scout_status"))
+    assert "refuse it" in told[-1]["key_page"]
+    told.append(scout.ok("scout_inspect"))  # the page was the yes
+    assert scout.questions == [] and api.keys[1:] == [f"Bearer {GOOD}"] * 2
+
+    scout.ok("scout_connect_secret")
+    assert _type(key_page[1], WRONG)[0] == 400
+    assert _type(key_page[1], "", "cancel")[0] == 200
+    assert GOOD in _kept(scout) and WRONG not in _kept(scout)
+    out = capfd.readouterr()
+    files = b"".join(v for k, v in scout.files().items() if not k.endswith(".env.secrets"))
+    everything = f"{json.dumps(told)}{out.out}{out.err}{files!r}"
+    assert GOOD not in everything and WRONG not in everything
+
+
+def test_a_key_can_be_saved_although_its_check_failed(
+    scout: Scout, api: Api, key_page: list[str]
+) -> None:
+    api.status = 503
+    api.wants = {}
+    scout.ok("scout_connect_secret")
+    assert _type(key_page[0], "", "anyway")[0] == 400  # there is none yet
+    status, text = _type(key_page[0], GOOD)
+    assert status == 400 and "tell whether the key works" in text and "HTTP 503" in text
+    assert _type(key_page[0], "", "anyway")[0] == 200
+    assert GOOD in _kept(scout) and len(api.asked) == 1
+    assert "refuse" not in scout.ok("scout_status")["key_page"]
+    assert (scout.root, "ACME_API_KEY", api.site) in confirm._allowed
+
+
+def test_a_key_that_was_never_sent_is_asked_about(
+    scout: Scout, api: Api, key_page: list[str]
+) -> None:
+    scout.ok("scout_connect_secret")
+    _type(key_page[0], WRONG)
+    assert _type(key_page[0], GOOD, "anyway")[0] == 200 and GOOD in _kept(scout)
+    assert api.keys == [f"Bearer {WRONG}"] and not confirm._allowed
+
+
+def test_a_key_isnt_sent_to_a_website_the_page_didnt_name(
+    scout: Scout, api: Api, other: Api, key_page: list[str]
+) -> None:
+    scout.ok("scout_connect_secret")
+    scout.set(website=f"https://{other.site}")
+    status, text = _type(key_page[0], GOOD)
+    assert status == 400 and "didn&#x27;t send it" in text
+    assert not api.asked and not other.asked and _kept(scout) == ""
+    # Saving it is no yes to a website that it was never sent to.
+    assert _type(key_page[0], "", "anyway")[0] == 200 and GOOD in _kept(scout)
+    assert not confirm._allowed
+
+
+def test_cancel_stops_a_key_that_is_being_checked(
+    scout: Scout, api: Api, key_page: list[str]
+) -> None:
+    asked, go_on = threading.Event(), threading.Event()
+
+    def slow(_: dict[str, str]) -> Any:
+        asked.set()
+        go_on.wait(10)
+        return []
+
+    api.bodies["/v1/widgets"] = slow
+    scout.ok("scout_connect_secret")
+    replies: dict[str, tuple[int, str]] = {}
+
+    def press(action: str, key: str) -> None:
+        replies[action] = _type(key_page[0], key, action)
+
+    clicks = [threading.Thread(target=press, args=a) for a in (("save", GOOD), ("cancel", ""))]
+    clicks[0].start()
+    assert asked.wait(30)
+    clicks[1].start()
+    for click in clicks:  # without waiting for the website
+        click.join(8)
+        assert not click.is_alive()
+    go_on.set()
+    assert "nothing was changed" in replies["cancel"][1] and _kept(scout) == ""
+    assert "cancelled" in scout.ok("scout_status")["key_page"] and not confirm._allowed
+
+
+def test_a_key_isnt_sent_after_cancel(
+    scout: Scout, api: Api, key_page: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancel is pressed before the request, while Scout still plans it."""
+    scout.ok("scout_connect_secret")
+    planning, real = threading.Event(), look.plan_check
+
+    async def slow(*given: Any) -> Any:
+        planning.set()
+        await anyio.sleep(3)
+        return await real(*given)
+
+    monkeypatch.setattr(look, "plan_check", slow)
+    save = threading.Thread(target=_type, args=(key_page[0], GOOD))
+    save.start()
+    assert planning.wait(10)
+    assert "nothing was changed" in _type(key_page[0], "", "cancel")[1]
+    save.join(10)
+    assert not save.is_alive() and not api.asked and _kept(scout) == ""
+
+
+def test_a_no_counts_although_a_new_key_was_saved_meanwhile(scout: Scout, api: Api) -> None:
+    """The key's page is a yes, but the person then declines the question from before."""
+    session = Session(resolve_workspace(), SOURCE)
+    scout.answer = NO
+
+    class Replaced(list[str]):
+        def append(self, question: str) -> None:
+            super().append(question)
+            confirm.forget_key(session, "ACME_API_KEY")
+            confirm.allow_key(session, "ACME_API_KEY", api.site)
+
+    scout.questions = Replaced()
+    assert "wasn't sent" in scout.ok("scout_inspect")["message"] and not api.asked
+
+
+def test_a_redirect_doesnt_get_the_key(
+    scout: Scout, api: Api, other: Api, key_page: list[str]
+) -> None:
+    api.moved_to, api.wants = other.site, {}
+    scout.ok("scout_connect_secret")
+    assert _type(key_page[0], GOOD)[0] == 400 and not other.asked and _kept(scout) == ""
+
+
+def test_no_check_for_a_source_with_its_own_code(
+    scout: Scout, api: Api, key_page: list[str]
+) -> None:
+    plugin = scout.root / "src/det/sources/acme/widgets.py"
+    if not plugin.exists():
+        plugin = next(scout.root.rglob("widgets.py"))
+    plugin.write_text(plugin.read_text() + "\nprint('own code')\n")
+    scout.ok("scout_connect_secret")
+    page = _send(key_page[0])[1]
+    assert "Check with" not in page and "asks you before" in page
+    assert _type(key_page[0], GOOD)[0] == 200 and not api.asked and GOOD in _kept(scout)
+
+
+def test_the_saved_key_isnt_read_to_replace_it(
+    scout: Scout, api: Api, key_page: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Mac would ask the person about it, for no reason they could see."""
+    scout.ok("scout_connect_secret")
+    assert _type(key_page[0], GOOD)[0] == 200
+
+    def read(*_: Any, **__: Any) -> None:
+        raise AssertionError("read the saved key")
+
+    monkeypatch.setattr(run, "_credential", read)
+    scout.ok("scout_connect_secret")
+    assert f"Check with {api.site} and replace it" in _send(key_page[1])[1]
+    assert _type(key_page[1], WRONG)[0] == 400 and _type(key_page[1], GOOD)[0] == 200
+
+
+def test_a_look_reads_the_key_once_and_only_after_the_yes(
+    scout: Scout, api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each read is a pop-up on a Mac."""
+    reads: list[int] = []
+    real = run._credential
+
+    def read(*given: Any) -> dict[str, str]:
+        reads.append(len(scout.questions))
+        return real(*given)
+
+    monkeypatch.setattr(run, "_credential", read)
+    scout.answer = NO
+    scout.ok("scout_inspect")
+    assert reads == [] and not api.asked
+    scout.answer = YES
+    scout.ok("scout_inspect")
+    scout.ok("scout_inspect")
+    assert reads == [2, 2] and len(api.asked) == 2
+
+
+def test_a_refused_key_doesnt_take_back_the_yes_to_the_saved_one(
+    scout: Scout, api: Api, key_page: list[str]
+) -> None:
+    scout.ok("scout_connect_secret")
+    _type(key_page[0], GOOD)
+    scout.ok("scout_connect_secret")
+    _type(key_page[1], WRONG)
+    _type(key_page[1], "", "cancel")
+    scout.ok("scout_inspect")
+    assert scout.questions == [] and api.keys[-1] == f"Bearer {GOOD}"

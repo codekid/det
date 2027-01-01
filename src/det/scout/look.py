@@ -17,7 +17,7 @@ import anyio.to_thread
 from mcp.server.mcpserver import Context
 from mcp.types import InputRequiredResult
 
-from det.errors import DetConfigError
+from det.errors import DetConfigError, DetError
 from det.scout.confirm import declined, may_contact, refuse_private_number
 from det.scout.looks import note
 from det.scout.plan import PullPlan
@@ -164,6 +164,52 @@ async def preview(
     }
 
 
+async def plan_check(session: Session, options: Mapping[str, Any], name: str) -> PullPlan | None:
+    """What a check of a new key would contact. None if Scout can't check one safely."""
+    if not await anyio.to_thread.run_sync(only_settings, session):
+        return None
+    day, _ = _days(None, None)
+    try:
+        plan = await _plan(session, options, day, day, new_key=name)
+    except DetError:
+        return None
+    return plan if plan.credential == name else None
+
+
+async def check_key(
+    workspace: Workspace, source: str, name: str, host: str, key: str
+) -> tuple[bool, str | None]:
+    """Send *key*, which isn't saved yet, to *host* once.
+
+    Whether the website surely got it, and what went wrong, for the person.
+    The caller has the person's yes for this key, name and website.
+    """
+    session, _, options, _ = await anyio.to_thread.run_sync(find_setup, workspace, source, {})
+    plan = await plan_check(session, options, name)
+    if plan is None or plan.host != host:
+        return False, (
+            "Scout couldn't check the key and didn't send it. The source's settings may have "
+            "changed since this page was opened: ask for a new page in your AI app."
+        )
+    status = kind = None
+    try:
+        status = (await look(session, plan, "inspect", options=options, typed=key))["status"]
+    except DetError as exc:
+        status, kind = exc.details.get("status"), exc.details.get("type")
+        if not isinstance(status, int) or 200 <= status < 300:
+            found = website_problem(host, name, kind=kind)
+            why = found["message"] if found else f"The request to {host} failed."
+            if exc.code == "scout_no_answer":
+                why = f"{host} didn't answer in time."
+            return isinstance(status, int), f"Scout couldn't tell whether the key works. {why}"
+    if status in (401, 403):
+        problem = f"{host} didn't accept this key (HTTP {status}). Check that you copied all of it."
+        return True, problem
+    if found := website_problem(host, name, status=status):
+        return True, f"Scout couldn't tell whether the key works. {found['message']}"
+    return True, None
+
+
 def _trying(changes: Mapping[str, Any], saved: Mapping[str, Any]) -> str:
     """What was other than the saved settings, without saying what it was.
 
@@ -237,13 +283,20 @@ async def _ask_api(
         return found
 
 
-async def _plan(session: Session, options: Mapping[str, Any], first: date, last: date) -> PullPlan:
+async def _plan(
+    session: Session,
+    options: Mapping[str, Any],
+    first: date,
+    last: date,
+    new_key: str | None = None,
+) -> PullPlan:
     plan = await plan_pull(
         session,
         interval_start=first.isoformat(),
         interval_end=(last + timedelta(days=1)).isoformat(),
         options=options,
         settings_only=True,
+        new_key=new_key,
     )
     if plan.host is None:
         raise _own_code()

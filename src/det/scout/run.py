@@ -32,7 +32,7 @@ from anyio.streams.buffered import BufferedByteReceiveStream
 from det.errors import DetError
 from det.logging import get_logger, scrub_secrets
 from det.runtime.meta import resolve_interval
-from det.runtime.secrets import SecretError
+from det.runtime.secrets import SecretError, secret_status
 from det.scaffold.onboard import ONBOARD_STEPS, PiiMode
 from det.scout.journal import Entry, Journal
 from det.scout.plan import PullPlan
@@ -137,6 +137,15 @@ def _credential(session: Session, names: Sequence[str], env: Mapping[str, str]) 
     return {}
 
 
+def _is_saved(session: Session, name: str, env: Mapping[str, str]) -> bool:
+    """Whether *name* has a key, without reading it: the Mac asks the person about each read."""
+    _check_name(name, env)
+    found = secret_status(name, project_root=session.workspace.root)
+    if not found["set"] and (problem := found.get(f"{found['backend']}_error")):
+        raise SecretError(problem)
+    return found["set"]
+
+
 async def plan_pull(
     session: Session,
     *,
@@ -147,12 +156,14 @@ async def plan_pull(
     options: Mapping[str, Any] | None = None,
     settings_only: bool = False,
     pages: int | None = None,
+    new_key: str | None = None,
 ) -> PullPlan:
     """Work out what a pull would do, for a person to confirm. Scout writes nothing here.
 
     For a ``look``, *options* replace saved source options (give it the same ones).
     *settings_only* leaves the plugin's file alone: the caller has checked it has no code.
     *pages* makes the pull a sample.
+    *new_key* is the name of a key that the person is about to enter. No saved key is read here.
 
     In a process of its own too, because it loads the source's plugin. That process gets no
     secrets.
@@ -188,17 +199,25 @@ async def plan_pull(
     if found is None:
         raise _died()
     credentials, needs_key = found.pop("credentials"), found.pop("needs_key")
-    saved = await anyio.to_thread.run_sync(_credential, session, credentials, env)
-    if credentials and needs_key and not saved:
+    if new_key is None:
+        credential = None
+        for name in credentials:  # the first one, like DET's own lookup
+            if await anyio.to_thread.run_sync(_is_saved, session, name, env):
+                credential = name
+                break
+    else:
+        _check_name(new_key, env)
+        credential = new_key if new_key in credentials else None
+    if credentials and needs_key and not credential:
         raise _not_saved(credentials[0])
     for name in secrets:
-        if not await anyio.to_thread.run_sync(_credential, session, [name], env):
+        if not await anyio.to_thread.run_sync(_is_saved, session, name, env):
             raise _not_saved(name)
     plan = PullPlan(
         interval_start=interval_start,
         interval_end=interval_end,
         pii=pii,
-        credential=next(iter(saved), None),
+        credential=credential,
         secrets=tuple(secrets),
         pages=pages,
         settings_only=settings_only,
@@ -334,8 +353,11 @@ async def look(
     task: Literal["inspect", "preview"],
     *,
     options: Mapping[str, Any] | None = None,
+    typed: str | None = None,
 ) -> dict[str, Any]:
     """Ask the source's API once and describe the answer (``_look``). Saves nothing.
+
+    *typed* is a key to send instead of the saved one, which isn't read then.
 
     *plan* must be made with the same *options*. The caller has asked whether Scout may
     contact its website, with the key in it.
@@ -362,7 +384,9 @@ async def look(
             async with _worker(session, job, env, subprocess.DEVNULL) as process:
                 async for event in _events(process):
                     if "credential" in event:
-                        await _give_credential(session, plan, process, event["credential"], env)
+                        await _give_credential(
+                            session, plan, process, event["credential"], env, typed
+                        )
                     if "result" in event:
                         return event["result"]
     if limit.cancelled_caught:
@@ -576,11 +600,22 @@ def start_over(session: Session, runs: Sequence[str]) -> Entry:
 
 
 async def _give_credential(
-    session: Session, plan: PullPlan, process: Process, asked: list[str], env: Mapping[str, str]
+    session: Session,
+    plan: PullPlan,
+    process: Process,
+    asked: list[str],
+    env: Mapping[str, str],
+    typed: str | None = None,
 ) -> None:
     # Only the confirmed one, even if another it asks for is saved.
     names = [name for name in asked if name == plan.credential]
-    found = await anyio.to_thread.run_sync(_credential, session, names, env)
+    if typed is None:
+        found = await anyio.to_thread.run_sync(_credential, session, names, env)
+    else:
+        for name in names:
+            _check_name(name, env)
+        hide_value(typed)
+        found = dict.fromkeys(names, typed)
     await _send(process, found)
 
 

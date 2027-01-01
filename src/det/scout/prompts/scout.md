@@ -49,7 +49,8 @@ key, help the person find where the tool gives one out, and suggest one that can
 they have it at hand, say that a page will open in their browser for it, and use
 scout_connect_secret. When they say it is done, check with scout_status. If the page can't be used,
 give them the exact command from next_step, to run in their own terminal, or suggest asking a
-colleague for help. Use the same page if they want to replace the key later.
+colleague for help. The page checks the key with the website before it saves it. Use the same page if they want to
+replace or remove the key later.
 
 ### 3. Explore
 

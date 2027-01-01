@@ -75,7 +75,7 @@ def no_lookups(monkeypatch: pytest.MonkeyPatch) -> None:
     async def public(_host: str) -> str:
         return ""
 
-    monkeypatch.setattr(confirm, "_where_it_leads", public)
+    monkeypatch.setattr(confirm, "where_it_leads", public)
 
 
 @pytest.fixture

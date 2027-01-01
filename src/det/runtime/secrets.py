@@ -458,6 +458,25 @@ def write_secrets_file(
     # The reader splits on every str.splitlines() boundary (\u2028, \x0b, ...), not just \n.
     if not text or len(text.splitlines()) != 1:
         raise SecretPayloadError(f"{name}: secret must be one non-empty line")
+    # The reader strips exactly one outer quote pair, so single-quoting round-trips any value.
+    return _rewrite_secrets_file(name, f"{name}='{text}'", env=env, project_root=project_root)
+
+
+def remove_from_secrets_file(
+    name: str,
+    *,
+    env: Mapping[str, str] | None = None,
+    project_root: Path | None = None,
+) -> Path:
+    """Take *name* out of the secrets file. Fine if it isn't there."""
+    if not looks_like_secret_name(name):
+        raise ValueError(f"secret name must look like DET_EXAMPLE_API, got {name!r}")
+    return _rewrite_secrets_file(name, None, env=env, project_root=project_root)
+
+
+def _rewrite_secrets_file(
+    name: str, new_line: str | None, *, env: Mapping[str, str] | None, project_root: Path | None
+) -> Path:
     target = secrets_file_path(env=env, project_root=project_root)
     target.parent.mkdir(parents=True, exist_ok=True)
     # Check and write the canonical path: git check-ignore rejects symlinked spellings.
@@ -470,8 +489,7 @@ def write_secrets_file(
     with _FILE_LOCK:
         lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
         kept = [line for line in lines if not line.strip().startswith(f"{name}=")]
-        # The reader strips exactly one outer quote pair, so single-quoting round-trips any value.
-        body = "\n".join([*kept, f"{name}='{text}'"]) + "\n"
+        body = "".join(f"{line}\n" for line in (*kept, new_line) if line is not None)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -542,6 +560,26 @@ def keychain_has(name: str) -> bool:
     return True
 
 
+def remove_from_keychain(name: str) -> None:
+    """Delete the item, with every "Always Allow" given for it. Fine if there is none."""
+    if not looks_like_secret_name(name):
+        raise ValueError(f"secret name must look like DET_EXAMPLE_API, got {name!r}")
+    _delete_from_keychain(name, "remove")
+
+
+def _delete_from_keychain(name: str, why: str) -> bool:
+    """Whether there was one. *why* is for the error."""
+    deleted = _security(
+        ["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", name],
+        capture=True,
+        timeout=30,
+    )
+    if deleted.returncode not in (0, _KEYCHAIN_NOT_FOUND):
+        raise SecretError(f"keychain: could not {why} {name} (security exit {deleted.returncode})")
+    invalidate_secret(name)
+    return deleted.returncode == 0
+
+
 def store_keychain(name: str, value: str | None = None) -> None:
     """
     Replace the item; `security` itself prompts for the value on the TTY.
@@ -560,16 +598,7 @@ def store_keychain(name: str, value: str | None = None) -> None:
         raise SecretPayloadError(f"{name}: secret must be one line of plain characters")
     if value is not None and len(value) > KEYCHAIN_MAX_LEN:
         raise SecretPayloadError(f"{name}: secret is longer than {KEYCHAIN_MAX_LEN} characters")
-    deleted = _security(
-        ["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", name],
-        capture=True,
-        timeout=30,
-    )
-    if deleted.returncode not in (0, _KEYCHAIN_NOT_FOUND):
-        raise SecretError(
-            f"keychain: could not replace {name} (security exit {deleted.returncode})"
-        )
-    invalidate_secret(name)
+    deleted = _delete_from_keychain(name, "replace")
     if value is None:
         completed = _security(
             ["add-generic-password", "-s", KEYCHAIN_SERVICE, "-a", name, "-T", "", "-w"],
@@ -584,7 +613,7 @@ def store_keychain(name: str, value: str | None = None) -> None:
         completed = _security(["-i"], capture=True, timeout=60, typed=f"{add}\n")
     if completed.returncode != 0:
         removed = ""
-        if deleted.returncode == 0:
+        if deleted:
             removed = " (the previous item was already removed; re-run to store it)"
         raise SecretError(
             f"keychain write of {name} failed (security exit {completed.returncode}){removed}"

@@ -168,7 +168,7 @@ async def confirm_and_pull(
         # Don't ask about a pull that would be refused.
         pull_argv(session, plan)
         refuse_private_number(plan)
-        question = describe(session, plan, await _where_it_leads(plan.host) if plan.host else "")
+        question = describe(session, plan, await where_it_leads(plan.host) if plan.host else "")
         if _form_needs_second_call(ctx):
             return _question(session, plan, question, _PULL)
         before = _keys_so_far(session, plan)
@@ -213,15 +213,17 @@ async def may_contact(session: Session, ctx: Context, plan: PullPlan) -> bool | 
     if plan.host is None:  # its own code decides, so there is no website to ask about
         return False
     ask = _SEND_KEY if plan.credential else _CONTACT
-    if ctx.request_state is not None and (answered := _take(session, ctx, ctx.request_state, ask)):
-        shown, agreed = answered
-        if not agreed:
+    if ctx.request_state is not None:
+        answered = _take(session, ctx, ctx.request_state, ask)
+        # A no counts even if the question is no longer open: a new key's page may have been a yes.
+        if not (answered[1] if answered else _says_yes(ctx, ask)):
             return False
-        _allow(session, shown)
+        if answered:
+            _allow(session, answered[0])
     # A used or old ticket lands here too: this only reads, so asking again does no harm.
     if (session.workspace.root, plan.credential, plan.host) in _allowed:
         return True
-    question = describe_contact(session, plan, await _where_it_leads(plan.host))
+    question = describe_contact(session, plan, await where_it_leads(plan.host))
     if _form_needs_second_call(ctx):
         return _question(session, plan, question, ask)
     before = _keys_so_far(session, plan)
@@ -445,6 +447,12 @@ def forget_key(session: Session, name: str) -> None:
     _allowed.difference_update([one for one in list(_allowed) if one[:2] == (root, name)])
 
 
+def allow_key(session: Session, name: str, host: str) -> None:
+    """The person agreed on the key's own page, which says so, to send the new key to *host*."""
+    for credential in (name, None):
+        _allowed.add((session.workspace.root, credential, host))
+
+
 def _key_names(plan: PullPlan) -> list[str]:
     return [name for name in (plan.credential, *plan.secrets) if name]
 
@@ -479,7 +487,7 @@ def describe_contact(session: Session, plan: PullPlan, warning: str = "") -> str
     )
 
 
-async def _where_it_leads(host: str) -> str:
+async def where_it_leads(host: str) -> str:
     """A warning if *host* leads to a private address, or if Scout can't tell."""
     name = urlsplit(host_url(host)).hostname
     found: list[Any] = []
@@ -601,13 +609,17 @@ def _take(session: Session, ctx: Context, ticket: str, ask: _Ask) -> tuple[Any, 
     asked, shown_for, plan, deadline = _shown.pop(ticket, (None, None, None, 0))
     if plan is None or (asked, shown_for) != (ask, session) or time.monotonic() > deadline:
         return None
+    return plan, _says_yes(ctx, ask)
+
+
+def _says_yes(ctx: Context, ask: _Ask) -> bool:
     answer = (ctx.input_responses or {}).get(ask.name)
     if not isinstance(answer, ElicitResult) or answer.action != "accept":
-        return plan, False
+        return False
     try:
-        return plan, ask.form.model_validate(answer.content or {}).answer == ask.yes
+        return ask.form.model_validate(answer.content or {}).answer == ask.yes
     except ValidationError:  # accepted, but without a usable answer
-        return plan, False
+        return False
 
 
 async def _ask(ctx: Context, question: str, ask: _Ask) -> bool:

@@ -445,6 +445,31 @@ def test_store_keychain_deletes_then_adds_with_no_trusted_app(monkeypatch):
     assert calls[1][-1] == "-w"
 
 
+def test_remove_from_keychain(monkeypatch):
+    calls = _fake_keychain(monkeypatch, {"DET_EXAMPLE_API": "old"})
+    secrets_mod.remove_from_keychain("DET_EXAMPLE_API")
+    secrets_mod.remove_from_keychain("DET_ABSENT_API")
+    assert [c[1] for c in calls] == ["delete-generic-password"] * 2
+    _fake_keychain(monkeypatch, {"DET_EXAMPLE_API": None})
+    with pytest.raises(SecretError, match="could not remove"):
+        secrets_mod.remove_from_keychain("DET_EXAMPLE_API")
+    with pytest.raises(ValueError, match="secret name"):
+        secrets_mod.remove_from_keychain("not a name")
+
+
+def test_remove_from_secrets_file(monkeypatch, tmp_path: Path):
+    file = tmp_path / "det.env"
+    monkeypatch.setenv("DET_SECRETS_FILE", str(file))
+    write_secrets_file("DET_EXAMPLE_API", "tok")
+    write_secrets_file("DET_EXAMPLE_API_2", "tok2")
+    secrets_mod.remove_from_secrets_file("DET_EXAMPLE_API")
+    assert file.read_text() == "DET_EXAMPLE_API_2='tok2'\n"
+    secrets_mod.remove_from_secrets_file("DET_EXAMPLE_API_2")
+    assert file.read_text() == "" and file.stat().st_mode & 0o077 == 0
+    with pytest.raises(ValueError, match="secret name"):
+        secrets_mod.remove_from_secrets_file("not a name")
+
+
 def test_names_saved_at_once_are_all_kept(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("DET_SECRETS_FILE", str(tmp_path / "det.env"))
     real = secrets_mod.tempfile.mkstemp

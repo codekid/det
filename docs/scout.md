@@ -368,7 +368,7 @@ Recorded in spike #140 (PR #177), and tried again with MCP 2 and Scout's own con
 - **Where keys are.** `det-scout` looks in the Keychain on macOS and in `~/DET Scout/.env.secrets`
   elsewhere, as well as in its environment, unless `DET_SECRETS_BACKEND` says otherwise.
 - **Secrets never reach the model.** `scout_connect_secret` opens a one-time page (`secrets_page.py`)
-  where the person enters or replaces a key. It goes from there to the key store, and the model only
+  where the person enters, replaces or removes a key. It goes from there to the key store, and the model only
   hears whether one was saved.
   - Always the page, also in apps with forms, because an answer in a form passes through the app.
   - The page is built like the fallback page: a random address the model never gets, for this computer
@@ -376,21 +376,30 @@ Recorded in spike #140 (PR #177), and tried again with MCP 2 and Scout's own con
     because an app would give up first. `scout_status` says how it went (`key_page`).
   - The tool takes the source and not the name of a key. The AI could still save another name with `scout_set`,
     so the page names the key and warns before one is replaced.
-  - Scout only writes to the key store when the person presses the button, never by itself.
+  - Scout only changes the key store when the person presses a button, never by itself.
+  - Before a key is saved, the page sends it to the website once, so that a refused key doesn't replace a good
+    one. The page names the website, and pressing the button is the yes to use the key there until Scout
+    restarts. If the check fails, the person can try again or save the key anyway. An API that answers without
+    looking at the key passes too. A source with code of its own isn't checked, because that code could
+    contact any website.
+  - Scout reads a saved key only to use it, not to see whether there is one, so a look or a pull makes the Mac
+    ask once.
+  - Removing a key takes a second press. It deletes the key from the key store, but doesn't cancel it at the
+    provider, and the page says so.
   - The key goes to the `security` tool on its input, never on a command line, where other programs could
     see it. That limits a key to 1,500 characters.
-  - Names in the Keychain are shared with other DET projects, so the page says when a key would be replaced. It
-    looks again when the button is pressed.
+  - Names in the Keychain are shared with other DET projects, so the page says when a key would be replaced or
+    removed. It looks again when the button is pressed.
   - If a website sends the saved key back, not even its shape is shown. Two exceptions: a sample from before
     the key was replaced can show the old one's shape, until `scout_reset` deletes it, and so can a source with
     code of its own, because its process never gets the key to compare with.
-  - A new key is a new question: Scout asks again before it first sends it to the website. A yes to a question
+  - A new key needs a new yes: the one on the page, or else Scout asks before it first sends the key. A yes to a question
     from before the key was saved doesn't count.
   - A key in the app's own environment wins over a saved one, so no page is opened then.
 - **What this doesn't stop.** An AI that controls the browser or the screen could see the page, and one that can
   read files could read a secrets file. When the Mac asks whether `security` may use a key, **Always Allow lets
   other programs, including an AI with a terminal, read it without asking**. Scout can't block that button.
-  Replacing the key takes the permission away again. Scout doesn't rely on Touch ID, because an
+  Replacing or removing the key takes the permission away again. Scout doesn't rely on Touch ID, because an
   organization may not allow it.
 - **No production commands.** Scout never runs `det migrate`, prune, Airflow, or
   writes to the project lake or to any other DET project.
