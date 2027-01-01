@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,7 +17,7 @@ from test_report import WRITE, _files
 from test_sample import PULL, _session, pulled, pulled_once  # noqa: F401
 
 from det.runtime.secrets import SecretError, source_secret_names
-from det.scout import look, run
+from det.scout import confirm, look, run
 from det.scout.journal import Entry, Journal
 from det.scout.looks import progress
 from det.scout.report.partial import Partial
@@ -353,3 +354,156 @@ def test_the_status_after_a_look_changed_an_incomplete_report(scout: Scout, api:
     scout.answer = WRITE
     scout.ok("scout_report", incomplete=WHY)
     assert "out of date" not in scout.ok("scout_status")["next_step"]
+
+
+@pytest.fixture
+def reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The names that were looked up in the key store. Each is a pop-up on a Mac if it is there."""
+    asked: list[str] = []
+    real = run._credential
+
+    def read(session: Any, names: Any, env: Any) -> dict[str, str]:
+        found = real(session, names, env)
+        asked.extend(found)
+        return found
+
+    monkeypatch.setattr(run, "_credential", read)
+    return asked
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+@pytest.mark.parametrize("agrees", [True, False])
+def test_a_report_reads_the_key_once(
+    pulled: Scout, reads: list[str], mode: str, agrees: bool
+) -> None:
+    pulled.mode, pulled.answer = mode, WRITE if agrees else NO
+    found = pulled.ok("scout_report")
+    assert ("Wrote the report" in found["message"]) == agrees
+    assert reads == ["ACME_API_KEY"] and run._keys == {}
+    pulled.ok("scout_report")  # the next one looks again
+    assert reads == ["ACME_API_KEY"] * 2 and run._keys == {}
+
+
+def test_a_report_on_a_page_reads_the_key_once(
+    pulled: Scout, reads: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def page(*_: Any, **__: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(confirm, "ask_in_browser", page)
+    pulled.answer = None  # an app without forms
+    assert "Wrote the report" in pulled.ok("scout_report")["message"]
+    assert reads == ["ACME_API_KEY"] and run._keys == {}
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_a_refused_pop_up_isnt_shown_again_for_the_same_report(
+    pulled: Scout, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    asked: list[Any] = []
+
+    def denied(_session: Any, names: Any, _env: Any) -> dict[str, str]:
+        asked.append(names)
+        raise SecretError("denied")
+
+    monkeypatch.setattr(run, "_credential", denied)
+    pulled.mode, pulled.answer = mode, WRITE
+    pulled.ok("scout_report", incomplete="The key can't be read")
+    assert asked == [["ACME_API_KEY"]]
+    assert "SecretError" in pulled.error("scout_report")
+    assert len(asked) == 2 and run._keys == {}  # a new try asks again
+
+
+@pytest.fixture
+def in_a_file(pulled: Scout, monkeypatch: pytest.MonkeyPatch) -> Path:
+    file = pulled.root / ".env.secrets"
+    monkeypatch.setenv("DET_SECRETS_BACKEND", "file")
+    monkeypatch.delenv("DET_SECRETS_FILE", raising=False)
+    monkeypatch.delenv("ACME_API_KEY")
+    file.write_text(f"ACME_API_KEY={KEY}\n")
+    return file
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_a_key_changed_by_another_program_during_the_question_is_read_again(
+    pulled: Scout, in_a_file: Path, reads: list[str], mode: str
+) -> None:
+    new = "another-made-up-key-3c"
+
+    class Replaced(list[str]):
+        def append(self, question: str) -> None:
+            super().append(question)
+            in_a_file.write_text(f"ACME_API_KEY={new}\n")
+
+    pulled.questions, pulled.mode, pulled.answer = Replaced(), mode, WRITE
+    _, text = pulled.call("scout_report", questions=[f"Is {new} the right one?"])
+    assert reads == ["ACME_API_KEY"] * 2 and run._keys == {}
+    assert new not in text and new not in "".join(_files(pulled).values())
+
+
+def test_a_sample_doesnt_use_what_an_open_report_remembers(
+    pulled: Scout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Such as a pop-up that was refused: the person must be able to allow it now."""
+    session, real = _session(), run._credential
+
+    def denied(*_: Any) -> dict[str, str]:
+        raise SecretError("denied")
+
+    run.keep_keys(session, again=False)
+    monkeypatch.setattr(run, "_credential", denied)
+    with pytest.raises(SecretError):
+        run._key_to_hide(session, ["ACME_API_KEY"], {})
+    monkeypatch.setattr(run, "_credential", real)
+    with pytest.raises(SecretError):
+        run._key_to_hide(session, ["ACME_API_KEY"], {})
+    pulled.ok("scout_sample")
+    run.drop_keys(session)
+
+
+def test_a_kept_key_expires_and_is_never_sent(
+    pulled: Scout, reads: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = _session()
+    run.keep_keys(session, again=False)
+    assert run._key_to_hide(session, ["ACME_API_KEY"], {}) and len(reads) == 1
+    pulled.answer = YES
+    pulled.ok("scout_inspect")
+    assert len(reads) == 2  # from the key store, not what was kept
+    run._key_to_hide(session, ["ACME_API_KEY"], {})
+    assert len(reads) == 2
+    later = time.monotonic() + run._KEEP_SECONDS + 1
+    monkeypatch.setattr(run.time, "monotonic", lambda: later)
+    for _ in range(3):  # a slow answer costs one more read, not one each time
+        run._key_to_hide(session, ["ACME_API_KEY"], {})
+    assert len(reads) == 3
+    run.drop_keys(session)
+
+
+def test_an_unanswered_report_doesnt_keep_the_key(
+    pulled: Scout, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = _session()
+    monkeypatch.setattr(run, "_KEEP_SECONDS", 0.3)
+    run.keep_keys(session, again=False)
+    run._key_to_hide(session, ["ACME_API_KEY"], {})
+    run.keep_for_answer(session)
+    assert run._keys
+    time.sleep(1)
+    assert run._keys == {}
+    # The time of an earlier question says nothing about a later report.
+    run.keep_keys(session, again=False)
+    run.keep_for_answer(session)
+    run.keep_keys(session, again=False)
+    time.sleep(1)
+    assert run._keys
+    run.drop_keys(session)
+
+
+def test_a_secrets_file_in_a_place_that_cant_be(
+    pulled: Scout, in_a_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DET_SECRETS_FILE", str(in_a_file / "file"))
+    pulled.answer = WRITE
+    found = pulled.ok("scout_report", incomplete="The key can't be read")
+    assert "Wrote the incomplete report" in found["message"]
