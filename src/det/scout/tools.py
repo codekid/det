@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 from collections.abc import Mapping
+from functools import partial
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -325,8 +326,8 @@ def _report(session: Session) -> dict[str, Any]:
         "purpose": next((e.summary for e in reversed(entries) if e.kind == "purpose"), None),
         "settings": saved,
         "steps": steps,
-        "key_page": about(session.workspace.root, saved["key_name"])
-        if saved.get("key_name")
+        "key_page": about(session.workspace.root, name, partial(_is_saved, session, name))
+        if (name := saved.get("key_name"))
         else None,
         "marks": _marks(session),
         "can_undo": {"step": last.seq, "what": last.summary} if last else None,
@@ -434,6 +435,12 @@ def _key_step(session: Session, saved: dict[str, Any]) -> str | None:
         "scout_connect_secret, which opens a page where they can enter it. They must never paste "
         "it in the chat."
     )
+
+
+def _is_saved(session: Session, name: str) -> bool | None:
+    """None if Scout can't tell."""
+    found = secret_status(name, project_root=session.workspace.root)
+    return None if found["unknown"] else found["set"]
 
 
 def terminal_command(name: str, secrets_file: str) -> str:

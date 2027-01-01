@@ -48,8 +48,14 @@ def pages(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def ready(started: Scout, monkeypatch: pytest.MonkeyPatch) -> Scout:
     monkeypatch.setenv("DET_SECRETS_BACKEND", "file")
     monkeypatch.delenv("DET_SECRETS_FILE", raising=False)
+    monkeypatch.setattr(confirm, "_allowed", set())
+    monkeypatch.setattr(connect, "plan_check", _no_check)
     started.set(website="https://api.acme.com", path="/v1", key_name="ACME_API_KEY")
     return started
+
+
+async def _no_check(*_: Any) -> None:
+    """No request to a website that doesn't exist. test_look.py checks keys with a real one."""
 
 
 def _open(scout: Scout) -> dict[str, Any]:
@@ -100,7 +106,7 @@ def test_enter_a_key_and_then_replace_it(
     assert f"ACME_API_KEY='{TYPED}'" in _saved(ready)
 
     told.append(_open(ready))
-    assert "replace the saved key" in told[-1]["message"]
+    assert "replace or remove the saved key" in told[-1]["message"]
     text = _send(pages[1])[1]
     assert "already saved under this name" in text and TYPED not in text
     assert _press(pages[1], key=OTHER)[0] == 200
@@ -174,7 +180,8 @@ def _page(save: Callable[[str], None], seconds: float = 10) -> secrets_page.KeyP
         store="here",
         replaces=True,
         saved_now=lambda: True,
-        save=lambda key, _: save(key),
+        save=lambda key, *_: save(key),
+        remove=lambda: None,
         seconds=seconds,
     )
 
@@ -280,7 +287,10 @@ def test_a_yes_to_the_old_key_isnt_one_to_the_new(
     ready: Scout, pages: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     mine = (ready.root, "ACME_API_KEY", "api.acme.com")
-    others = {(ready.root, "OTHER_KEY", "api.acme.com"), (ready.root, None, "api.acme.com")}
+    others: set[Any] = {
+        (ready.root, "OTHER_KEY", "api.acme.com"),
+        (ready.root, None, "api.acme.com"),
+    }
     allowed = {mine, *others}
     monkeypatch.setattr(confirm, "_allowed", allowed)
     _open(ready)
@@ -305,7 +315,7 @@ def test_a_save_that_outlasts_the_page_is_not_called_expired(
         click.start()
         assert saving.wait(5)
         time.sleep(0.6)
-        assert "being saved" in (secrets_page.about(Path("x"), "K") or "")
+        assert "or saved right now" in (secrets_page.about(Path("x"), "K") or "")
         go_on.set()
         click.join(5)
         assert "saved the key" in (secrets_page.about(Path("x"), "K") or "")
@@ -339,7 +349,7 @@ def test_a_slow_save_doesnt_stop_scout(
 
     assert anyio.run(main)
     click.join(5)
-    assert len(pages) == 2
+    assert len(pages) == 1  # the key that is being saved isn't replaced by another page
 
 
 def test_the_page_warns_about_another_account(
@@ -369,6 +379,7 @@ def test_a_key_is_saved_even_if_the_journal_cant_be_written(
 def test_the_keychain(ready: Scout, pages: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
     """A stand-in for it: tests never touch the real one."""
     kept: dict[str, str] = {}
+    monkeypatch.setattr(connect, "remove_from_keychain", kept.pop)
 
     def look(name: str, **_: Any) -> dict[str, Any]:
         stores = {"env": False, "file": None, "keychain": name in kept}
@@ -386,6 +397,8 @@ def test_the_keychain(ready: Scout, pages: list[str], monkeypatch: pytest.Monkey
     assert kept == {"ACME_API_KEY": TYPED} and _saved(ready) == ""
     _open(ready)
     assert "other DET projects on this Mac" in _send(pages[1])[1]
+    assert "other DET projects on this Mac" in _press(pages[1], "remove")[1] and kept
+    assert _press(pages[1], "really_remove")[0] == 200 and kept == {}
 
 
 def test_when_no_page_is_opened(
@@ -417,3 +430,65 @@ def test_when_no_page_is_opened(
     (started.root / ".env.secrets").write_text("export WRONG\n")
     assert "couldn't check" in refused()
     assert pages == []
+
+
+def test_remove_a_key(ready: Scout, pages: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    (ready.root / ".env.secrets").write_text("# mine\nOTHER_KEY=stays\n")
+    _open(ready)
+    assert "Remove" not in _send(pages[0])[1] and _press(pages[0], "remove")[0] == 400
+    _press(pages[0], key=TYPED)
+    mine = (ready.root, "ACME_API_KEY", "api.acme.com")
+    allowed: set[Any] = {mine}
+    monkeypatch.setattr(confirm, "_allowed", allowed)
+    _open(ready)
+    assert "Remove the saved key" in _send(pages[1])[1]
+    assert _press(pages[1], "really_remove")[0] == 400  # not without the question
+    status, text = _press(pages[1], "remove")
+    assert status == 200 and "doesn't cancel" in text.replace("&#x27;", "'")
+    assert TYPED in _saved(ready) and mine in allowed
+    assert "is removed" in _press(pages[1], "really_remove")[1]
+    assert _saved(ready) == "# mine\nOTHER_KEY=stays\n" and allowed == set()
+    found = _status(ready)
+    assert "removed the saved key" in found["key_page"] and not found["steps"][1]["done"]
+    entries = Journal(Session(resolve_workspace(), SOURCE)).entries()
+    assert entries[-1].summary == "Removed the key ACME_API_KEY"
+
+
+def test_changing_your_mind_about_removing(ready: Scout, pages: list[str]) -> None:
+    _open(ready)
+    _press(pages[0], key=TYPED)
+    _open(ready)
+    _press(pages[1], "remove")
+    assert "nothing was changed" in _press(pages[1], "cancel")[1] and TYPED in _saved(ready)
+
+
+def test_a_key_that_cant_be_removed(
+    ready: Scout, pages: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_: Any, **__: Any) -> None:
+        raise SecretError("no")
+
+    _open(ready)
+    _press(pages[0], key=TYPED)
+    _open(ready)
+    with monkeypatch.context() as patch:
+        patch.setattr(connect, "remove_from_secrets_file", broken)
+        _press(pages[1], "remove")
+        status, text = _press(pages[1], "really_remove")
+    assert status == 500 and "remove the key. Try again" in text
+    assert "try again" in _status(ready)["key_page"]
+    _press(pages[1], "remove")
+    assert _press(pages[1], "really_remove")[0] == 200 and TYPED not in _saved(ready)
+
+
+def test_the_status_notices_a_change_outside_scout(ready: Scout, pages: list[str]) -> None:
+    _open(ready)
+    _press(pages[0], key=TYPED)
+    (ready.root / ".env.secrets").write_text("")
+    assert "isn't saved any more" in _status(ready)["key_page"]
+    (ready.root / ".env.secrets").write_text(f"ACME_API_KEY={OTHER}\n")
+    _open(ready)
+    _press(pages[1], "remove")
+    _press(pages[1], "really_remove")
+    (ready.root / ".env.secrets").write_text(f"ACME_API_KEY={OTHER}\n")
+    assert _status(ready)["key_page"] is None

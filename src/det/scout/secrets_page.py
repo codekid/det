@@ -1,8 +1,10 @@
-"""A one-time page in the person's own browser where they enter a key.
+"""A one-time page in the person's own browser where they enter, replace or remove a key.
 
 The key goes from the page to the key store and nowhere else: no answer, error, log or journal
-entry holds it, and the page never shows it again. Always this page, also in clients with forms: an
-answer in a form passes through the client. As with ``page``, the model must never get the address.
+entry holds it, and the page never shows it again. It can be sent to its website once before it is
+saved, so that a wrong key doesn't replace a good one. Always this page, also in clients with forms:
+an answer in a form passes through the client. As with ``page``, the model must never get the
+address.
 
 The page outlives the tool call that opened it, because getting a key can take longer than a client
 waits. ``about`` says how it went.
@@ -34,17 +36,27 @@ _MAX_BODY = 20_000  # each character can take several once it is sent
 _FORM = """<h1>{title}</h1><p>{details}</p>{problem}
 <form method="post" autocomplete="off"><label>Key
 <input type="password" name="key" required autofocus autocomplete="off" spellcheck="false"></label>
-<button name="action" value="save">{save}</button>
+<button name="action" value="save">{save}</button>{more}
 <button name="action" value="cancel" formnovalidate>Cancel</button></form>
 <small>DET Scout opened this page because your AI app asked for it. The key goes to {store}
 and not to the AI. The page works once, for {minutes} minutes.</small>"""
+_ANYWAY = '<button name="action" value="anyway" formnovalidate>Save it without a check</button>'
+_REMOVE = '<button name="action" value="remove" formnovalidate>Remove the saved key</button>'
+_SURE = """<h1>Remove the saved key?</h1><p>{details}</p>
+<form method="post"><button name="action" value="really_remove">Yes, remove it</button>
+<button name="action" value="cancel">No, cancel</button></form>"""
 _BACK = "<p>Close this tab and go back to your AI app.</p>"
 
 _ABOUT = {
     "open": "The page for the key is open in the browser, and nothing was saved there yet.",
-    "failed": "Scout couldn't save the key. The page is still open, so the person can try again.",
-    "saving": "The key is being saved right now. Call scout_status again in a moment.",
+    "failed": "Scout couldn't change the saved key. The page is still open, so the person can try "
+    "again.",
+    "refused": "The check of the new key failed, so it wasn't saved. The page is still open and "
+    "says why, so the person can try again.",
+    "saving": "The key is being checked or saved right now. Call scout_status again in a moment.",
     "saved": "The person saved the key on the page.",
+    "gone": "The person saved a key on the page, but it isn't saved any more.",
+    "removed": "The person removed the saved key on the page.",
     "cancelled": "The person cancelled on the page, so nothing was changed.",
     "expired": "The page for the key was closed before anyone saved one.",
 }
@@ -52,7 +64,8 @@ _MAYBE_GONE = (
     "Scout couldn't save the new key, and the one that was saved before may be gone. The person "
     "can enter one on a new page."
 )
-State = Literal["open", "failed", "saved", "cancelled", "expired"]
+State = Literal["open", "failed", "refused", "saved", "removed", "cancelled", "expired"]
+_OPEN = ("open", "failed", "refused")
 
 _pages: dict[tuple[Path, str], KeyPage] = {}
 _pages_lock = threading.Lock()
@@ -66,19 +79,33 @@ class KeyPage(OneTimePage):
         store: str,
         replaces: bool,
         saved_now: Callable[[], bool],
-        save: Callable[[str, bool], None],
+        save: Callable[[str, bool, bool], None],
+        remove: Callable[[], None],
+        about_removing: str = "",
+        host: str = "",
+        check: Callable[[str], tuple[bool, str | None]] | None = None,
         seconds: float = PAGE_SECONDS,
     ) -> None:
         """*describe* gives the title and the text for a key that *replaces* another, or doesn't.
-        *saved_now* looks again whether it would, and *save* is told so."""
+        *saved_now* looks again whether it would, and *save* is told so, and whether the key was
+        sent to *host*. *check* sends it there, and says what went wrong. None if Scout can't."""
         super().__init__(_Handler, "", seconds, _MAX_BODY)
         self.describe = describe
         self.store = store
         self.minutes = round(seconds / 60)
         self.replaces = replaces
+        self.website = host
+        self.check = check
+        self.tried = ""  # the key that failed its check, so that it can be saved without one
+        self.tried_sent = False  # whether the website got it
+        self.cancelled = threading.Event()  # pressed, maybe while a key is being checked
         self.form = self.filled_in()
         self.saved_now = saved_now
         self.save = save
+        self.remove = remove
+        self.about_removing = about_removing
+        self.asked_to_remove = False
+        self.accepted = False
         self.state: State = "open"
         self.maybe_gone = False  # the key from before, after a save that failed
         self.saving = False
@@ -91,10 +118,17 @@ class KeyPage(OneTimePage):
             title=escape(title),
             details=escape(details),
             store=escape(self.store),
-            save="Replace the key" if self.replaces else "Save the key",
+            save=escape(self._button()),
+            more=(_ANYWAY if self.tried else "") + (_REMOVE if self.replaces else ""),
             minutes=self.minutes,
             problem=shown,
         )
+
+    def _button(self) -> str:
+        does = "replace" if self.replaces else "save"
+        if self.check:
+            return f"Check with {self.website} and {does} it"
+        return f"{does.capitalize()} the key"
 
     def replaces_after_all(self) -> bool:
         """Whether a key was saved under this name since the page was opened."""
@@ -106,13 +140,14 @@ class KeyPage(OneTimePage):
 
     @property
     def takes_a_key(self) -> bool:
-        return self.state in ("open", "failed") and time.monotonic() < self.deadline
+        return self.state in _OPEN and time.monotonic() < self.deadline
 
     def close(self) -> None:
         """Take no key any more. Waits for one that is being saved."""
         with self.lock:
-            if self.state in ("open", "failed"):
+            if self.state in _OPEN:
                 self.state = "expired"
+            self.tried = ""
         self.answered.set()
 
 
@@ -125,45 +160,32 @@ class _Handler(PageHandler):
 
     def answer(self, given: dict[str, list[str]]) -> None:
         page = self.server
-        action, keys = given.get("action"), given.get("key", [""])
-        if action not in (["save"], ["cancel"]) or len(keys) != 1:
+        actions, keys = given.get("action", []), given.get("key", [""])
+        action = actions[0] if len(actions) == 1 else ""
+        if action not in ("save", "anyway", "remove", "really_remove", "cancel") or len(keys) != 1:
             return self._reply(HTTPStatus.BAD_REQUEST, "<h1>That didn't work</h1>")
-        key = keys[0].strip()
+        if action == "cancel":  # before waiting: a check can take a while
+            page.cancelled.set()
         with page.lock:  # a double click must not save twice
-            if not page.takes_a_key:
+            if page.state == "cancelled" and action == "cancel":
+                pass  # it stopped the check
+            elif not page.takes_a_key:
                 return self._used()
-            if action == ["cancel"]:
+            elif action == "cancel":
                 page.state = "cancelled"
-            elif problem := what_is_wrong(key):
-                return self._reply(HTTPStatus.BAD_REQUEST, page.filled_in(problem))
             else:
-                hide_value(key)  # before anything can fail with it
-                changes = False
                 page.saving = True
                 try:
-                    if page.replaces_after_all():
-                        problem = "Another key was saved under this name meanwhile. Nothing was "
-                        problem += "changed yet. Enter yours again to replace it."
-                        return self._reply(HTTPStatus.CONFLICT, page.filled_in(problem))
-                    changes = page.replaces
-                    page.save(key, page.replaces)
-                except Exception as exc:
-                    page.state = "failed"
-                    # Not its text, which could hold what a program printed.
-                    logger.warning("scout could not save a key", error_type=type(exc).__name__)
-                    problem = "Scout couldn't save the key. Try again."
-                    if changes:
-                        page.maybe_gone = True
-                    if page.maybe_gone:
-                        problem += " The key that was saved before may be gone."
-                    return self._reply(HTTPStatus.INTERNAL_SERVER_ERROR, page.filled_in(problem))
-                else:
-                    page.state = "saved"
+                    if again := self._change(action, keys[0].strip()):
+                        return self._reply(*again)
                 finally:
                     page.saving = False
+            page.tried = ""
         try:
             if page.state == "saved":
                 done = "The key is saved"
+            elif page.state == "removed":
+                done = "The key is removed"
             elif page.maybe_gone:
                 done = "Cancelled, but the key that was saved before may be gone"
             else:
@@ -172,9 +194,79 @@ class _Handler(PageHandler):
         finally:
             page.answered.set()
 
+    def _change(self, action: str, key: str) -> tuple[HTTPStatus, str] | None:
+        """Save or remove the key. What to show instead if the page has to stay open."""
+        page = self.server
+        if action in ("remove", "really_remove"):
+            return self._remove(sure=action == "really_remove")
+        if action == "anyway" and not key:
+            key = page.tried
+        if problem := what_is_wrong(key):
+            return HTTPStatus.BAD_REQUEST, page.filled_in(problem)
+        hide_value(key)  # before anything can fail with it
+        changes = False
+        try:
+            if page.replaces_after_all():
+                return self._another_key()
+            sent = key == page.tried and page.tried_sent
+            page.accepted = False
+            if action == "save" and page.check:
+                page.tried = ""
+                sent, problem = page.check(key)
+                if page.cancelled.is_set():
+                    page.state = "cancelled"
+                    return None
+                if problem:
+                    page.tried, page.tried_sent, page.state = key, sent, "refused"
+                    problem += "" if page.maybe_gone else " Nothing was changed."
+                    problem += " Enter a key to try again, or save this one "
+                    problem += "without a check."
+                    return HTTPStatus.BAD_REQUEST, page.filled_in(problem)
+                if page.replaces_after_all():  # the check can take a while
+                    return self._another_key()
+                page.accepted = True
+            changes = page.replaces
+            page.save(key, page.replaces, sent)
+        except Exception as exc:
+            return self._failed(exc, "save", maybe_gone=changes)
+        page.state = "saved"
+        return None
+
+    def _remove(self, *, sure: bool) -> tuple[HTTPStatus, str] | None:
+        page = self.server
+        if not page.replaces or (sure and not page.asked_to_remove):
+            return HTTPStatus.BAD_REQUEST, "<h1>That didn't work</h1>"
+        if not sure:
+            page.asked_to_remove = True
+            return HTTPStatus.OK, _SURE.format(details=escape(page.about_removing))
+        try:
+            page.remove()
+        except Exception as exc:
+            return self._failed(exc, "remove", maybe_gone=True)
+        page.state = "removed"
+        return None
+
+    def _another_key(self) -> tuple[HTTPStatus, str]:
+        problem = "Another key was saved under this name meanwhile. Nothing was changed yet. Enter "
+        problem += "yours again to replace it."
+        return HTTPStatus.CONFLICT, self.server.filled_in(problem)
+
+    def _failed(self, exc: Exception, what: str, *, maybe_gone: bool) -> tuple[HTTPStatus, str]:
+        page = self.server
+        page.state = "failed"
+        # Not its text, which could hold what a program printed.
+        logger.warning(f"scout could not {what} a key", error_type=type(exc).__name__)
+        problem = f"Scout couldn't {what} the key. Try again."
+        page.maybe_gone = page.maybe_gone or maybe_gone
+        if page.maybe_gone:
+            problem += " The key that was saved before may be gone."
+        return HTTPStatus.INTERNAL_SERVER_ERROR, page.filled_in(problem)
+
     def _used(self) -> None:
         if self.server.state == "saved":
             what = "The key you entered first is saved. This page works only once."
+        elif self.server.state == "removed":
+            what = "The key is removed. This page works only once."
         else:
             what = "Nothing was saved here. Ask for a new page in your AI app."
             if self.server.maybe_gone:
@@ -237,16 +329,33 @@ def _serve(page: KeyPage) -> None:
         page.shutdown()
 
 
-def about(root: Path, name: str) -> str | None:
-    """How the last page for this key went, in this run of Scout."""
+def busy(root: Path, name: str) -> bool:
+    """Whether a key from the last page is being checked or saved, which can take a while."""
+    with _pages_lock:
+        page = _pages.get((root, name))
+    return page is not None and page.saving
+
+
+def about(root: Path, name: str, is_saved: Callable[[], bool | None] = lambda: None) -> str | None:
+    """How the last page for this key went, in this run of Scout.
+
+    *is_saved* tells whether there is a key now: it can also be changed outside Scout.
+    """
     with _pages_lock:
         page = _pages.get((root, name))
     if page is None:
         return None
     if page.saving:  # its time may be up meanwhile, and the key is saved all the same
         return _ABOUT["saving"]
-    if page.state in ("open", "failed") and not page.takes_a_key:
+    if page.state in _OPEN and not page.takes_a_key:
         return _MAYBE_GONE if page.maybe_gone else _ABOUT["expired"]
     if page.maybe_gone and page.state in ("cancelled", "expired"):
         return _MAYBE_GONE
+    if page.state == "saved":
+        if is_saved() is False:
+            return _ABOUT["gone"]
+        if page.accepted:
+            return f"{_ABOUT['saved']} {page.website} didn't refuse it."
+    if page.state == "removed" and is_saved():
+        return None  # another one was saved since
     return _ABOUT[page.state]

@@ -112,11 +112,12 @@ def _add_tools(server) -> None:
         return tools.change(resolve_workspace(), source, settings, reason, decided_by)
 
     async def scout_connect_secret(source: str) -> dict[str, Any]:
-        """Open a page in the person's browser where they enter or replace the source's key.
+        """Open a page in the person's browser to enter, replace or remove the source's key.
 
         Needs the website, path and key_name saved with scout_set. The key goes from the page to
-        this computer's key store. You never see it, and must never ask for it. Returns while the
-        page is still open: when the person says they are done, call scout_status.
+        this computer's key store, after one request to the website to check it. You never see
+        it, and must never ask for it. Returns while the page is still open: when the person says
+        they are done, call scout_status.
         """
         return await connect(resolve_workspace(), source)
 
