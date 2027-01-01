@@ -1106,13 +1106,33 @@ def test_cancel_stops_a_key_that_is_being_checked(
     clicks[0].start()
     assert asked.wait(30)
     clicks[1].start()
-    page = next(iter(secrets_page._pages.values()))
-    assert page.cancelled.wait(5)
+    for click in clicks:  # without waiting for the website
+        click.join(8)
+        assert not click.is_alive()
     go_on.set()
-    for click in clicks:
-        click.join(30)
     assert "nothing was changed" in replies["cancel"][1] and _kept(scout) == ""
     assert "cancelled" in scout.ok("scout_status")["key_page"] and not confirm._allowed
+
+
+def test_a_key_isnt_sent_after_cancel(
+    scout: Scout, api: Api, key_page: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancel is pressed before the request, while Scout still plans it."""
+    scout.ok("scout_connect_secret")
+    planning, real = threading.Event(), look.plan_check
+
+    async def slow(*given: Any) -> Any:
+        planning.set()
+        await anyio.sleep(3)
+        return await real(*given)
+
+    monkeypatch.setattr(look, "plan_check", slow)
+    save = threading.Thread(target=_type, args=(key_page[0], GOOD))
+    save.start()
+    assert planning.wait(10)
+    assert "nothing was changed" in _type(key_page[0], "", "cancel")[1]
+    save.join(10)
+    assert not save.is_alive() and not api.asked and _kept(scout) == ""
 
 
 def test_a_no_counts_although_a_new_key_was_saved_meanwhile(scout: Scout, api: Api) -> None:

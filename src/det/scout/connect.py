@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -203,9 +204,23 @@ def _page(
         except (DetError, OSError) as exc:  # the key is saved or removed all the same
             logger.warning("scout journal", error_type=type(exc).__name__)
 
-    def check(key: str) -> tuple[bool, str | None]:
+    def check(key: str, cancelled: threading.Event) -> tuple[bool, str | None]:
+        async def until_cancelled() -> tuple[bool, str | None]:
+            found: tuple[bool, str | None] = (False, None)
+            async with anyio.create_task_group() as tasks:
+
+                async def watch() -> None:
+                    while not cancelled.is_set():
+                        await anyio.sleep(0.1)
+                    tasks.cancel_scope.cancel()  # also ends the process that sends the key
+
+                tasks.start_soon(watch)
+                found = await check_key(session.workspace, session.source_id, name, host, key)
+                tasks.cancel_scope.cancel()
+            return found
+
         # A page is answered in a thread of its own, without an event loop.
-        return anyio.run(check_key, session.workspace, session.source_id, name, host, key)
+        return anyio.run(until_cancelled)
 
     def remove() -> None:
         if keychain:

@@ -83,12 +83,13 @@ class KeyPage(OneTimePage):
         remove: Callable[[], None],
         about_removing: str = "",
         host: str = "",
-        check: Callable[[str], tuple[bool, str | None]] | None = None,
+        check: Callable[[str, threading.Event], tuple[bool, str | None]] | None = None,
         seconds: float = PAGE_SECONDS,
     ) -> None:
         """*describe* gives the title and the text for a key that *replaces* another, or doesn't.
         *saved_now* looks again whether it would, and *save* is told so, and whether the key was
-        sent to *host*. *check* sends it there, and says what went wrong. None if Scout can't."""
+        sent to *host*. *check* sends it there, and says what went wrong, unless it
+        is cancelled meanwhile. None if Scout can't."""
         super().__init__(_Handler, "", seconds, _MAX_BODY)
         self.describe = describe
         self.store = store
@@ -212,7 +213,7 @@ class _Handler(PageHandler):
             page.accepted = False
             if action == "save" and page.check:
                 page.tried = ""
-                sent, problem = page.check(key)
+                sent, problem = page.check(key, page.cancelled)
                 if page.cancelled.is_set():
                     page.state = "cancelled"
                     return None
